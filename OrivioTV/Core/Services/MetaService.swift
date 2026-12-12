@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import GlassCore
 
 /// Resolves full metadata for a title: add-on meta first (in the user's add-on
@@ -149,18 +150,61 @@ enum ContinueWatchingBuilder {
         let local: [ContinueWatchingItem]
         let candidates: [String: Date]
         let created = Date()
-        let result: Task<[ContinueWatchingItem], Never>
+        private(set) var retry = NextUpRetry()
+        @Published private(set) var merged: [ContinueWatchingItem]?
 
-        init(revision: Revision, local: [ContinueWatchingItem], candidates: [String: Date],
-             result: Task<[ContinueWatchingItem], Never>) {
+        init(revision: Revision, local: [ContinueWatchingItem], candidates: [String: Date]) {
             self.revision = revision
             self.local = local
             self.candidates = candidates
-            self.result = result
         }
 
-        func isCurrent(_ stores: AppStores) -> Bool {
+        func isCurrent(_ stores: AppStores, attempt: Int? = nil) -> Bool {
             ContinueWatchingBuilder.current === self && revision == Revision(stores)
+                && (attempt == nil || attempt == retry.retryCount)
+        }
+
+        func retryIfNeeded(stores: AppStores, explicit: Bool) {
+            guard isCurrent(stores) else { return }
+            let ids = retry.beginRetry(at: Date(), explicit: explicit)
+            guard !ids.isEmpty else { return }
+            lookup(ids.sorted(), stores: stores)
+        }
+
+        private func metadata(_ id: String, stores: AppStores) async -> MetaItem? {
+            guard isCurrent(stores) else { return nil }
+            return await MetaService.cachedShow(id)
+        }
+
+        // Each pass updates the same publisher for all mounted scopes. Keep
+        // successful cards while missing metadata is being retried.
+        func lookup(_ ids: [String], stores: AppStores) {
+            Task { @MainActor in
+                let fetched = await boundedConcurrentMap(ids, limit: 6) { id in
+                    (id, await self.metadata(id, stores: stores))
+                }
+                guard self.isCurrent(stores) else {
+                    if ContinueWatchingBuilder.current === self { ContinueWatchingBuilder.current = nil }
+                    return
+                }
+                let home = stores.home.value
+                var suggestions = self.merged?.filter(\.isNextUp) ?? []
+                var failures = Set<String>()
+                for (show, meta) in fetched {
+                    guard let meta else { failures.insert(show); continue }
+                    guard let next = ContinueWatchingBuilder.nextEpisode(meta: meta, watched: stores.watched,
+                                                                         progress: stores.progress, home: home),
+                          next.hasAired || home.showUnairedNextUp else { continue }
+                    var m = meta.preview
+                    if home.episodeThumbnails, let t = next.thumbnail { m.background = t }
+                    let newCount = ContinueWatchingBuilder.newEpisodeCount(meta: meta, watched: stores.watched)
+                    suggestions.append(ContinueWatchingItem(id: "nu:\(show)", meta: m, video: next, progress: nil,
+                                                           isNextUp: true, newEpisodes: newCount,
+                                                           upcoming: next.hasAired ? nil : next.countdownPill))
+                }
+                self.retry.finish(failedIDs: failures, at: Date())
+                self.merged = ContinueWatchingBuilder.merge(self.local, suggestions, dates: self.candidates, sort: home.cwSort)
+            }
         }
 
         // During a refresh keep focusable Next Up cards that are still eligible.
@@ -174,12 +218,13 @@ enum ContinueWatchingBuilder {
 
     private static var current: Build?
 
-    static func build(stores: AppStores) -> Build {
+    static func build(stores: AppStores, explicitRetry: Bool = false) -> Build {
         let revision = Revision(stores)
-        if let current, current.revision == revision, Date().timeIntervalSince(current.created) < 3600 {
+        if let current, current.revision == revision,
+           current.retry.isRunning || Date().timeIntervalSince(current.created) < 3600 {
+            current.retryIfNeeded(stores: stores, explicit: explicitRetry)
             return current
         }
-        current?.result.cancel()
         let progress = stores.progress
         let watched = stores.watched
         let home = stores.home.value
@@ -217,28 +262,9 @@ enum ContinueWatchingBuilder {
         candidates.sort { $0.1 > $1.1 }
         let limited = Array(candidates.prefix(32))
         let dates = Dictionary(uniqueKeysWithValues: limited)
-        let local = items
-        let result = Task { @MainActor in
-            let fetched = await boundedConcurrentMap(limited, limit: 6) { candidate -> (String, MetaItem?) in
-                guard !Task.isCancelled else { return (candidate.0, nil) }
-                return (candidate.0, await MetaService.cachedShow(candidate.0))
-            }
-            guard !Task.isCancelled, revision == Revision(stores) else { return local }
-            var suggestions: [ContinueWatchingItem] = []
-            for (show, meta) in fetched {
-                guard let meta, let next = nextEpisode(meta: meta, watched: watched, progress: progress, home: home) else { continue }
-                if !next.hasAired && !home.showUnairedNextUp { continue }
-                var m = meta.preview
-                if home.episodeThumbnails, let t = next.thumbnail { m.background = t }
-                let newCount = newEpisodeCount(meta: meta, watched: watched)
-                suggestions.append(ContinueWatchingItem(id: "nu:\(show)", meta: m, video: next, progress: nil,
-                                                       isNextUp: true, newEpisodes: newCount,
-                                                       upcoming: next.hasAired ? nil : next.countdownPill))
-            }
-            return merge(local, suggestions, dates: dates, sort: home.cwSort)
-        }
-        let build = Build(revision: revision, local: local, candidates: dates, result: result)
+        let build = Build(revision: revision, local: items, candidates: dates)
         current = build
+        build.lookup(limited.map { $0.0 }, stores: stores)
         return build
     }
 
