@@ -96,13 +96,6 @@ extension PlayerViewModel {
         overlay = .postPlay
     }
 
-    func replay() {
-        isFinished = false
-        overlay = .none
-        seek(to: 0, keepPaused: false)
-        engine?.play()
-    }
-
     func continueAfterStillWatching() {
         autoAdvanceCount = 0
         overlay = .none

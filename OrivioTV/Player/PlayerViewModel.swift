@@ -447,6 +447,30 @@ final class PlayerViewModel: ObservableObject {
         openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: startAt)
     }
 
+    func replay() {
+        overlay = .none
+        guard engineState == .ended || isFinished else {
+            seek(to: 0, keepPaused: false)
+            engine?.play()
+            return
+        }
+        // An ended Aether session no longer accepts seeks.
+        isFinished = false
+        isPaused = false
+        pausedAt = nil
+        suspendedAt = nil
+        currentTime = 0
+        bufferedTime = 0
+        sessionStart = Date()
+        introDismissed = false
+        upNextCancelled = false
+        upNextRemaining = nil
+        autoAdvanceCount = 0
+        retryAdvance = false
+        triedLinks.removeAll()
+        reopen(startAt: 0)
+    }
+
     func retry() {
         overlay = .none
         if retryAdvance {
@@ -963,6 +987,11 @@ extension PlayerViewModel: PlaybackEngineDelegate {
     func engine(_ e: PlaybackEngine, state: EngineState) {
         guard e === engine else { return }
         engineState = state
+        if state != .buffering {
+            stallSince = nil
+            rebufferTask?.cancel()
+            showRebuffer = false
+        }
         switch state {
         case .ready:
             openedAt = Date()
@@ -982,12 +1011,9 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 self.showRebuffer = true
             }
         case .playing:
-            rebufferTask?.cancel()
-            showRebuffer = false
             if !firstFrameShown { engineDidRenderFirstFrame(e) }
         case .paused:
-            rebufferTask?.cancel()
-            showRebuffer = false
+            break
         case .ended:
             // An "end" before any picture is a load failure, not a finished title.
             if !firstFrameShown || duration <= 0 {
