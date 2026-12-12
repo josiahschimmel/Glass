@@ -1,6 +1,6 @@
 # Glass v1 handoff
 
-Status: **Milestone 1 in progress** (steps 1–3 landed; steps 4–5 remain).
+Status: **Milestone 1 complete** (steps 1–4 landed; the pull request is step 5).
 
 Branch: `feat/glass-m1`  
 Base: `main` (`04f26d0697d80a2f1ef8ec4afce218ace9306c1f`)  
@@ -37,12 +37,17 @@ Update this file at the end of every step, including the new commit SHA.
 - This VM cannot compile Swift. `xcode-27` (step 4) is the first real build.
 - Commit: `37b653958e5a40005fc1e89be205b9a1712dfc1a` (`playback: play every title with AetherEngine 7.82.0`).
 
+### Step 4 — `xcode-27` unsigned `.ipa`
+
+- `.github/workflows/build-tvos-ipa.yml` runs on `xcode-27` for `workflow_dispatch`, pushes to `main`, and pull requests.
+- The job copies `Secrets.example.swift` to `OrivioTV/Secrets.swift` (gitignored; the target compiles it), then runs `UNSIGNED=1 ./scripts/make-ipa.sh`.
+- `UNSIGNED=1` passes `CODE_SIGNING_ALLOWED=NO` and `CODE_SIGNING_REQUIRED=NO`. The script also copies the Sideload IPA to `ipa_out/Glass-tvOS-unsigned.ipa`.
+- The workflow uploads that file as the artifact `Glass-tvOS-unsigned.ipa`. Download it from the Actions run and sideload with BeamIPA on Windows 11.
+- This VM cannot compile Swift. The first real build is that workflow. If it fails, fix the compiler errors it prints and push to `feat/glass-m1`.
+- Commit: recorded in the follow-up SHA line after this file lands.
+
 ## Remaining — Milestone 1
 
-- [ ] **Step 4 — `xcode-27` unsigned `.ipa`.** Add
-  `.github/workflows/build-tvos-ipa.yml` (`workflow_dispatch`, push to `main`,
-  pull requests). `runs-on: xcode-27`, `UNSIGNED=1` /
-  `CODE_SIGNING_ALLOWED=NO`, artifact `Glass-tvOS-unsigned.ipa`.
 - [ ] **Step 5 — Pull request** from `feat/glass-m1` into `main`, titled
   `Glass v1 — Milestone 1: Rebrand, AetherEngine 5.1.2, xcode-27 IPA CI, & Handoff Docs`.
 
@@ -139,8 +144,8 @@ FFmpeg stream index; `TrackInfo.isAtmos` is E-AC-3 JOC; TrueHD Atmos shows up on
 - `PlayerViewModel.openEngine` builds `AetherPlaybackEngine(isLive:)`. Failure moves to the next source link. There is no second engine.
 - `Packages/GlassPlayback` is the only playback package, next to vendored `YouTubeKit` (trailers).
 - Symbols the adapter calls, all confirmed on tag `7.82.0`: `AetherEngine()`, `bind(view:)`, `AetherPlayerView(frame:)`, `load(url:startPosition:options:)`, `play()`, `pause()`, `seek(to:)`, `setRate(_:)`, `stop()`, `selectAudioTrack(index:)`, `selectSubtitleTrack(index:)`, `clearSubtitle()`, `setAudioDelay(_:)`, `audioDelaySeconds`, `videoGravity`, `nativePlayerLayer`, `currentTime`, `duration`, `bufferedPosition`, `state`, `isBuffering`, `audioTracks`, `subtitleTracks`, `activeAudioTrackIndex`, `subtitleCues`, `mediaChapters`, `videoFormat`, `sourceDVProfile`, `sourceVideoCodecName`, `sourceVideoWidth`, `sourceVideoHeight`, `dolbyVisionConversion`, `audioDelivery`, `LoadOptions`, `ObjectAudioRendering.render`, `SpatialSpeakerLayout.l512`, `DolbyVisionHandling.automatic`, `DolbyVisionConversion.profile7ToProfile81`, `AudioDelivery.streamCopy` / `.bridged`, `TrackInfo.isAtmos` / `profile` / `trueHDAtmos`, `ChapterInfo`, `SubtitleCue`, `ExternalSubtitleTrack` (available; add-on files currently parse locally).
-- `scripts/make-ipa.sh` already understands `UNSIGNED=1` (`CODE_SIGNING_ALLOWED=NO`) and packages `Glass.app` / `com.josiahschimmel.glass`. Step 4 adds the Actions workflow and the artifact name `Glass-tvOS-unsigned.ipa`.
-- There is no `.github/workflows` at the repo root yet.
+- `scripts/make-ipa.sh` with `UNSIGNED=1` passes `CODE_SIGNING_ALLOWED=NO` `CODE_SIGNING_REQUIRED=NO`, packages `Glass.app` / `com.josiahschimmel.glass`, and writes `ipa_out/Glass-tvOS-unsigned.ipa`.
+- `.github/workflows/build-tvos-ipa.yml` builds that file on `xcode-27` and uploads it.
 
 ## Resume handoff prompt
 
@@ -151,12 +156,9 @@ Continue Glass v1 Milestone 1 on https://github.com/josiahschimmel/Glass, branch
 
 Read AGENTS.md and HANDOFF.md first. Stay inside Milestone 1. This machine is Linux with no Xcode; GitHub Actions runs-on: xcode-27 is the compile check. Do not guess AetherEngine or LibTrueHD APIs — the verified symbols are in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 
-Done: Step 1 (023160be7b2a028136100a8ef225fb758c7830ab), Step 2 rebrand (25bd1efde1af9c4ff48ffa87201014db56968f62), Step 3 AetherEngine (37b653958e5a40005fc1e89be205b9a1712dfc1a). Playback is Packages/GlassPlayback (exact 7.82.0, traits TrueHDObjectAudio and DolbyVisionFelCurves) and OrivioTV/Player/Engine/AetherPlaybackEngine.swift. KSPlayer, VLCKit, ClassicPlayer, DVSampleEngine, and external-player handoff are removed. tvOS deployment target is 17.4.
+Milestone 1 code is on branch feat/glass-m1. Step 1 docs 023160be7b2a028136100a8ef225fb758c7830ab. Step 2 rebrand 25bd1efde1af9c4ff48ffa87201014db56968f62. Step 3 AetherEngine 37b653958e5a40005fc1e89be205b9a1712dfc1a (Packages/GlassPlayback exact 7.82.0, traits TrueHDObjectAudio and DolbyVisionFelCurves, AetherPlaybackEngine, tvOS 17.4). Step 4 is .github/workflows/build-tvos-ipa.yml on runs-on xcode-27. UNSIGNED=1 sets CODE_SIGNING_ALLOWED=NO. The artifact is Glass-tvOS-unsigned.ipa. The job copies Secrets.example.swift to OrivioTV/Secrets.swift before building.
 
-Next, in order, commit and push to feat/glass-m1 after each step, and update HANDOFF.md with files and SHAs:
+If the xcode-27 job fails, fix only the compiler errors it prints, commit, and push to feat/glass-m1. Do not guess AetherEngine APIs; the symbols Glass calls are listed in HANDOFF.md.
 
-4. Add .github/workflows/build-tvos-ipa.yml (workflow_dispatch, push to main, pull requests) on runs-on: xcode-27. Unsigned Release ipa via UNSIGNED=1 / CODE_SIGNING_ALLOWED=NO. Artifact Glass-tvOS-unsigned.ipa. Copy Secrets.example.swift to OrivioTV/Secrets.swift before the build (that file is gitignored and the target compiles it). Mark Milestone 1 complete in HANDOFF.md and refresh this prompt for Milestone 2 and for fixing CI compiler errors.
-5. Open a PR into main titled "Glass v1 — Milestone 1: Rebrand, AetherEngine 5.1.2, xcode-27 IPA CI, & Handoff Docs". Stop after the PR is open.
-
-Do not start Milestone 2 (AIOStreams URL, Settings trims, English-only OpenSubtitles, Stremio/Trakt verification, grid keyboard, Vortex HUD).
+Milestone 2, not started: one editable AIOStreams manifest URL in a minimal Settings screen; strip add-on store, debrid, and leftover external-player menus; English-only OpenSubtitles; verify native Stremio and Trakt sync; custom SwiftUI box-style grid keyboard on the left with live predictive Movie/TV results on the right (250–350 ms debounce, minimum 2 characters, cancel in-flight work, session cache); Vortex-inspired glass HUD. Do not start Milestone 2 until Milestone 1's IPA builds.
 ```

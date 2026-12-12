@@ -76,6 +76,12 @@ package() {
 package "Sideload" ""
 package "Sideloadly" "$DIST_ID"
 
+# CI publishes one stable name. BeamIPA on Windows 11 sideloads this file.
+if [ "${UNSIGNED:-0}" = 1 ]; then
+  cp "$OUT_DIR/Glass-V$VERSION.Sideload.ipa" "$OUT_DIR/Glass-tvOS-unsigned.ipa"
+  echo "Unsigned artifact: $OUT_DIR/Glass-tvOS-unsigned.ipa"
+fi
+
 echo
 echo "Sideload.ipa   — com.josiahschimmel.glass, as built."
 echo "Sideloadly.ipa — same id, packaged for a sideloader that rewrites the bundle id."
