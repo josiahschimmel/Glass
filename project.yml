@@ -44,13 +44,6 @@ targets:
         # Required or AVKit refuses to start Picture in Picture at all.
         UIBackgroundModes:
           - audio
-        LSApplicationQueriesSchemes:
-          - infuse
-          - infuse-x-callback
-          - vlc-x-callback
-          - nplayer-http
-          - open-vidhub
-          - senplayer
         CFBundleURLTypes:
           - CFBundleURLName: com.josiahschimmel.glass
             CFBundleURLSchemes:
@@ -85,8 +78,6 @@ targets:
           CODE_SIGN_ENTITLEMENTS: Config/OrivioTV-Debug.entitlements
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
     preBuildScripts:
-      # FFmpegKit ships libshaderc_combined.framework with an underscore in its
-      # bundle id; embed validation rejects it. Fix it in the SPM checkout.
       - name: "Fix vendor framework bundle IDs at the source"
         basedOnDependencyAnalysis: false
         script: |

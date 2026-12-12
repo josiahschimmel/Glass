@@ -29,6 +29,7 @@ final class PredictiveSearchTests: XCTestCase {
         }, fetch: { await gate.fetch($0) })
         session.submit("ab") { _ in }
         await waitUntil { await gate.startedContains("ab") }
+        await gate.finish("ab", hits: [])
         let recorded = await sleeps.values()
         XCTAssertEqual(recorded, [PredictiveSearchSession.defaultDebounce])
     }
