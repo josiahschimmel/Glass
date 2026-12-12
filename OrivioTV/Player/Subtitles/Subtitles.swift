@@ -1,5 +1,6 @@
 import UIKit
 import SwiftUI
+import GlassCore
 
 enum SubtitleStyle {
     static let sizes: [Double] = [20, 24, 28, 32, 36, 42, 48, 56]
@@ -225,17 +226,25 @@ final class SubtitleController: ObservableObject {
     func rebuild() {
         var list: [SubtitleChoice] = [.none]
         if let e = engine {
-            for t in e.subtitleTracks {
+            for t in e.subtitleTracks where Self.englishEmbedded(t) {
                 list.append(SubtitleChoice(id: "e:\(t.id)", title: t.displayName, detail: t.isImage ? "Embedded · image" : "Embedded",
                                            language: t.language, source: .embedded(t), isForced: t.isForced))
             }
         }
         var seen = Set<String>()
-        for s in addonSubtitles where seen.insert(s.url).inserted {
+        for s in addonSubtitles where EnglishSubtitles.isEnglish(s.lang) && seen.insert(s.url).inserted {
             let langName = Languages.normalize(s.lang).map(Languages.name) ?? s.lang
             list.append(SubtitleChoice(id: "a:\(s.url)", title: langName, detail: s.addonName, language: s.lang, source: .addon(s)))
         }
         choices = list
+    }
+
+    /// Language tag wins. A missing tag can still match an English display name.
+    private static func englishEmbedded(_ track: EngineTrack) -> Bool {
+        if EnglishSubtitles.isEnglish(track.language) { return true }
+        let lang = track.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let missing = lang.isEmpty || lang == "und" || lang == "unknown"
+        return missing && EnglishSubtitles.isEnglish(track.name)
     }
 
     /// Default pick: "on by default" → preferred language, then secondary;
@@ -253,7 +262,7 @@ final class SubtitleController: ObservableObject {
             return
         }
         guard s.subtitlesOnByDefault else { return }
-        for lang in [s.subtitleLanguage] + (s.subtitleSecondaryLanguage.map { [$0] } ?? []) {
+        for lang in ["en"] {
             let e = embedded.filter { Languages.matches($0.language, lang) }
             let a = addon.filter { Languages.matches($0.language, lang) }
             let eBest = s.preferForcedSubtitles ? (e.first { !$0.isForced } ?? e.first) : (e.first { !$0.isForced } ?? e.first)

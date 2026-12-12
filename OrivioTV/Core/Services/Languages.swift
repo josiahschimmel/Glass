@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 /// Language matching on real tags (with ISO 639-2/T vs /B aliases: ger/deu,
 /// fre/fra…). Label fallback is whole-word only — **never `contains("es")`**
@@ -64,14 +65,11 @@ enum SubtitleFetcher {
         let lists = await boundedConcurrentMap(addons.filter { $0.manifest.handles("subtitles", type: type, id: id) }, limit: 4) { addon in
             (try? await AddonClient.subtitles(addon, type: type, id: id, extras: extras)) ?? []
         }
-        return lists.flatMap { $0 }
+        return EnglishSubtitles.filter(lists.flatMap { $0 }) { $0.lang }
     }
 
     static func preferredSubtitleURL(meta: MetaItem, video: MetaVideo?) async -> URL? {
-        let s = AppStores.shared.player.value
         let subs = await fetchAll(meta: meta, video: video)
-        let pick = subs.first { Languages.matches($0.lang, s.subtitleLanguage) }
-            ?? s.subtitleSecondaryLanguage.flatMap { sec in subs.first { Languages.matches($0.lang, sec) } }
-        return pick.flatMap { URL(string: $0.url) }
+        return subs.first.flatMap { URL(string: $0.url) }
     }
 }

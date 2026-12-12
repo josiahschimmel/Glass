@@ -532,24 +532,19 @@ private struct PlaybackSettings: View {
 
 private struct SubtitlesAudioSettings: View {
     @EnvironmentObject private var player: PlayerSettingsStore
-    @State private var allLanguages = false
 
-    private var languages: [String] { allLanguages ? Languages.all : Languages.common }
+    private var languages: [String] { Languages.common }
 
     var body: some View {
         SettingsGroup(header: "Audio") {
             PickerRow(label: "Preferred language", options: languages, selection: $player.value.preferredAudioLanguage, title: Languages.name)
         }
-        SettingsGroup(header: "Subtitles") {
+        SettingsGroup(header: "Subtitles", footer: "Embedded tracks and OpenSubtitles are limited to English (en, eng, english).") {
+            SettingsRow(label: "Language", value: "English") {}
             ToggleRow(label: "On by default", isOn: $player.value.subtitlesOnByDefault)
-            PickerRow(label: "Preferred language", options: languages, selection: $player.value.subtitleLanguage, title: Languages.name)
-            PickerRow(label: "Secondary language", options: [nil] + languages.map { Optional($0) }, selection: $player.value.subtitleSecondaryLanguage) {
-                $0.map(Languages.name) ?? "None"
-            }
             ToggleRow(label: "Prefer forced subtitles", isOn: $player.value.preferForcedSubtitles)
-            ToggleRow(label: "Prefer add-on subtitles", isOn: $player.value.preferAddonSubtitles)
-            ToggleRow(label: "Full styled subtitles", detail: "ASS/SSA styling through the VLC engine", isOn: $player.value.fullStyledSubtitles)
-            ToggleRow(label: "Show all languages", isOn: $allLanguages)
+            ToggleRow(label: "Prefer add-on subtitles", detail: "OpenSubtitles when a file has no English embedded track", isOn: $player.value.preferAddonSubtitles)
+            ToggleRow(label: "Full styled subtitles", detail: "Keep ASS/SSA styling on screen", isOn: $player.value.fullStyledSubtitles)
         }
         SettingsGroup(header: "Style", footer: "Changes apply to captions right away, including during playback.") {
             PickerRow(label: "Size", options: SubtitleStyle.sizes, selection: $player.value.subtitleSize) { "\(Int($0)) pt" }
