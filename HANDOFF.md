@@ -1,6 +1,6 @@
 # Glass v1 handoff
 
-Status: **Milestone 1 complete** (steps 1–4 landed; the pull request is step 5).
+Status: **Milestone 1 complete.** Pull request: https://github.com/josiahschimmel/Glass/pull/1
 
 Branch: `feat/glass-m1`  
 Base: `main` (`04f26d0697d80a2f1ef8ec4afce218ace9306c1f`)  
@@ -46,10 +46,13 @@ Update this file at the end of every step, including the new commit SHA.
 - This VM cannot compile Swift. The first real build is that workflow. If it fails, fix the compiler errors it prints and push to `feat/glass-m1`.
 - Commit: `eb091595f3b6fcb673f5b5c8a853975abe9eac4e` (`ci: build an unsigned tvOS IPA on xcode-27`).
 
+### Step 5 — Pull request
+
+- https://github.com/josiahschimmel/Glass/pull/1 (`feat/glass-m1` → `main`).
+
 ## Remaining — Milestone 1
 
-- [ ] **Step 5 — Pull request** from `feat/glass-m1` into `main`, titled
-  `Glass v1 — Milestone 1: Rebrand, AetherEngine 5.1.2, xcode-27 IPA CI, & Handoff Docs`.
+- [ ] Watch the `xcode-27` check on that pull request. Fix only the compiler errors it prints, then push to `feat/glass-m1`.
 
 ## Remaining — Milestone 2 (do not start)
 
@@ -152,7 +155,7 @@ FFmpeg stream index; `TrackInfo.isAtmos` is E-AC-3 JOC; TrueHD Atmos shows up on
 Paste this into a new coding session if this one stops. Do not start Milestone 2.
 
 ```
-Continue Glass v1 Milestone 1 on https://github.com/josiahschimmel/Glass, branch feat/glass-m1.
+Continue Glass v1 on https://github.com/josiahschimmel/Glass, branch feat/glass-m1. Milestone 1's pull request is https://github.com/josiahschimmel/Glass/pull/1.
 
 Read AGENTS.md and HANDOFF.md first. Stay inside Milestone 1. This machine is Linux with no Xcode; GitHub Actions runs-on: xcode-27 is the compile check. Do not guess AetherEngine or LibTrueHD APIs — the verified symbols are in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 
