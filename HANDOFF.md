@@ -7,6 +7,9 @@ Branch `codex/wave-1b` from `main` at `6d4328d`. Scope follows [the architect br
 - `eac4d73` (P2-01/05/06) — `PlayerViewModel.swift`, `AddonModels.swift` and `Languages.swift` remove obsolete preflight and scrobble state and unused helpers. The info sheet reports the current cache route.
 - `d9fbdf7` (P1-01/03) — GlassCore `AudioTrackRank.swift` and `AudioTrackRankTests.swift`, `PlayerViewModel.swift` and `AetherPlaybackEngine.swift` rank the available language candidates and refresh track information without an extra probe.
 - `18aebab` (P0-01/02) — `AetherPlaybackEngine.swift`, `PlayerViewModel.swift` and `PlayerViewModel+Flow.swift` handle rebuffer recovery and reopen completed titles at zero.
+- `d205d39` (P0-04 and the lifecycle portion of P0-05) — GlassCore `PlaybackTransitions.swift` and `PlaybackTransitionsTests.swift`, `PlayerViewModel.swift`, `PlayerViewModel+Flow.swift`, `PictureInPicture.swift`, `UI/PlayerScreen.swift` and `Core/Cache/MediaCacheServer.swift` cancel obsolete work and reject stale callbacks.
+
+Wait for PR 1b review. Check both jobs on the PR head. Device checks include a short rebuffer followed by 20 seconds of healthy playback, replay from Post-play, rapid channel or episode changes, dismissal during resolution, a paused seek followed by source replacement, PiP return and close, and the PR 1a badge when switching audio. No separate Atmos probe is enabled.
 
 ## PR 1a — merged in `6d4328d`
 
