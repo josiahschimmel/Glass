@@ -366,6 +366,7 @@ struct DetailPage: View, Equatable {
         .task(id: active) {
             guard active else { return }
             await model.load()
+            guard active, !Task.isCancelled else { return }
             // Get the neighbours ready so paging to them is instant.
             let neighbours = PerformanceProfile.isConstrained ? [next] : [previous, next]
             DetailModelCache.shared.prefetch(neighbours.compactMap { $0 })
