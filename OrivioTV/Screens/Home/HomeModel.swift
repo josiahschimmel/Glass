@@ -471,13 +471,10 @@ final class HomeModel: ObservableObject {
 /// Writes the Continue Watching snapshot for the Top Shelf (PIN-locked profiles excluded).
 @MainActor
 enum TopShelfExporter {
-    private static var lastIDs: [String] = []
+    private static var state = TopShelfExportState<TopShelfSnapshot.Item>()
 
     static func export(items: [ContinueWatchingItem], stores: AppStores) {
-        if stores.profiles.active.pinEnabled {
-            TopShelfSnapshot(items: [], updatedAt: Date()).save()
-            return
-        }
+        let profile = stores.profiles.active
         let scheme = Bundle.main.bundleIdentifier ?? "orivio"
         let entries = items.prefix(20).map { item -> TopShelfSnapshot.Item in
             let type = item.meta.type
@@ -490,11 +487,10 @@ enum TopShelfExporter {
                 playURL: "\(scheme)://resume/\(type)/\(HTTP.encodeComponent(id))",
                 displayURL: "\(scheme)://meta/\(type)/\(HTTP.encodeComponent(id))")
         }
-        let ids = entries.map { "\($0.id)\($0.progress)" }
-        guard ids != lastIDs else { return }
-        lastIDs = ids
-        TopShelfSnapshot(items: Array(entries), updatedAt: Date()).save()
-        TopShelfNotifier.contentChanged()
+        let changed = state.writeIfChanged(profileID: profile.id, pinEnabled: profile.pinEnabled, items: entries) {
+            TopShelfSnapshot(items: $0, updatedAt: Date()).save()
+        }
+        if changed { TopShelfNotifier.contentChanged() }
     }
 }
 
