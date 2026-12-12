@@ -223,8 +223,6 @@ struct InstalledAddon: Codable, Hashable, Identifiable {
     var isCinemeta: Bool { manifest.id == "com.linvo.cinemeta" || manifestURL.contains("cinemeta") }
 
     var isMetadataAddon: Bool { manifest.provides("meta") }
-    var isStreamAddon: Bool { manifest.provides("stream") }
-    var isSubtitleAddon: Bool { manifest.provides("subtitles") }
 }
 
 enum DefaultAddons {

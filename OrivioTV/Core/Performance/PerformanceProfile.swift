@@ -50,14 +50,12 @@ enum PerformanceProfile {
 
     // MARK: Budgets (low / mid / high)
 
-    static var imageMaxPixels: CGFloat { tier == .low ? 1920 : 3840 }
     /// tvOS draws the interface at 1080p, so a mid-tier backdrop needs no more
     /// than 1920 px wide; 2560 decoded ~40% more pixels for no visible gain.
     static var backdropMaxPixels: CGFloat { tier == .high ? 3840 : 1920 }
     static var imageCacheBytes: Int { [Tier.low: 96, .mid: 160, .high: 256][tier]! << 20 }
     static var imageCacheItems: Int { [Tier.low: 200, .mid: 300, .high: 400][tier]! }
     static var engineReadAheadBytes: Int64 { Int64([Tier.low: 220, .mid: 400, .high: 1000][tier]!) << 20 }
-    static var cacheWorkers: Int { [Tier.low: 4, .mid: 6, .high: 8][tier]! }
     static var responseCacheEntries: Int { [Tier.low: 32, .mid: 64, .high: 96][tier]! }
     static var collectionParallelFolders: Int { [Tier.low: 3, .mid: 4, .high: 6][tier]! }
     static var homeFetchConcurrency: Int { [Tier.low: 3, .mid: 4, .high: 6][tier]! }
