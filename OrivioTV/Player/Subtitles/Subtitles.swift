@@ -204,74 +204,75 @@ final class SubtitleController: ObservableObject {
     @Published private(set) var addonsLoaded = false
 
     private var urlInfos: [String: SidecarSubtitle] = [:]
-    private var didAutoPick = false
+    private var selection = SubtitleSelection()
+    private var needsAutoPick = false
+    private var fetchTask: Task<Void, Never>?
     weak var engine: PlaybackEngine?
 
     func reset() {
+        fetchTask?.cancel()
+        fetchTask = nil
+        selection.reset()
         choices = [.none]
         selected = .none
         parts = []
-        didAutoPick = false
+        addonSubtitles = []
+        addonsLoaded = false
         urlInfos = [:]
     }
 
-    func loadAddonSubtitles(meta: MetaItem, video: MetaVideo?, filename: String?) async {
+    func loadAddonSubtitles(meta: MetaItem, video: MetaVideo?, filename: String?) {
+        fetchTask?.cancel()
+        let token = selection.beginLoad()
         addonsLoaded = false
-        let subs = await SubtitleFetcher.fetchAll(meta: meta, video: video, filename: filename)
-        addonSubtitles = subs
-        addonsLoaded = true
-        rebuild()
+        fetchTask = Task { [weak self] in
+            let subs = await SubtitleFetcher.fetchAll(meta: meta, video: video, filename: filename)
+            guard !Task.isCancelled, let self, self.selection.accept(token) else { return }
+            self.addonSubtitles = subs
+            self.addonsLoaded = true
+            self.rebuild()
+            // Retry a selected sidecar on manual reload. Never restore an older user choice.
+            if case .addon(let sub) = self.selected.source, self.urlInfos[sub.url] == nil,
+               let current = self.choices.first(where: { $0.id == self.selected.id }) {
+                self.select(current)
+            }
+        }
     }
 
     func rebuild() {
         var list: [SubtitleChoice] = [.none]
         if let e = engine {
-            for t in e.subtitleTracks where Self.englishEmbedded(t) {
+            for t in e.subtitleTracks where EnglishSubtitles.isEnglish(t.language, embeddedTitle: t.name) {
                 list.append(SubtitleChoice(id: "e:\(t.id)", title: t.displayName, detail: t.isImage ? "Embedded · image" : "Embedded",
-                                           language: t.language, source: .embedded(t), isForced: t.isForced))
+                                           language: "en", source: .embedded(t), isForced: t.isForced))
             }
         }
         var seen = Set<String>()
         for s in addonSubtitles where EnglishSubtitles.isEnglish(s.lang) && seen.insert(s.url).inserted {
-            let langName = Languages.normalize(s.lang).map(Languages.name) ?? s.lang
-            list.append(SubtitleChoice(id: "a:\(s.url)", title: langName, detail: s.addonName, language: s.lang, source: .addon(s)))
+            list.append(SubtitleChoice(id: "a:\(s.url)", title: Languages.name("en"), detail: s.addonName, language: "en", source: .addon(s)))
         }
         choices = list
+        needsAutoPick = true
     }
 
-    /// Language tag wins. A missing tag can still match an English display name.
-    private static func englishEmbedded(_ track: EngineTrack) -> Bool {
-        if EnglishSubtitles.isEnglish(track.language) { return true }
-        let lang = track.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        let missing = lang.isEmpty || lang == "und" || lang == "unknown"
-        return missing && EnglishSubtitles.isEnglish(track.name)
-    }
-
-    /// Default pick: "on by default" → preferred language, then secondary;
-    /// forced tracks if enabled; with "Prefer add-on subtitles" the pick waits for add-ons.
+    /// The player tick retries when tracks arrive. Never latch a failed pick.
     func autoPickIfNeeded(settings s: PlayerSettings) {
-        guard !didAutoPick else { return }
-        if s.preferAddonSubtitles && !addonsLoaded { return }
-        rebuild()
-        didAutoPick = true
+        guard needsAutoPick, selection.canAutoPick(preferAddon: s.preferAddonSubtitles), choices.count > 1 else { return }
+        needsAutoPick = false
         let embedded = choices.filter { if case .embedded = $0.source { return true }; return false }
-        let addon = choices.filter { if case .addon = $0.source { return true }; return false }
-        // Forced tracks in the audio language even when subtitles are off.
-        if s.preferForcedSubtitles, let forced = embedded.first(where: { $0.isForced && Languages.matches($0.language, s.preferredAudioLanguage) }), !s.subtitlesOnByDefault {
-            select(forced, settings: s)
+        if !s.subtitlesOnByDefault {
+            if s.preferForcedSubtitles, Languages.matches(s.preferredAudioLanguage, "en"),
+               let forced = embedded.first(where: { $0.isForced }) { select(forced) }
             return
         }
-        guard s.subtitlesOnByDefault else { return }
-        for lang in ["en"] {
-            let e = embedded.filter { Languages.matches($0.language, lang) }
-            let a = addon.filter { Languages.matches($0.language, lang) }
-            let eBest = s.preferForcedSubtitles ? (e.first { !$0.isForced } ?? e.first) : (e.first { !$0.isForced } ?? e.first)
-            let pick = s.preferAddonSubtitles ? (a.first ?? eBest) : (eBest ?? a.first)
-            if let pick { select(pick, settings: s); return }
-        }
+        let external = choices.first { if case .addon = $0.source { return true }; return false }
+        let local = embedded.first { !$0.isForced } ?? embedded.first
+        if let pick = s.preferAddonSubtitles ? (external ?? local) : (local ?? external) { select(pick) }
     }
 
-    func select(_ choice: SubtitleChoice, settings: PlayerSettings) {
+    func select(_ choice: SubtitleChoice) {
+        guard choices.contains(choice) else { return }
+        selection.didSelect()
         selected = choice
         parts = []
         switch choice.source {
@@ -308,12 +309,10 @@ final class SubtitleController: ObservableObject {
     }
 
     /// Re-fetch add-on tracks and restore the selection (replacing failed downloads).
-    func reload(meta: MetaItem, video: MetaVideo?, settings: PlayerSettings) async {
-        let keep = selected
+    func reload(meta: MetaItem, video: MetaVideo?) {
         urlInfos = [:]
         AddonClient.subtitleCache.removeAll()
-        await loadAddonSubtitles(meta: meta, video: video, filename: nil)
-        if let again = choices.first(where: { $0.id == keep.id }) { select(again, settings: settings) }
+        loadAddonSubtitles(meta: meta, video: video, filename: nil)
     }
 }
 

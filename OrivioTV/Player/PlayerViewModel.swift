@@ -91,9 +91,8 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var pipActive = false
 
     let subtitles = SubtitleController()
-    /// §7.19 scrub previews (coarse pass after the first frame, fine pass while scrubbing).
+    /// Optional cached stills for the scrubber.
     let previews = ScrubPreviews()
-    private let previewGate = PreviewGate()
     private var previewsStarted = false
     let decisions = PlaybackDecisionLog()
     let settings: PlayerSettingsStore
@@ -212,7 +211,6 @@ final class PlayerViewModel: ObservableObject {
         loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
         openWithPreflight(url: request.url, headers: request.headers, startAt: pendingResume ?? 0)
         startTick()
-        Task { await subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename) }
         computeNextEpisode()
         loadEpisodeList()
         onNowPlayingChanged?(meta, video)
@@ -256,7 +254,10 @@ final class PlayerViewModel: ObservableObject {
         engineKind = e.kind
         subtitles.engine = e
         subtitles.reset()
+        subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
+        audioInfo = AudioFormatInfo()
+        videoInfo = VideoFormatInfo()
         engineState = .preparing
         openedAt = nil
         cacheDurationNoted = false
@@ -290,8 +291,6 @@ final class PlayerViewModel: ObservableObject {
         checkUpNextTrigger(t)
         checkStall()
         if let s = scrub, !s.wheel, Date().timeIntervalSince(s.lastInput) > 6 { cancelScrub() }
-        // Previews stand aside while the demuxer read-ahead is short (8 s; the passes poll this).
-        previewGate.set(isPaused || bufferedTime - t >= 8)
         if !cacheDurationNoted, duration > 0, !isLive {
             cacheDurationNoted = true
             MediaCacheServer.shared.noteDuration(duration)
@@ -317,8 +316,7 @@ final class PlayerViewModel: ObservableObject {
 
     func refreshInfo() {
         guard let e = engine else { return }
-        videoInfo = e.videoInfo
-        audioInfo = e.audioInfo
+        engineFormatChanged(e)
         audioTracks = e.audioTracks
         selectedAudioID = e.selectedAudio?.id
         var status: [String] = []
@@ -437,7 +435,6 @@ final class PlayerViewModel: ObservableObject {
         speed = mem.speed
         audioSync = mem.audioSync
         loadEpisodeList()
-        Task { await subtitles.loadAddonSubtitles(meta: meta, video: newVideo, filename: e.stream.behaviorHints?.filename) }
     }
 
     /// Reopens the engine for the current request (episode advance keeps the display pin).
@@ -582,7 +579,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func selectSubtitle(_ c: SubtitleChoice) {
-        subtitles.select(c, settings: settings.value)
+        subtitles.select(c)
         PlaybackMemory.update(titleKey) { $0.subtitleLanguage = Languages.normalize(c.language) }
     }
 
@@ -657,7 +654,6 @@ final class PlayerViewModel: ObservableObject {
         if paused { engine?.pause() }
         scrub = ScrubState(target: currentTime, pausedByScrub: paused)
         hideTask?.cancel()
-        if previewsStarted { previews.refine(around: currentTime) }
     }
 
     // MARK: - Hybrid disk cache (§7.18)
@@ -685,14 +681,6 @@ final class PlayerViewModel: ObservableObject {
         return proxied
     }
 
-    /// The disk-only preview lane, when the film around `t` is already cached.
-    private func cacheLaneURL(covering t: Double) -> URL? {
-        let cache = MediaCacheServer.shared
-        guard cache.hasLiveSession, let lane = cache.thumbnailURL, duration > 0 else { return nil }
-        let f = t / duration
-        return cacheSpans.contains { $0.contains(f) } ? lane : nil
-    }
-
     /// Cached byte spans → runtime fractions, calibrated piecewise through the
     /// engine's read head (the one byte offset whose playback time is known);
     /// bytes and time disagree by minutes on a variable-bitrate file.
@@ -715,16 +703,7 @@ final class PlayerViewModel: ObservableObject {
     private func startPreviews() {
         previewsStarted = true
         guard settings.value.scrubPreviews, ScrubPreviews.eligible(url: request.url, isLive: isLive) else { return }
-        let gate = previewGate
-        previews.playbackHealthy = { gate.value }
-        previews.cacheLane = { [weak self] t in self?.cacheLaneURL(covering: t) }
-        previews.start(url: request.url, headers: request.headers, duration: duration)
-    }
-
-    /// Re-centres the fine pass as the target travels (it ignores moves under 20 s).
-    private func refinePreviews() {
-        guard previewsStarted, let t = scrub?.target else { return }
-        previews.refine(around: t)
+        previews.start(url: request.url, duration: duration)
     }
 
     func scrubPan(dx: CGFloat) {
@@ -735,7 +714,6 @@ final class PlayerViewModel: ObservableObject {
         s.lastInput = Date()
         scrub = s
         lastPanAt = Date()
-        refinePreviews()
     }
 
     func scrubWheel(angleDelta: Double) {
@@ -746,7 +724,6 @@ final class PlayerViewModel: ObservableObject {
         s.wheelAngle += angleDelta
         s.lastInput = Date()
         scrub = s
-        refinePreviews()
     }
 
     func endWheel() {
@@ -760,13 +737,11 @@ final class PlayerViewModel: ObservableObject {
         s.target = max(0, min(duration, s.target + Double(dir * settings.value.scrubberJump)))
         s.lastInput = Date()
         scrub = s
-        refinePreviews()
     }
 
     func commitScrub() {
         guard let s = scrub else { return }
         scrub = nil
-        previews.endScrub()
         if s.pausedByScrub || isPaused { isPaused = false }
         seek(to: s.target, keepPaused: false)
         engine?.play()
@@ -776,7 +751,6 @@ final class PlayerViewModel: ObservableObject {
     func cancelScrub() {
         guard let s = scrub else { return }
         scrub = nil
-        previews.endScrub()
         if s.pausedByScrub {
             engine?.play()
             isPaused = false
@@ -958,6 +932,7 @@ final class PlayerViewModel: ObservableObject {
         engine?.stop()
         engine = nil
         subtitles.engine = nil
+        subtitles.reset()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1095,11 +1070,18 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 self.beginScrub()
                 self.scrub?.target = t
                 self.scrub?.lastInput = Date().addingTimeInterval(60)
-                self.previews.refine(around: t)
                 DebugLog.write("SCRUBTEST frames=\(self.previews.frames.count)")
             }
         }
         #endif
+    }
+
+    func engineFormatChanged(_ e: PlaybackEngine) {
+        guard e === engine else { return }
+        let audio = e.audioInfo
+        let video = e.videoInfo
+        if audioInfo != audio { audioInfo = audio }
+        if videoInfo != video { videoInfo = video }
     }
 
     func engineTracksChanged(_ e: PlaybackEngine) {
@@ -1130,12 +1112,4 @@ enum IntroService {
         }
         return out
     }
-}
-
-/// The buffer-health flag the preview passes poll from their own threads.
-final class PreviewGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var healthy = true
-    var value: Bool { lock.lock(); defer { lock.unlock() }; return healthy }
-    func set(_ v: Bool) { lock.lock(); healthy = v; lock.unlock() }
 }

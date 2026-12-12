@@ -1,21 +1,15 @@
 import UIKit
 
-/// One scrub still. Generation moved off KSPlayer's FFmpeg modules with the
-/// engine swap; cached sets still load, and a film with no cache shows none.
 struct ScrubThumbnail {
     let image: UIImage
     let time: Double
 }
 
-/// The player's preview set. The view model still calls start / refine / stop;
-/// this build only replays a set already written under OrivioCache/scrub.
+/// Read existing thumbnail sets without opening another stream.
 @MainActor
 final class ScrubPreviews: ObservableObject {
     @Published private(set) var frames: [ScrubThumbnail] = []
-    private var url: URL?
     private var duration: Double = 0
-    var playbackHealthy: @Sendable () -> Bool = { true }
-    var cacheLane: ((Double) -> URL?)?
 
     static func eligible(url: URL, isLive: Bool) -> Bool {
         guard !isLive, !PerformanceProfile.isLowPower else { return false }
@@ -24,18 +18,12 @@ final class ScrubPreviews: ObservableObject {
         return url.isFileURL || url.scheme?.hasPrefix("http") == true
     }
 
-    func start(url: URL, headers: [String: String], duration: Double) {
+    func start(url: URL, duration: Double) {
         stop()
         guard duration > 0 else { return }
-        self.url = url
         self.duration = duration
-        _ = headers
         if let cached = ScrubPreviewCache.load(url: url) { frames = cached }
     }
-
-    func refine(around t: Double) { _ = t }
-
-    func endScrub() {}
 
     func stop() {
         frames = []

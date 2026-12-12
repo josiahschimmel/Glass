@@ -34,8 +34,14 @@ set +e
 # when a free account can't provision an id, e.g. the Top Shelf extension.
 SIGN_ARGS=(-allowProvisioningUpdates)
 [ "${UNSIGNED:-0}" = 1 ] && SIGN_ARGS=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
+RESULT_ARGS=()
+BUILD_LOG=/dev/null
+if [[ -n "${GLASS_BUILD_RESULTS:-}" ]]; then
+  BUILD_LOG="$GLASS_BUILD_RESULTS/build.log"
+  RESULT_ARGS=(-resultBundlePath "$GLASS_BUILD_RESULTS/Glass.xcresult")
+fi
 xcodebuild -project Glass.xcodeproj -scheme Glass -destination 'generic/platform=tvOS' \
-  -configuration Release "${SIGN_ARGS[@]}" build 2>&1 | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
+  -configuration Release "${SIGN_ARGS[@]}" "${RESULT_ARGS[@]}" build 2>&1 | tee "$BUILD_LOG" | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
 BUILD_STATUS="${pipestatus[1]}"
 set -e
 [ "$BUILD_STATUS" -eq 0 ] || { echo "!! Release build failed (status $BUILD_STATUS)"; exit 1; }

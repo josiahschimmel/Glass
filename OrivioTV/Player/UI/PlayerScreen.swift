@@ -1,4 +1,5 @@
 import SwiftUI
+import GlassCore
 
 enum PlayerFocus: Hashable {
     case catcher
@@ -84,6 +85,13 @@ struct PlayerScreen: View {
             if let d = vm.quickSeekHUD, vm.overlay == .none { QuickSeekHUD(delta: d) }
             // 17. Skip Intro pill.
             if vm.showsSkipIntro { skipIntroPill }
+            // Each track gets its own fade timer and first Atmos confirmation.
+            if vm.firstFrameShown, let id = vm.audioInfo.trackID, let badge = vm.audioInfo.badge {
+                AudioFormatOverlay(badge: badge)
+                    .id(id)
+                    .allowsHitTesting(false)
+                    .focusable(false)
+            }
             // 18. Exit black cover.
             if vm.exitCover { Color.black }
         }
@@ -331,5 +339,54 @@ struct LiveChannelBannerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         .padding(.leading, 90)
         .padding(.bottom, 80)
+    }
+}
+
+private struct AudioFormatOverlay: View {
+    let badge: PlaybackBadges.Audio
+    @State private var visible = true
+    @State private var hasShownTrueHDAtmos = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if badge.isTrueHDAtmos {
+                DolbySymbol().frame(width: 36, height: 20).accessibilityHidden(true)
+            }
+            Text(badge.text).font(.system(size: 25, weight: .semibold))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 12))
+        .opacity(visible ? 1 : 0)
+        .padding(.leading, 90)
+        .padding(.top, 58)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Once confirmed, keep the timer ID stable even if telemetry drops out.
+        .task(id: hasShownTrueHDAtmos || badge.isTrueHDAtmos) {
+            if badge.isTrueHDAtmos { hasShownTrueHDAtmos = true }
+            visible = true
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.3)) { visible = false }
+        }
+    }
+}
+
+private struct DolbySymbol: Shape {
+    func path(in rect: CGRect) -> Path {
+        var mark = Path()
+        for side in [-1.0, 1.0] as [CGFloat] {
+            let edge = rect.midX + side * rect.width / 2
+            let center = rect.midX + side * rect.width * 0.035
+            mark.move(to: CGPoint(x: edge, y: rect.minY))
+            mark.addLine(to: CGPoint(x: center, y: rect.minY))
+            mark.addLine(to: CGPoint(x: center, y: rect.maxY))
+            mark.addLine(to: CGPoint(x: edge, y: rect.maxY))
+            mark.addArc(center: CGPoint(x: edge, y: rect.midY), radius: rect.height * 0.36,
+                        startAngle: .degrees(90), endAngle: .degrees(-90), clockwise: side < 0)
+            mark.closeSubpath()
+        }
+        return mark
     }
 }

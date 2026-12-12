@@ -1,5 +1,19 @@
 # Glass v1 handoff
 
+## PR 1a — review checkpoint
+
+Branch `codex/wave-1a` from `main` at `bb3e097`. See [the architect's scope](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187) and [the follow-up](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646883798). Wait for review before PR 1b. Wave 2 remains on hold.
+
+- `7f6a6e9` (P1-07) — GlassCore `AIOStreamsManifestURL.swift` and `AIOStreamsManifestURLTests.swift` preserve encoded configuration paths and parse named hosts with ports.
+- `6d42b40` (partial P1-15) — `PredictiveSearchTests.swift` finishes the suspended fetch. `.github/workflows/build-tvos-ipa.yml` boots the selected tvOS simulator and uploads failure diagnostics with `scripts/make-ipa.sh`. Removed obsolete scheme queries and a stale comment in `project.yml`.
+- `fca80ef` (P1-10/11) — GlassCore `EnglishSubtitles.swift` and `EnglishSubtitlesTests.swift`, player `Subtitles/Subtitles.swift`, `PlayerViewModel.swift` and `UI/PlayerInfoSheet.swift` filter English tracks, retry selection after arrival and discard old loads.
+- `82deb75` (P1-14/P2-03) — player `Engine/AetherPlaybackEngine.swift`, `PlayerViewModel.swift` and `ScrubThumbnailer.swift` disable background preview generation and retain cached frames.
+- `e5caff3` (P1-02 and overlay) — GlassCore `PlaybackBadges.swift` and `PlaybackBadgesTests.swift`, player `Engine/{PlaybackEngine,AetherPlaybackEngine}.swift`, `PlayerViewModel.swift` and `UI/{PlayerScreen,PlayerTransport,PlayerInfoSheet}.swift` share the active format. The Dolby symbol requires a bridged TrueHD track and a live 5.1.2 renderer sample from `diagnostics.liveTelemetry.objectAudio`.
+
+Check both PR jobs. On Apple TV verify the overlay on start and track switch, remote focus, OpenSubtitles arrival across episodes, and Sonos MAT reception. Renderer telemetry alone cannot confirm the HDMI sink.
+
+## Previous milestone status
+
 Status: **Milestone 2 CI is green.** Pull request: https://github.com/josiahschimmel/Glass/pull/2 (`feat/glass-m2` → `feat/glass-m1`). Milestone 1 stays on `feat/glass-m1` (https://github.com/josiahschimmel/Glass/pull/1). Run 48935423422 on `2ef6cf6d801be4958dfe7990a794a0e7a14ecc80` passed `unsigned-ipa` and `unit-tests`. Artifact `Glass-tvOS-unsigned.ipa` is 25208656 bytes.
 
 Branch: `feat/glass-m2` (stacked on `feat/glass-m1`)  
@@ -210,9 +224,9 @@ FFmpeg stream index; `TrackInfo.isAtmos` is E-AC-3 JOC; TrueHD Atmos shows up on
 - `scripts/make-ipa.sh` with `UNSIGNED=1` passes `CODE_SIGNING_ALLOWED=NO` `CODE_SIGNING_REQUIRED=NO`, packages `Glass.app` / `com.josiahschimmel.glass`, and writes `ipa_out/Glass-tvOS-unsigned.ipa`.
 - `.github/workflows/build-tvos-ipa.yml` builds that file on `xcode-27` and uploads it. The same workflow's `unit-tests` job runs `GlassCore` on an Apple TV simulator.
 
-## Resume handoff prompt
+## Archived Milestone 2 handoff prompt
 
-Paste this into a new coding session. Milestone 2's Actions run is green. Do not reopen Milestone 2 unless a later run fails.
+For historical context only. Follow the PR 1a checkpoint above.
 
 ```
 Continue Glass v1 on https://github.com/josiahschimmel/Glass, branch feat/glass-m2, based on feat/glass-m1. Read AGENTS.md and HANDOFF.md first.

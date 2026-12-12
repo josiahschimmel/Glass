@@ -17,7 +17,11 @@ jobs:
         run: cp Secrets.example.swift OrivioTV/Secrets.swift
 
       - name: Unsigned Release IPA
-        run: UNSIGNED=1 ./scripts/make-ipa.sh
+        run: |
+          set -euo pipefail
+          export GLASS_BUILD_RESULTS="$RUNNER_TEMP/GlassBuild"
+          mkdir -p "$GLASS_BUILD_RESULTS"
+          UNSIGNED=1 ./scripts/make-ipa.sh 2>&1 | tee "$GLASS_BUILD_RESULTS/package.log"
 
       - name: Upload Glass-tvOS-unsigned.ipa
         uses: actions/upload-artifact@v4
@@ -25,6 +29,14 @@ jobs:
           name: Glass-tvOS-unsigned.ipa
           path: ipa_out/Glass-tvOS-unsigned.ipa
           if-no-files-found: error
+
+      - name: Upload unsigned-ipa diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ipa-diagnostics
+          path: ${{ runner.temp }}/GlassBuild/
+          retention-days: 7
 
   # Same runner as the IPA. The suite is GlassCore: no AetherEngine and no
   # Apple TV hardware. xcodebuild runs it in an Apple TV simulator.
@@ -39,13 +51,17 @@ jobs:
         working-directory: Packages/GlassCore
         run: |
           set -euo pipefail
-          DEST=$(python3 - <<'PY'
-          import json, subprocess, sys
+          RESULTS="$RUNNER_TEMP/GlassTests"
+          mkdir -p "$RESULTS"
+          exec > >(tee "$RESULTS/tests.log") 2>&1
+          UDID=$(python3 - <<'PY'
+          import json, re, subprocess, sys
           raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
           data = json.loads(raw)
           picks = []
           for runtime, devices in data.get("devices", {}).items():
-              if "tvOS" not in runtime:
+              version = re.search(r"tvOS-(\d+(?:-\d+)*)$", runtime)
+              if not version:
                   continue
               for device in devices:
                   if not device.get("isAvailable", True):
@@ -53,22 +69,30 @@ jobs:
                   name = device.get("name", "")
                   if "Apple TV" not in name:
                       continue
-                  picks.append((name, device["udid"], runtime))
+                  picks.append((tuple(map(int, version[1].split("-"))), "4K" in name, device["udid"]))
           if not picks:
               sys.stderr.write(raw[:6000] + "\n")
               sys.exit("no Apple TV simulator on this runner")
-          picks.sort(key=lambda item: (0 if "4K" in item[0] else 1, item[0]))
-          name, udid, runtime = picks[0]
-          print(f"platform=tvOS Simulator,id={udid}", file=sys.stderr)
-          print(f"platform=tvOS Simulator,id={udid}")
+          print(max(picks)[2])
           PY
           )
+          xcrun simctl bootstatus "$UDID" -b
+          DEST="platform=tvOS Simulator,id=$UDID"
           echo "Using $DEST"
           xcodebuild -list
           xcodebuild test \
+            -resultBundlePath "$RESULTS/GlassCore.xcresult" \
             -scheme GlassCore \
             -destination "$DEST" \
             -derivedDataPath "${RUNNER_TEMP}/GlassCoreDerived" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
+
+      - name: Upload unit-tests diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-tests-diagnostics
+          path: ${{ runner.temp }}/GlassTests/
+          retention-days: 7

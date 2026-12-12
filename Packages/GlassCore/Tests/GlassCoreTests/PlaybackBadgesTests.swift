@@ -2,44 +2,46 @@ import XCTest
 @testable import GlassCore
 
 final class PlaybackBadgesTests: XCTestCase {
-    func testTrueHDAtmosMatBed() {
-        let labels = PlaybackBadges.labels(PlaybackSignals(
-            audioCodec: "truehd", atmos: true, delivery: "bridged"
-        ))
-        XCTAssertEqual(labels, ["TrueHD Atmos", "Dolby MAT 5.1.2"])
+    func testOnlyTrueHDWithLive512RendererGetsDolbySymbol() {
+        let bed = PlaybackBadges.audio(codec: "truehd", layout: "7.1", delivery: "bridged", objectLayout: "5.1.2")
+        XCTAssertEqual(bed?.text, "TrueHD Atmos · 5.1.2")
+        XCTAssertEqual(bed?.isTrueHDAtmos, true)
+        for layout in [nil, "7.1.4"] as [String?] {
+            let plain = PlaybackBadges.audio(codec: "TrueHD", layout: "7.1", delivery: "bridged",
+                                             joc: true, objectLayout: layout)
+            XCTAssertEqual(plain?.text, "TrueHD · 7.1")
+            XCTAssertEqual(plain?.isTrueHDAtmos, false)
+        }
+        XCTAssertEqual(PlaybackBadges.audio(codec: "truehd", delivery: "decoded", objectLayout: "5.1.2")?.text, "TrueHD")
+        XCTAssertEqual(PlaybackBadges.audio(codec: "dts", delivery: "bridged", objectLayout: "5.1.2")?.text, "DTS")
     }
 
-    func testDDPlusAtmosStreamCopy() {
-        XCTAssertEqual(
-            PlaybackBadges.labels(PlaybackSignals(audioCodec: "eac3", atmos: true, delivery: "streamCopy")),
-            ["DD+ Atmos"]
-        )
-        XCTAssertEqual(
-            PlaybackBadges.labels(PlaybackSignals(atmos: true, delivery: "streamCopy")),
-            ["DD+ Atmos"]
-        )
+    func testDDPlusAtmosRequiresJOCAndStreamCopy() {
+        let joc = PlaybackBadges.audio(codec: "eac3", layout: "5.1(side)", delivery: "streamCopy", joc: true)
+        XCTAssertEqual(joc?.text, "DD+ Atmos")
+        XCTAssertEqual(joc?.isTrueHDAtmos, false)
+        XCTAssertEqual(PlaybackBadges.audio(codec: "eac3", layout: "5.1", delivery: "bridged", joc: true)?.text, "DD+ · 5.1")
+        XCTAssertEqual(PlaybackBadges.audio(codec: "E-AC-3", layout: "5.1(side)", delivery: "streamCopy")?.text, "DD+ · 5.1")
     }
 
-    func testDolbyVisionProfile81AndHDR10() {
-        XCTAssertEqual(
-            PlaybackBadges.labels(PlaybackSignals(dynamicRange: "HDR10", isDolbyVision: true, dvProfile: 7, convertedToProfile81: true)),
-            ["DV Profile 8.1"]
-        )
-        XCTAssertEqual(
-            PlaybackBadges.labels(PlaybackSignals(isDolbyVision: true, dvProfile: 8)),
-            ["DV Profile 8.1"]
-        )
-        XCTAssertEqual(
-            PlaybackBadges.labels(PlaybackSignals(dynamicRange: "HDR10")),
-            ["HDR10"]
-        )
-        XCTAssertEqual(
-            PlaybackBadges.labels(PlaybackSignals(dynamicRange: "HDR10+", audioCodec: "truehd", atmos: true, delivery: "bridged")),
-            ["HDR10+", "TrueHD Atmos", "Dolby MAT 5.1.2"]
-        )
+    func testOtherAudioAndMissingDelivery() {
+        XCTAssertEqual(PlaybackBadges.audio(codec: "ac3", layout: "5.1", delivery: "streamCopy")?.text, "AC-3 · 5.1")
+        XCTAssertEqual(PlaybackBadges.audio(codec: "aac", layout: "stereo", delivery: "streamCopy", joc: true)?.text, "AAC · 2.0")
+        XCTAssertEqual(PlaybackBadges.audio(codec: "pcm_s24le", delivery: "decoded")?.text, "PCM")
+        XCTAssertEqual(PlaybackBadges.audio(codec: "flac", channels: 8, delivery: "decoded")?.text, "FLAC · 8 ch")
+        XCTAssertNil(PlaybackBadges.audio(codec: "truehd", delivery: "droppedNoPipeline", objectLayout: "5.1.2"))
+        XCTAssertNil(PlaybackBadges.audio(codec: "", delivery: "streamCopy"))
     }
 
-    func testSDRWithoutAtmosHasNoBadge() {
-        XCTAssertTrue(PlaybackBadges.labels(PlaybackSignals(dynamicRange: "SDR", audioCodec: "aac")).isEmpty)
+    func testServedVideoAndProfileCompatibility() {
+        let dv = "Dolby Vision"
+        XCTAssertEqual(PlaybackBadges.picture(dynamicRange: dv, profile: 7, convertedTo81: true), "DV Profile 8.1")
+        XCTAssertEqual(PlaybackBadges.picture(dynamicRange: dv, profile: 8, compatibilityID: 1), "DV Profile 8.1")
+        XCTAssertEqual(PlaybackBadges.picture(dynamicRange: dv, profile: 8), "DV Profile 8")
+        XCTAssertEqual(PlaybackBadges.picture(dynamicRange: dv, profile: 8, compatibilityID: 4), "DV Profile 8")
+        for range in ["HDR10", "HDR10+", "HLG"] {
+            XCTAssertEqual(PlaybackBadges.picture(dynamicRange: range, profile: 7), range)
+        }
+        XCTAssertNil(PlaybackBadges.picture(dynamicRange: "SDR", profile: 8))
     }
 }
