@@ -32,7 +32,7 @@ struct StreamsView: View {
 
     init(request: StreamsRequest) {
         self.request = request
-        _search = StateObject(wrappedValue: StreamSearch(meta: request.meta, video: request.video))
+        _search = StateObject(wrappedValue: StreamSearch.forSources(request))
     }
 
     private var meta: MetaItem { request.meta }
@@ -75,7 +75,9 @@ struct StreamsView: View {
         .pageFrame()
         .ignoresSafeArea()
         .onAppear(perform: start)
+        .onChange(of: search.isComplete) { _, done in if done { runFinalPickIfReady() } }
         .onDisappear {
+            search.onEntries = nil
             search.cancel()
             resolveTask?.cancel()
         }
@@ -129,7 +131,13 @@ struct StreamsView: View {
             }
             search.onEntries = { _ in tryAutoLinkEarly() }
         }
-        search.start()
+        if search.alreadyStarted(for: request) {
+            // Include batches received before the single callback changed hands.
+            if !search.entries.isEmpty { tryAutoLinkEarly() }
+            if search.isComplete { runFinalPickIfReady() }
+        } else {
+            search.start()
+        }
     }
 
     /// 1. Auto Link Selector early pick — as soon as a qualifying link arrives.
@@ -392,7 +400,6 @@ struct StreamsView: View {
             }
             FocusAnchor()
         }
-        .onChange(of: search.isComplete) { _, done in if done { runFinalPickIfReady() } }
     }
 
     private func resolvingOverlay(_ e: StreamEntry) -> some View {

@@ -383,6 +383,7 @@ struct DetailPage: View, Equatable {
             }
         }
         .onDisappear {
+            activation += 1
             video.stop()
             model.stopPreview()
             if active { focusRouter.blockNav?(false) }
@@ -813,7 +814,7 @@ struct DetailPage: View, Equatable {
         stopTrailer()
         model.rememberReturnFocus(video: pick)
         toasts.show("Shuffling \(meta.name)", systemImage: "dice.fill")
-        router.push(.streams(StreamsRequest(meta: meta, video: pick, mode: .shuffle)))
+        router.push(.streams(model.streamsRequest(video: pick, mode: .shuffle)))
     }
 
     private func play(_ t: (video: MetaVideo?, progress: WatchProgress?), fromStart: Bool) {
@@ -821,7 +822,7 @@ struct DetailPage: View, Equatable {
         model.rememberReturnFocus(video: t.video)
         let resumable = t.progress?.isResumable ?? false
         let mode: StreamsMode = fromStart ? (resumable ? .resume(fromStart: true) : .fromStart) : (resumable ? .resume(fromStart: false) : .normal)
-        router.push(.streams(StreamsRequest(meta: meta, video: t.video, mode: mode)))
+        router.push(.streams(model.streamsRequest(video: t.video, mode: mode)))
     }
 
     // MARK: More menu
@@ -851,7 +852,7 @@ struct DetailPage: View, Equatable {
         }
         items.append(.init(title: "Play Manually", systemImage: "list.bullet") {
             model.rememberReturnFocus(video: target.video)
-            router.push(.streams(StreamsRequest(meta: meta, video: target.video, mode: .manual)))
+            router.push(.streams(model.streamsRequest(video: target.video, mode: .manual)))
         })
         if let cid = model.enrichment?.collectionID, let name = model.enrichment?.collectionName {
             items.append(.init(title: "Go to Collection", systemImage: "square.stack") {
@@ -943,8 +944,9 @@ struct PlayHoldMenu: ViewModifier {
         if enabled {
             StableContextMenu(content: content, key: "\(meta.id)|\(video?.id ?? "")") {
                 Button {
-                    DetailModelCache.shared.model(for: meta).rememberReturnFocus(video: video)
-                    router.push(.streams(StreamsRequest(meta: meta, video: video, mode: .manual)))
+                    let model = DetailModelCache.shared.model(for: meta)
+                    model.rememberReturnFocus(video: video)
+                    router.push(.streams(model.streamsRequest(video: video, mode: .manual)))
                 } label: {
                     Label("Play Manually", systemImage: "list.bullet")
                 }
