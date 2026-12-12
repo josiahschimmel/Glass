@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import GlassCore
 
 enum PlayerOverlay: Equatable {
     case none, controls, pauseInfo, audio, subtitles, episodes, sources, speed, engine, info
@@ -871,7 +872,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func scrobble(_ action: String) {
-        guard stores.trakt.isSignedIn, stores.traktFlags.value.scrobble, !isLive, !isRecording, duration > 0 else { return }
+        guard ScrobblePolicy.allows(signedIn: stores.trakt.isSignedIn, enabled: stores.traktFlags.value.scrobble, isLive: isLive, isRecording: isRecording, duration: duration) else { return }
         if action == "start" { scrobbleStarted = true }
         let fraction = currentTime / duration
         let m = meta, v = video

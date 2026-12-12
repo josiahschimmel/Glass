@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 /// The link last played for a title — used by "Reuse last link".
 struct LastLink: Codable, Equatable {
@@ -264,13 +265,12 @@ final class ProgressStore: ObservableObject, ProfileScoped {
     func applyRemote(_ remote: [WatchProgress]) {
         var merged = entries
         for r in remote {
-            if let at = removed.ids[r.metaID], r.updatedAt <= at { continue }
             // Same timestamp = the row we already hold (usually our own push
             // echoed back). Re-adopting it blanked its title — the account
             // stores no names — so every 90 s pull republished Continue
             // Watching, and the name backfill republished it again.
-            if let local = merged[r.id], local.updatedAt >= r.updatedAt { continue }
-            if let playing = silent[r.id], playing.updatedAt >= r.updatedAt { continue }
+            let localAt = [merged[r.id]?.updatedAt, silent[r.id]?.updatedAt].compactMap { $0 }.max()
+            guard ContinueWatchingMerge.shouldAdopt(incomingUpdatedAt: r.updatedAt, localUpdatedAt: localAt, removedAt: removed.ids[r.metaID]) else { continue }
             var copy = r
             if let local = merged[r.id] {
                 copy.signature = local.signature
@@ -306,8 +306,7 @@ final class ProgressStore: ObservableObject, ProfileScoped {
     func mergeFromTracker(_ rows: [WatchProgress]) {
         var changed = false
         for r in rows {
-            if let at = removed.ids[r.metaID], r.updatedAt <= at { continue }
-            if let local = progress(for: r.id), local.updatedAt >= r.updatedAt { continue }
+            guard ContinueWatchingMerge.shouldAdopt(incomingUpdatedAt: r.updatedAt, localUpdatedAt: progress(for: r.id)?.updatedAt, removedAt: removed.ids[r.metaID]) else { continue }
             var copy = r
             if let local = entries[r.id] {
                 copy.signature = local.signature

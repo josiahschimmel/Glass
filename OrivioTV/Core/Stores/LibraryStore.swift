@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 struct LibraryItem: Codable, Identifiable, Equatable {
     var id: String { meta.id }
@@ -80,7 +81,7 @@ final class LibraryStore: ObservableObject, ProfileScoped {
 
     func mergeFromTracker(_ metas: [(MetaItem, Date)]) {
         var changed = false
-        for (m, date) in metas where !contains(m.id) && !removed.contains(m.id) {
+        for (m, date) in metas where WatchlistMerge.shouldAdd(inLibrary: contains(m.id), removed: removed.contains(m.id)) {
             items.append(LibraryItem(meta: m.preview, addedAt: date))
             changed = true
         }

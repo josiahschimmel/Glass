@@ -1,4 +1,5 @@
 import SwiftUI
+import GlassCore
 
 // MARK: - Next episode, Up Next, Still watching, Post-play
 
@@ -201,7 +202,7 @@ extension PlayerViewModel {
     }
 
     func scrobbleStop() {
-        guard AppStores.shared.trakt.isSignedIn, AppStores.shared.traktFlags.value.scrobble, duration > 0, !isLive, !isRecording else { return }
+        guard ScrobblePolicy.allows(signedIn: AppStores.shared.trakt.isSignedIn, enabled: AppStores.shared.traktFlags.value.scrobble, isLive: isLive, isRecording: isRecording, duration: duration) else { return }
         let m = meta, v = video, f = currentTime / duration
         Task { await TraktService.scrobble("stop", meta: m, video: v, progress: f) }
     }

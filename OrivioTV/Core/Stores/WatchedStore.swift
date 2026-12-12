@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 struct WatchedItem: Codable, Identifiable, Equatable {
     /// Movie id or episode id `<show>:<s>:<e>`.
@@ -152,7 +153,7 @@ final class WatchedStore: ObservableObject, ProfileScoped {
 
     func mergeFromTracker(_ rows: [WatchedItem]) {
         var changed = false
-        for r in rows where items[r.id] == nil && !removed.contains(r.id) {
+        for r in rows where WatchedMerge.shouldAdd(alreadyLocal: items[r.id] != nil, removed: removed.contains(r.id)) {
             items[r.id] = r
             changed = true
         }
