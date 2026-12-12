@@ -65,7 +65,10 @@ struct WatchProgress: Codable, Identifiable, Equatable {
 /// Watch progress / Continue Watching, per profile.
 @MainActor
 final class ProgressStore: ObservableObject, ProfileScoped {
-    @Published private(set) var entries: [String: WatchProgress] = [:]
+    private(set) var entriesRevision: UInt64 = 0
+    @Published private(set) var entries: [String: WatchProgress] = [:] {
+        didSet { entriesRevision &+= 1 }
+    }
     /// Shows/movies removed from Continue Watching (tombstoned so a stale sync can't bring them back).
     private(set) var removed = Tombstones()
     /// Next Up rows the viewer dismissed (by show id).
