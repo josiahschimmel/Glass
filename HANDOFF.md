@@ -107,6 +107,7 @@ Logic that the simulator can run lives in `Packages/GlassCore` (no AetherEngine,
 | `PlaybackBadgesTests` | TrueHD Atmos / Dolby MAT 5.1.2, DD+ Atmos, DV Profile 8.1, HDR10 |
 
 - CI: `5ec56f11cb63dc237b58bd60b99a4b75953c043c` (`ci: run GlassCore unit tests on the Apple TV simulator`).
+- Search isolation: `ead2b3883c7b7a9cf686cb467c54daf9cc78afe9` (`search: keep debounce defaults off the main actor`). Run 48934065779 failed both jobs on `PredictiveSearchSession.defaultDebounce`: Xcode 27 type-checks default arguments off the main actor. The timing constants and wall-clock sleeper are `nonisolated`.
 
 ### v1 readiness
 
@@ -217,7 +218,7 @@ Continue Glass v1 on https://github.com/josiahschimmel/Glass, branch feat/glass-
 
 Milestone 1 is on feat/glass-m1 (PR https://github.com/josiahschimmel/Glass/pull/1). unsigned-ipa succeeded on run 48930827716, head df335d2af57d7d4f85218476c5060987bdda5bfb, artifact Glass-tvOS-unsigned.ipa (25409532 bytes).
 
-Milestone 2 commits on feat/glass-m2: settings 1985d1c1b21738d6ea2ea7c2183d5739312d76dd, subtitles 8252821eb60e3e2aa83c40dec5978a7029a11bd4, search e0bbf1f11bf323fd8d67ae94c462c59ac9014fd8, sync 6af7af397ff51e6f4762b3f483305ae299fc65f1, player edc2910d9e0f5fd2809fd14661aceca464f9883d, ci 5ec56f11cb63dc237b58bd60b99a4b75953c043c. GlassCore holds the tested logic. The workflow's unit-tests job runs that suite on an Apple TV simulator. The unsigned IPA job is unchanged.
+Milestone 2 commits on feat/glass-m2: settings 1985d1c1b21738d6ea2ea7c2183d5739312d76dd, subtitles 8252821eb60e3e2aa83c40dec5978a7029a11bd4, search e0bbf1f11bf323fd8d67ae94c462c59ac9014fd8, sync 6af7af397ff51e6f4762b3f483305ae299fc65f1, player edc2910d9e0f5fd2809fd14661aceca464f9883d, ci 5ec56f11cb63dc237b58bd60b99a4b75953c043c, search isolation ead2b3883c7b7a9cf686cb467c54daf9cc78afe9. Run 48934065779 failed unsigned-ipa and unit-tests on a main-actor default argument; that isolation commit is the fix. GlassCore holds the tested logic. The workflow's unit-tests job runs that suite on an Apple TV simulator. The unsigned IPA job is unchanged.
 
 This machine is Linux with no Xcode. Do not guess AetherEngine or LibTrueHD APIs. Verified symbols stay in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 ```
