@@ -286,7 +286,6 @@ final class AetherPlaybackEngine: PlaybackEngine {
                             || track.profile?.localizedCaseInsensitiveContains("Atmos") == true)
         }
         delegate?.engineTracksChanged(self)
-        delegate?.engineFormatChanged(self)
     }
 
     private func publishSubtitles(_ tracks: [TrackInfo]) {

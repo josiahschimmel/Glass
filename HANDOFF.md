@@ -4,6 +4,8 @@
 
 Branch `codex/wave-1b` from `main` at `6d4328d`. Scope follows [the architect brief](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187). Only stale callbacks from P0-05 are included. Wave 2 and skipped items stay on hold.
 
+- `eac4d73` (P2-01/05/06) — `PlayerViewModel.swift`, `AddonModels.swift` and `Languages.swift` remove obsolete preflight and scrobble state and unused helpers. The info sheet reports the current cache route.
+
 ## PR 1a — merged in `6d4328d`
 
 Branch `codex/wave-1a` from `main` at `bb3e097`. See [the architect's scope](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187) and [the follow-up](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646883798). The follow-up in `fa98a60` kept the telemetry sinks on main and restarted the five-second badge once on late Atmos confirmation.

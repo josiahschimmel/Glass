@@ -113,6 +113,7 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var cacheSpans: [ClosedRange<Double>] = []
     private enum CacheRoute { case disabled, direct, proxy }
     private var cacheRoute: CacheRoute = .direct
+    private var audioPolicyApplied = false
     private var triedLinks: Set<String> = []
     private var sessionStart: Date = Date()
     private var sessionFloor: Double = 0
@@ -247,6 +248,7 @@ final class PlayerViewModel: ObservableObject {
         subtitles.reset()
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
+        audioPolicyApplied = false
         audioInfo = AudioFormatInfo()
         videoInfo = VideoFormatInfo()
         engineState = .preparing
@@ -309,7 +311,6 @@ final class PlayerViewModel: ObservableObject {
         guard let e = engine else { return }
         engineFormatChanged(e)
         audioTracks = e.audioTracks
-        selectedAudioID = e.selectedAudio?.id
         var status: [String] = []
         if e.downloadedBytes > 0 { status.append("Downloaded: \(StreamEntry.formatBytes(e.downloadedBytes))") }
         let ahead = max(0, e.bufferedTime - e.currentTime)
@@ -573,10 +574,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func selectAudio(_ t: EngineTrack) {
+        audioPolicyApplied = true
         engine?.select(audio: t)
         selectedAudioID = t.id
         PlaybackMemory.update(titleKey) { $0.audioLanguage = Languages.normalize(t.language) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.refreshInfo() }
     }
 
     func selectSubtitle(_ c: SubtitleChoice) {
@@ -586,28 +587,23 @@ final class PlayerViewModel: ObservableObject {
 
     /// Settings language always wins; a per-title remembered pick is only a fallback.
     private func applyAudioLanguagePolicy() {
-        guard let e = engine else { return }
+        guard !audioPolicyApplied, let e = engine, e.isReady else { return }
         let tracks = e.audioTracks
         guard tracks.count > 1 else { return }
+        audioPolicyApplied = true
         let pref = settings.value.preferredAudioLanguage
         let inPref = tracks.filter { Languages.matches($0.language, pref) }
         let remembered = PlaybackMemory.get(titleKey).audioLanguage
         let pool = !inPref.isEmpty ? inPref : (remembered.map { r in tracks.filter { Languages.matches($0.language, r) } } ?? [])
-        guard !pool.isEmpty else { return }
-        // E-AC-3 +60, AC-3 +5 (multichannel only), so a remux's E-AC-3 JOC beats its TrueHD.
-        let best = pool.max { score($0) < score($1) }!
+        func rank(_ track: EngineTrack) -> AudioTrackRank {
+            AudioTrackRank(codec: track.codec, isAtmos: track.isAtmos,
+                           channels: track.channels, isDefault: track.isDefault)
+        }
+        guard let best = pool.max(by: { rank($0) < rank($1) }) else { return }
         if best.id != e.selectedAudio?.id {
             decisions.log("audio", best.displayName, !inPref.isEmpty ? "Settings language" : "remembered for this title")
             e.select(audio: best)
         }
-    }
-
-    private func score(_ t: EngineTrack) -> Int {
-        var s = (t.channels ?? 2) * 2
-        if t.codec == "E-AC-3" { s += 60 }
-        if t.codec == "AC-3", (t.channels ?? 2) > 2 { s += 5 }
-        if t.isDefault { s += 3 }
-        return s
     }
 
     // MARK: - Chrome
@@ -1080,6 +1076,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         guard e === engine else { return }
         let audio = e.audioInfo
         let video = e.videoInfo
+        if selectedAudioID != e.selectedAudio?.id { selectedAudioID = e.selectedAudio?.id }
         if audioInfo != audio { audioInfo = audio }
         if videoInfo != video { videoInfo = video }
     }
@@ -1087,8 +1084,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
     func engineTracksChanged(_ e: PlaybackEngine) {
         guard e === engine else { return }
         subtitles.rebuild()
-        audioTracks = e.audioTracks
-        selectedAudioID = e.selectedAudio?.id
+        applyAudioLanguagePolicy()
+        refreshInfo()
     }
 }
 
