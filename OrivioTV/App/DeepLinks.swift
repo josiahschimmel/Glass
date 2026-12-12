@@ -43,11 +43,8 @@ enum DeepLinks {
             let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let action = parts.dropFirst().first ?? q.first(where: { $0.name == "action" })?.value ?? ""
             if action.contains("fail") || action.contains("error") {
-                let msg = q.first(where: { $0.name == "errorMessage" || $0.name == "message" })?.value ?? "The external player couldn't play this link."
-                ExternalPlayback.finishedWithError(msg)
-            } else {
-                let pos = q.first(where: { ["position", "time", "progress"].contains($0.name) })?.value.flatMap(Double.init)
-                ExternalPlayback.finished(position: pos)
+                let msg = q.first(where: { $0.name == "errorMessage" || $0.name == "message" })?.value ?? "Playback couldn't start."
+                ToastCenter.shared.show(msg, systemImage: "exclamationmark.triangle.fill")
             }
         default:
             break
