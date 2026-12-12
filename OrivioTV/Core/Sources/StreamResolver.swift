@@ -67,12 +67,3 @@ enum LiveStreamOptions {
         return (url, headers)
     }
 }
-
-/// JavaScript scraper plugins (filled in by the plugin runtime).
-@MainActor
-final class PluginHost {
-    static let shared = PluginHost()
-    struct ScraperRef { let id: String; let name: String }
-    var enabledScrapers: [ScraperRef] { [] }
-    nonisolated func streams(scraperID: String, meta: MetaItem, video: MetaVideo?) async throws -> [Stream] { [] }
-}

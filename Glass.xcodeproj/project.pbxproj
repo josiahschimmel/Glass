@@ -104,7 +104,6 @@
 		BC2CAB55DCF8B2C4389AB562 /* StreamModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E1BDEFF0CE4B16B13334FC /* StreamModels.swift */; };
 		BE21960BAB4D0701CDFB8C67 /* BackgroundVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14F80DDB98A028E4ECB84850 /* BackgroundVideo.swift */; };
 		BF611454527D6AE65AF17B10 /* OrivioSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3CD03E540F679B8E1A5657C /* OrivioSync.swift */; };
-		A7C41D0E9B2F6A8C5D3E1F20 /* WatchParty.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C41D0E9B2F6A8C5D3E1F21 /* WatchParty.swift */; };
 		C47394690115FC10D584950C /* MetaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23EFE5D29D1A161DDF9B0A17 /* MetaService.swift */; };
 		C9A0C5A85F1C9910D95EB68D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 004482370EFE6A0DB2244C10 /* Assets.xcassets */; };
 		CD12272FEBCA84DC846D1E31 /* BrowseScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F1F8B5696A652982A1A5BC /* BrowseScreens.swift */; };
@@ -260,7 +259,6 @@
 		DD2C36EB5CEFFCAB83017464 /* OrivioAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrivioAccount.swift; sourceTree = "<group>"; };
 		E2AF54A21166EC2FE7E70FA8 /* PlayerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewModel.swift; sourceTree = "<group>"; };
 		E3CD03E540F679B8E1A5657C /* OrivioSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrivioSync.swift; sourceTree = "<group>"; };
-		A7C41D0E9B2F6A8C5D3E1F21 /* WatchParty.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchParty.swift; sourceTree = "<group>"; };
 		E893C1B4AFF2C8E99158C6CF /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
 		E9D1F1ABD475AF49DF5597EF /* SettingsComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsComponents.swift; sourceTree = "<group>"; };
 		EEF95BE9751A4CAD359FE624 /* AppGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroup.swift; sourceTree = "<group>"; };
@@ -498,7 +496,6 @@
 			children = (
 				DD2C36EB5CEFFCAB83017464 /* OrivioAccount.swift */,
 				E3CD03E540F679B8E1A5657C /* OrivioSync.swift */,
-				A7C41D0E9B2F6A8C5D3E1F21 /* WatchParty.swift */,
 				0F772CE6520ED742A40B1BB6 /* SyncHub.swift */,
 				F88808A96FBDF93C20A6EAA1 /* SyncSignals.swift */,
 				FE83B4D2A6714FAA1BC9427D /* TrackerSync.swift */,
@@ -940,7 +937,6 @@
 				314334A7615D984432572C17 /* Navigation.swift in Sources */,
 				5A0F86D75A7613B5CE9A6260 /* OrivioAccount.swift in Sources */,
 				BF611454527D6AE65AF17B10 /* OrivioSync.swift in Sources */,
-				A7C41D0E9B2F6A8C5D3E1F20 /* WatchParty.swift in Sources */,
 				9FD7D0AF884AD3C560689093 /* OrivioTVApp.swift in Sources */,
 				D9B2527EF9A287E318698B71 /* PerformanceProfile.swift in Sources */,
 				7FA6D39A2BED0B83F00C8E78 /* Persistence.swift in Sources */,

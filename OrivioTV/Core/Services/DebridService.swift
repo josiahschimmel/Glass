@@ -27,7 +27,6 @@ struct DebridFile: Hashable {
 /// Real-Debrid / Premiumize / TorBox / AllDebrid. **Preferred provider** first, then the others.
 enum DebridService {
     static let videoExtensions = ["mkv", "mp4", "m4v", "avi", "mov", "ts", "m2ts", "wmv", "webm", "flv", "mpg", "mpeg"]
-    private static let rdOpenClientID = "X245A4XAIBGVM"
 
     // MARK: Resolve
 
@@ -75,107 +74,6 @@ enum DebridService {
             if let m = pool.first(where: { f in patterns.contains { f.name.lowercased().contains($0) } }) { return m }
         }
         return pool.max { $0.bytes < $1.bytes }
-    }
-
-    // MARK: Instant availability (⚡ Cached)
-
-    /// Returns hashes known cached across configured providers that support a check.
-    @MainActor
-    static func cachedHashes(_ hashes: [String]) async -> Set<String> {
-        let settings = AppStores.shared.debrid.value
-        guard !hashes.isEmpty else { return [] }
-        var out = Set<String>()
-        if let k = settings.key(.premiumize) { out.formUnion(await Premiumize.cached(key: k, hashes: hashes)) }
-        if let k = settings.key(.torbox) { out.formUnion(await TorBox.cached(key: k, hashes: hashes)) }
-        return out
-    }
-
-    // MARK: Validation
-
-    static func validate(_ p: DebridProvider, key: String) async -> String? {
-        switch p {
-        case .realDebrid:
-            guard let d = try? await RealDebrid.get("/user", key: key) as? [String: Any] else { return nil }
-            return d["username"] as? String ?? "Connected"
-        case .premiumize:
-            guard let d = try? await Premiumize.get("/account/info", key: key), (d["status"] as? String) == "success" else { return nil }
-            return (d["customer_id"]).map { "Customer \($0)" } ?? "Connected"
-        case .torbox:
-            guard let d = try? await TorBox.get("/user/me", key: key), let data = d["data"] as? [String: Any] else { return nil }
-            return data["email"] as? String ?? "Connected"
-        case .allDebrid:
-            guard let d = try? await AllDebrid.get("/user", key: key, params: [:]), let data = d["data"] as? [String: Any],
-                  let user = data["user"] as? [String: Any] else { return nil }
-            return user["username"] as? String ?? "Connected"
-        }
-    }
-
-    // MARK: Real-Debrid device-code OAuth
-
-    struct RDDeviceCode { var deviceCode: String; var userCode: String; var verificationURL: String; var interval: TimeInterval; var expiresAt: Date }
-
-    static func rdStartDeviceCode() async throws -> RDDeviceCode {
-        guard let url = URL(string: "https://api.real-debrid.com/oauth/v2/device/code?client_id=\(rdOpenClientID)&new_credentials=yes"),
-              let d = try await HTTP.jsonObject(HTTP.request(url, fresh: true)) as? [String: Any],
-              let dc = d["device_code"] as? String, let uc = d["user_code"] as? String else { throw HTTPError.notJSON }
-        return RDDeviceCode(deviceCode: dc, userCode: uc, verificationURL: d["verification_url"] as? String ?? "https://real-debrid.com/device",
-                            interval: TimeInterval(d["interval"] as? Int ?? 5), expiresAt: Date().addingTimeInterval(TimeInterval(d["expires_in"] as? Int ?? 600)))
-    }
-
-    /// Polls for credentials, then exchanges for a token. Returns (access, refresh, clientID, clientSecret).
-    static func rdPoll(_ code: RDDeviceCode) async throws -> (String, String, String, String) {
-        while Date() < code.expiresAt {
-            try Task.checkCancellation()
-            try await Task.sleep(nanoseconds: UInt64(code.interval * 1_000_000_000))
-            guard let url = URL(string: "https://api.real-debrid.com/oauth/v2/device/credentials?client_id=\(rdOpenClientID)&code=\(code.deviceCode)"),
-                  let d = try? await HTTP.jsonObject(HTTP.request(url, fresh: true)) as? [String: Any],
-                  let cid = d["client_id"] as? String, let secret = d["client_secret"] as? String else { continue }
-            let (access, refresh) = try await rdToken(clientID: cid, secret: secret, code: code.deviceCode)
-            return (access, refresh, cid, secret)
-        }
-        throw HTTPError.other("The code expired.")
-    }
-
-    static func rdToken(clientID: String, secret: String, code: String) async throws -> (String, String) {
-        guard let url = URL(string: "https://api.real-debrid.com/oauth/v2/token") else { throw HTTPError.badURL("") }
-        let body = "client_id=\(clientID)&client_secret=\(secret)&code=\(code)&grant_type=http://oauth.net/grant_type/device/1.0"
-        let req = HTTP.request(url, method: "POST", headers: ["Content-Type": "application/x-www-form-urlencoded"], body: Data(body.utf8), fresh: true)
-        guard let d = try await HTTP.jsonObject(req) as? [String: Any], let a = d["access_token"] as? String,
-              let r = d["refresh_token"] as? String else { throw HTTPError.notJSON }
-        return (a, r)
-    }
-
-    /// Refreshes an expired RD OAuth token (stored refresh token + client creds).
-    @MainActor
-    static func rdRefreshIfNeeded() async -> Bool {
-        let store = AppStores.shared.debrid
-        guard let refresh = store.value.rdRefreshToken, let cid = store.value.rdClientID, let secret = store.value.rdClientSecret,
-              let (a, r) = try? await rdToken(clientID: cid, secret: secret, code: refresh) else { return false }
-        store.update { $0.keys[DebridProvider.realDebrid.rawValue] = a; $0.rdRefreshToken = r }
-        return true
-    }
-
-    // MARK: AllDebrid PIN
-
-    struct ADPin { var pin: String; var check: String; var userURL: String; var expiresAt: Date }
-
-    static func adStartPin() async throws -> ADPin {
-        guard let url = URL(string: "https://api.alldebrid.com/v4.1/pin/get?agent=orivio"),
-              let d = (try await HTTP.jsonObject(HTTP.request(url, fresh: true)) as? [String: Any])?["data"] as? [String: Any],
-              let pin = d["pin"] as? String, let check = d["check"] as? String else { throw HTTPError.notJSON }
-        return ADPin(pin: pin, check: check, userURL: d["user_url"] as? String ?? "https://alldebrid.com/pin/",
-                     expiresAt: Date().addingTimeInterval(TimeInterval(d["expires_in"] as? Int ?? 600)))
-    }
-
-    static func adPoll(_ pin: ADPin) async throws -> String {
-        while Date() < pin.expiresAt {
-            try Task.checkCancellation()
-            try await Task.sleep(nanoseconds: 5_000_000_000)
-            guard let url = URL(string: "https://api.alldebrid.com/v4/pin/check?agent=orivio&check=\(pin.check)&pin=\(pin.pin)"),
-                  let d = (try? await HTTP.jsonObject(HTTP.request(url, fresh: true)) as? [String: Any])?["data"] as? [String: Any] else { continue }
-            if let key = d["apikey"] as? String, d["activated"] as? Bool == true { return key }
-        }
-        throw HTTPError.other("The PIN expired.")
     }
 }
 
@@ -286,14 +184,6 @@ enum Premiumize {
         return u
     }
 
-    static func cached(key: String, hashes: [String]) async -> Set<String> {
-        var comps = URLComponents(string: base + "/cache/check")!
-        comps.queryItems = [URLQueryItem(name: "apikey", value: key)] + hashes.prefix(100).map { URLQueryItem(name: "items[]", value: $0) }
-        guard let url = comps.url, let d = try? await HTTP.jsonObject(HTTP.request(url, fresh: true)) as? [String: Any],
-              let resp = d["response"] as? [Bool] else { return [] }
-        return Set(zip(hashes, resp).filter { $0.1 }.map { $0.0 })
-    }
-
     static func cloud(key: String) async -> [(id: String, name: String, bytes: Int64, link: String)] {
         guard let d = try? await get("/item/listall", key: key), let files = d["files"] as? [[String: Any]] else { return [] }
         return files.compactMap { f in
@@ -343,12 +233,6 @@ enum TorBox {
         let dl = try await get("/torrents/requestdl?token=\(HTTP.encodeComponent(key))&torrent_id=\(tid)&file_id=\(f.id)", key: key)
         guard let link = dl["data"] as? String, let u = URL(string: link) else { throw DebridError.provider("TorBox couldn't create a link.") }
         return u
-    }
-
-    static func cached(key: String, hashes: [String]) async -> Set<String> {
-        let q = hashes.prefix(100).joined(separator: ",")
-        guard let d = try? await get("/torrents/checkcached?hash=\(q)&format=list", key: key), let list = d["data"] as? [[String: Any]] else { return [] }
-        return Set(list.compactMap { ($0["hash"] as? String)?.lowercased() })
     }
 
     static func cloud(key: String) async -> [(id: Int, name: String, bytes: Int64, files: [DebridFile])] {

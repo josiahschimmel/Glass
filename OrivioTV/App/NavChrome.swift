@@ -46,25 +46,6 @@ struct ClockText: View {
     }
 }
 
-/// A row in the sidebar/rail panel: 36 pt icon well + 26 pt semibold label.
-struct NavItemLabel: View {
-    let tab: AppTab
-    var showsLabel = true
-    @Environment(\.rowFocused) private var focused
-
-    var body: some View {
-        HStack(spacing: 16) {
-            Image(systemName: tab.systemImage)
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(focused ? Color.black.opacity(0.08) : Color.white.opacity(0.12)))
-            if showsLabel {
-                Text(tab.title).font(.system(size: 26, weight: .semibold)).lineLimit(1)
-            }
-        }
-    }
-}
-
 /// Mounts the profile card when it opens, and unmounts it a beat after it
 /// closes (it fades out in place first so focus can fall back onto the panel).
 struct StripMount: ViewModifier {

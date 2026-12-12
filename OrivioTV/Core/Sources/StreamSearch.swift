@@ -62,8 +62,6 @@ final class StreamSearch: ObservableObject {
                 if addon.manifest.handles("stream", type: type, id: id) { targets.append(addon) } else { self.skipped.append(addon.displayName) }
             }
             self.states = targets.map { AddonState(id: $0.manifestURL, name: $0.displayName, status: .searching) }
-            let plugins = PluginHost.shared.enabledScrapers
-            for p in plugins { self.states.append(AddonState(id: "plugin:\(p.id)", name: p.name, status: .searching)) }
 
             // Entries are built in the child tasks, off the main thread: parsing and
             // scoring thousands of links (a big torrent add-on) on main stalled
@@ -79,20 +77,6 @@ final class StreamSearch: ObservableObject {
                                     .success(Self.entries(streams, name: addon.displayName, addonID: addon.manifest.id)))
                         } catch {
                             return (addon.manifestURL, addon.displayName, addon.manifest.id, .failure(error))
-                        }
-                    }
-                }
-                let video = self.video
-                for p in plugins {
-                    group.addTask {
-                        do {
-                            let streams = try await withTimeout(patience) {
-                                try await PluginHost.shared.streams(scraperID: p.id, meta: meta, video: video)
-                            }
-                            return ("plugin:\(p.id)", p.name, "plugin:\(p.id)",
-                                    .success(Self.entries(streams, name: p.name, addonID: "plugin:\(p.id)")))
-                        } catch {
-                            return ("plugin:\(p.id)", p.name, "plugin:\(p.id)", .failure(error))
                         }
                     }
                 }

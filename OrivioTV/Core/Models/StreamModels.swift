@@ -335,11 +335,6 @@ enum StreamScoring {
 
     static let resolutionOrder: [String] = ["2160p", "1080p", "720p", "480p"]
 
-    static func resolutionRank(_ r: String?) -> Int {
-        guard let r, let i = resolutionOrder.firstIndex(of: r) else { return resolutionOrder.count }
-        return i
-    }
-
     static func resolutionValue(_ r: String?) -> Int {
         switch r {
         case "2160p": return 2160

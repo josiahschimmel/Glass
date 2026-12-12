@@ -92,7 +92,6 @@ final class AddonManager: ObservableObject, ProfileScoped {
 
     var streamAddons: [InstalledAddon] { enabled.filter { $0.manifest.provides("stream") } }
     var subtitleAddons: [InstalledAddon] { enabled.filter { $0.manifest.provides("subtitles") } }
-    var metaAddons: [InstalledAddon] { enabled.filter { $0.manifest.provides("meta") } }
 
     /// Metadata add-ons first (Cinemeta at the front), for search and meta lookups.
     var searchCatalogs: [(InstalledAddon, ManifestCatalog)] {

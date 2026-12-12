@@ -244,23 +244,6 @@ struct GlassCardStyle: ButtonStyle {
 
 // MARK: - Convenience views
 
-struct PrimaryCapsuleButton: View {
-    let title: String
-    var systemImage: String? = "play.fill"
-    var minWidth: CGFloat = 260
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                if let systemImage { Image(systemName: systemImage).font(.system(size: 24, weight: .bold)) }
-                Text(title).lineLimit(1)
-            }
-        }
-        .buttonStyle(PrimaryCapsuleStyle(minWidth: minWidth))
-    }
-}
-
 struct CircleButton: View {
     let systemImage: String
     var size: CGFloat = 64

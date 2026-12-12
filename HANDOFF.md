@@ -1,6 +1,17 @@
 # Glass v1 handoff
 
-## PR 1b — player correctness and cleanup
+## Speed audit PR A — unused code cleanup
+
+Branch `codex/speed-a-cleanup` from `main` at `3fc4520`. See the [architect's approval and sequencing](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7658736979).
+
+- `92b5cb4` (S13) — removed `OrivioTV/Core/Sync/WatchParty.swift` and its four references in `Glass.xcodeproj/project.pbxproj`. The directory source rule in `project.yml` already covers this change.
+- `fbc0571` (S14) — removed the empty scraper implementation and loops from `OrivioTV/Core/Sources/StreamResolver.swift` and `OrivioTV/Core/Sources/StreamSearch.swift`.
+- `cd9cfd8` (S15) — removed unused authorization, validation and availability helpers in `OrivioTV/Core/Services/DebridService.swift`. Saved provider settings, resolution and cloud access remain intact.
+- `f552766` (S17) — removed nine unused declarations from `OrivioTV/App/NavChrome.swift`, `OrivioTV/App/PlayActions.swift`, `OrivioTV/Design/Components/Buttons.swift`, `OrivioTV/Core/Models/AddonModels.swift`, `OrivioTV/Core/Models/StreamModels.swift`, `OrivioTV/Core/Stores/AddonManager.swift` and `OrivioTV/Core/Performance/PerformanceProfile.swift`. Kept `resolutionOrder` and `engineReadAheadBytes`.
+
+The repository reference scan passed. Check `unit-tests` and `unsigned-ipa` on the PR head and wait for explicit merge approval. Start PR B only after PR A merges and PR C only after PR B merges. S05 and S09 remain on hold. Skip S12 and S16.
+
+## PR 1b — merged in `3fc4520`
 
 Branch `codex/wave-1b` from `main` at `6d4328d`. Scope follows [the architect brief](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187). Only stale callbacks from P0-05 are included. Wave 2 and skipped items stay on hold.
 
@@ -9,7 +20,7 @@ Branch `codex/wave-1b` from `main` at `6d4328d`. Scope follows [the architect br
 - `18aebab` (P0-01/02) — `AetherPlaybackEngine.swift`, `PlayerViewModel.swift` and `PlayerViewModel+Flow.swift` handle rebuffer recovery and reopen completed titles at zero.
 - `d205d39` (P0-04 and the lifecycle portion of P0-05) — GlassCore `PlaybackTransitions.swift` and `PlaybackTransitionsTests.swift`, `PlayerViewModel.swift`, `PlayerViewModel+Flow.swift`, `PictureInPicture.swift`, `UI/PlayerScreen.swift` and `Core/Cache/MediaCacheServer.swift` cancel obsolete work and reject stale callbacks.
 
-Wait for PR 1b review. Check both jobs on the PR head. Device checks include a short rebuffer followed by 20 seconds of healthy playback, replay from Post-play, rapid channel or episode changes, dismissal during resolution, a paused seek followed by source replacement, PiP return and close, and the PR 1a badge when switching audio. No separate Atmos probe is enabled.
+Device checks include a short rebuffer followed by 20 seconds of healthy playback, replay from Post-play, rapid channel or episode changes, dismissal during resolution, a paused seek followed by source replacement, PiP return and close, and the PR 1a badge when switching audio. No separate Atmos probe is enabled.
 
 ## PR 1a — merged in `6d4328d`
 

@@ -43,10 +43,6 @@ struct PlayActions {
     }
 }
 
-private struct PlayActionsKey: EnvironmentKey {
-    static let defaultValue: PlayActions? = nil
-}
-
 extension View {
     /// Play/Pause on a focused card.
     func onPlayPause(_ action: @escaping () -> Void) -> some View {
