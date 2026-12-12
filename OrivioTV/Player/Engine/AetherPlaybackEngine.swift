@@ -70,12 +70,14 @@ final class AetherPlaybackEngine: PlaybackEngine {
         // Telemetry is sampled at 1 Hz. Never reuse the previous track's
         // renderer while waiting for the new track's first sample.
         core.$activeAudioTrackIndex.removeDuplicates()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.objectLayout = nil
                 self?.formatChanged()
             }
             .store(in: &bag)
         core.diagnostics.$liveTelemetry
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] sample in
                 let layout = sample?.objectAudio?.layout.rawValue
                 guard let self, self.objectLayout != layout else { return }

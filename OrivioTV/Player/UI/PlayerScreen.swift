@@ -85,7 +85,7 @@ struct PlayerScreen: View {
             if let d = vm.quickSeekHUD, vm.overlay == .none { QuickSeekHUD(delta: d) }
             // 17. Skip Intro pill.
             if vm.showsSkipIntro { skipIntroPill }
-            // Restart only for a new track, not for each telemetry update.
+            // Each track gets its own fade timer and first Atmos confirmation.
             if vm.firstFrameShown, let id = vm.audioInfo.trackID, let badge = vm.audioInfo.badge {
                 AudioFormatOverlay(badge: badge)
                     .id(id)
@@ -345,6 +345,7 @@ struct LiveChannelBannerView: View {
 private struct AudioFormatOverlay: View {
     let badge: PlaybackBadges.Audio
     @State private var visible = true
+    @State private var hasShownTrueHDAtmos = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -361,8 +362,12 @@ private struct AudioFormatOverlay: View {
         .padding(.leading, 90)
         .padding(.top, 58)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task {
+        // Once confirmed, keep the timer ID stable even if telemetry drops out.
+        .task(id: hasShownTrueHDAtmos || badge.isTrueHDAtmos) {
+            if badge.isTrueHDAtmos { hasShownTrueHDAtmos = true }
+            visible = true
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { visible = false }
         }
     }
