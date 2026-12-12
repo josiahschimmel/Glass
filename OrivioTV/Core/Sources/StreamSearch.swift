@@ -236,7 +236,6 @@ enum AutoSelect {
         var autoLink: AutoLinkPrefs
         var settings: PlayerSettings
         var resumeSignature: StreamSignature?
-        var lastLink: LastLink?
     }
 
     static func eligible(_ e: StreamEntry, ctx: Context) -> Bool {
@@ -272,8 +271,8 @@ enum AutoSelect {
     }
 
     /// 2. Reuse last link — the stored stream itself, if inside the window.
-    static func reuseLastLink(ctx: Context) -> LastLink? {
-        guard ctx.settings.reuseLastLink, let last = ctx.lastLink else { return nil }
+    static func reuseLastLink(ctx: Context, progress: ProgressStore) -> LastLink? {
+        guard ctx.settings.reuseLastLink, let last = progress.lastLink(for: ctx.titleKey) else { return nil }
         guard Date().timeIntervalSince(last.savedAt) < TimeInterval(ctx.settings.reuseWindowHours * 3600) else { return nil }
         guard !RejectedLinks.isRejected(last.rejectionKey, title: ctx.titleKey) else { return nil }
         return last
@@ -284,7 +283,10 @@ enum AutoSelect {
         let pool = entries.filter { eligible($0, ctx: ctx) }
         if let sig = ctx.resumeSignature {
             let matches = pool.filter { sig.matches($0) }.sorted { $0.sourceScore > $1.sourceScore }
-            if !matches.isEmpty { return matches + ranked(pool.filter { !matches.contains($0) }, ctx: ctx) }
+            if !matches.isEmpty {
+                let matchedIDs = Set(matches.map(\.id))
+                return matches + ranked(pool.filter { !matchedIDs.contains($0.id) }, ctx: ctx)
+            }
         }
         guard ctx.settings.autoPlayBestSource else { return [] }
         return ranked(pool, ctx: ctx)

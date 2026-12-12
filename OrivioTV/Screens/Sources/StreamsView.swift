@@ -54,11 +54,10 @@ struct StreamsView: View {
     }
 
     private var context: AutoSelect.Context {
-        let p = progress.progress(for: titleKey)
         var sig: StreamSignature?
-        if case .resume = request.mode { sig = p?.signature }
+        if case .resume = request.mode { sig = progress.progress(for: titleKey)?.signature }
         return AutoSelect.Context(titleKey: titleKey, autoLink: profiles.active.autoLink, settings: settings,
-                                  resumeSignature: sig, lastLink: progress.lastLink(for: titleKey))
+                                  resumeSignature: sig)
     }
 
     var body: some View {
@@ -122,7 +121,7 @@ struct StreamsView: View {
         if autoMode {
             autoActive = true
             // 2. Reuse last link (no scrape needed).
-            if let last = AutoSelect.reuseLastLink(ctx: context) {
+            if let last = AutoSelect.reuseLastLink(ctx: context, progress: progress) {
                 let entry = StreamEntry(stream: last.stream, addonName: last.addonName, addonID: last.addonName, index: 0)
                 autoTried.insert(entry.rejectionKey)
                 autoStatus = "Reusing your last link…"
@@ -145,6 +144,7 @@ struct StreamsView: View {
     /// 3/4 once the search completes (or a candidate failed).
     private func runFinalPickIfReady(force: Bool = false) {
         guard autoActive, !launched, resolving == nil, search.isComplete || force else { return }
+        let context = self.context
         let pool = search.entries.filter { !autoTried.contains($0.rejectionKey) }
         var candidates: [StreamEntry] = []
         if let a = AutoSelect.autoLinkPick(pool, ctx: context, final: true) { candidates.append(a) }
