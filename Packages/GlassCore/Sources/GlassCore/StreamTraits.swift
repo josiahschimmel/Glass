@@ -1,0 +1,179 @@
+import Foundation
+
+/// Immutable results for one release. Keep the scoring tier separate from the
+/// label shown to the viewer (for example, 1080i is graded in the 1080p tier).
+public struct StreamTraits: Hashable, Sendable {
+    public let resolution: String?
+    public let resolutionTag: String?
+    public let isCached: Bool
+    public let isMarkedUncached: Bool
+    public let debridShort: String?
+    public let isDolbyVision: Bool
+    public let isHDR10Plus: Bool
+    public let isHDR: Bool
+    public let hasAtmos: Bool
+    public let isAV1: Bool
+    public let isHEVC: Bool
+    public let isAVC: Bool
+    public let sizeBytes: Int64?
+    public let seeders: Int?
+    public let hasDDP: Bool
+    public let hasTrueHD: Bool
+    public let hasDTS: Bool
+    public let releaseScore: Int
+    public let isCam: Bool
+
+    // These patterns are app constants. Never compile provider-supplied text here.
+    private enum Pattern {
+        static let wrap = compile(#"(?<=[A-Za-z0-9])-\n(?=[A-Za-z0-9])"#)
+        static let cached = compile(#"\b(rd|pm|tb|ad|dl|ed|oc)\+"#)
+        static let downloading = compile(#"\[(rd|pm|tb|ad) download\]"#)
+        static let dv = compile(#"\b(dv|dovi|dolby[ .]?vision)\b"#)
+        static let hdr = compile(#"\bhdr(10)?\b"#)
+        static let atmos = compile(#"atmos(?!phere)"#)
+        static let av1 = compile(#"\bav1\b"#)
+        static let hevc = compile(#"\b(hevc|x265|h\.?265)\b"#)
+        static let avc = compile(#"\b(avc|x264|h\.?264)\b"#)
+        static let ddp = compile(#"(ddp|dd\+|e-?ac-?3|eac3)"#)
+        static let dts = compile(#"\bdts"#)
+        static let cam = compile(#"\b(cam|camrip|hdcam|ts|telesync|hdts|telecine|tc)\b"#)
+        static let bluRay = compile(#"(blu-?ray|bdrip|brrip)"#)
+        static let webDL = compile(#"web-?dl"#)
+        static let webRip = compile(#"web-?rip"#)
+        static let uhd = compile(#"(2160p|\b4k\b|\buhd\b)"#)
+        static let fhd = compile(#"\bfhd\b"#)
+        static let lowResolution = compile(#"(480p|576p|\bsd\b)"#)
+        static let dvd = compile(#"\b(dvd ?rip|dvd5|dvd9|dvd)\b"#)
+        static let sd = compile(#"\bsd\b"#)
+        static let size = compile(#"(\d+(?:[.,]\d+)?)\s*(TB|GB|MB|GiB|MiB|TiB)"#, options: .caseInsensitive)
+        static let seeders = compile(#"👤\s*(\d+)"#)
+
+        // The first matching rule wins even when it occurs later in the text.
+        static let tags = ["1440p", "1080p", "1080i", "720p", "576p", "576i", "540p", "480p", "480i", "360p", "240p"]
+            .map { ($0, compile("(?<![0-9])\($0)\\b")) }
+        static let providers = [
+            ("rd", "RD"), ("real-debrid", "RD"), ("realdebrid", "RD"), ("pm", "PM"),
+            ("premiumize", "PM"), ("tb", "TB"), ("torbox", "TB"), ("ad", "AD"), ("alldebrid", "AD")
+        ].map { (needle, short) in
+            (short, compile("(^|[\\[\\s(])\(needle)(\\+|\\]|\\s|$| download)"))
+        }
+
+        private static func compile(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression {
+            try! NSRegularExpression(pattern: pattern, options: options)
+        }
+    }
+
+    public static func unwrapped(_ text: String) -> String {
+        guard text.contains("-\n") else { return text }
+        return Pattern.wrap.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: text.utf16.count),
+                                                     withTemplate: "")
+    }
+
+    /// allText contains the name, title, description and filename in wire order.
+    /// Provider markers use the name alone.
+    public init(allText: String, name: String?, videoSize: Int64? = nil) {
+        let text = Self.unwrapped(allText)
+        let lower = text.lowercased()
+        let nameLower = (name ?? "").lowercased()
+        let fullRange = NSRange(location: 0, length: lower.utf16.count)
+        let nameRange = NSRange(location: 0, length: nameLower.utf16.count)
+        let originalRange = NSRange(location: 0, length: text.utf16.count)
+        func matches(_ regex: NSRegularExpression) -> Bool {
+            regex.firstMatch(in: lower, range: fullRange) != nil
+        }
+        func nameMatches(_ regex: NSRegularExpression) -> Bool {
+            regex.firstMatch(in: nameLower, range: nameRange) != nil
+        }
+
+        if matches(Pattern.uhd) {
+            resolution = "2160p"
+            resolutionTag = "4K"
+        } else {
+            let fhd = matches(Pattern.fhd)
+            if lower.contains("1080p") || lower.contains("1080i") || fhd { resolution = "1080p" }
+            else if lower.contains("720p") { resolution = "720p" }
+            else if matches(Pattern.lowResolution) { resolution = "480p" }
+            else { resolution = nil }
+
+            if let tag = Pattern.tags.first(where: { matches($0.1) }) { resolutionTag = tag.0 }
+            else if fhd { resolutionTag = "1080p" }
+            else if matches(Pattern.dvd) { resolutionTag = "480p" }
+            else if matches(Pattern.sd) { resolutionTag = "SD" }
+            else { resolutionTag = nil }
+        }
+
+        isCached = lower.contains("⚡") || nameLower.contains("+]") || nameLower.contains("[rd+") || nameLower.contains("instant")
+            || nameMatches(Pattern.cached) || lower.contains("[cached]")
+        isMarkedUncached = lower.contains("⏳") || nameLower.contains("download]") || lower.contains("uncached")
+            || nameMatches(Pattern.downloading)
+        debridShort = Pattern.providers.first { nameMatches($0.1) }?.0
+        let dv = matches(Pattern.dv)
+        isDolbyVision = dv
+        isHDR10Plus = lower.contains("hdr10+") || lower.contains("hdr10plus")
+        isHDR = isHDR10Plus || matches(Pattern.hdr) || dv
+        hasAtmos = matches(Pattern.atmos)
+        isAV1 = matches(Pattern.av1)
+        isHEVC = matches(Pattern.hevc)
+        isAVC = matches(Pattern.avc)
+        hasDDP = matches(Pattern.ddp)
+        hasTrueHD = lower.contains("truehd")
+        hasDTS = matches(Pattern.dts)
+        sizeBytes = videoSize ?? Self.size(in: text, range: originalRange)
+        if let match = Pattern.seeders.firstMatch(in: text, range: originalRange),
+           let digits = Range(match.range(at: 1), in: text) {
+            seeders = Int(text[digits])
+        } else {
+            seeders = nil
+        }
+        isCam = matches(Pattern.cam)
+        if lower.contains("remux") { releaseScore = 140 }
+        else if matches(Pattern.bluRay) { releaseScore = 120 }
+        else if matches(Pattern.webDL) { releaseScore = 110 }
+        else if matches(Pattern.webRip) { releaseScore = 90 }
+        else if lower.contains("hdtv") { releaseScore = 60 }
+        else if lower.contains("dvdrip") { releaseScore = 40 }
+        else { releaseScore = 0 }
+    }
+
+    private static func size(in text: String, range: NSRange) -> Int64? {
+        guard let result = Pattern.size.firstMatch(in: text, range: range),
+              let r = Range(result.range, in: text) else { return nil }
+        let match = String(text[r])
+        let scanner = Scanner(string: match.replacingOccurrences(of: ",", with: "."))
+        guard let n = scanner.scanDouble() else { return nil }
+        let unit = match.uppercased()
+        let mult: Double = unit.contains("T") ? 1_099_511_627_776 : unit.contains("G") ? 1_073_741_824 : 1_048_576
+        return Int64(n * mult)
+    }
+
+    public func sourceScore(isLowPower: Bool) -> Int {
+        var s = 0
+        if isCached { s += 1000 }
+        s += releaseScore
+        if isCam { s -= 400 }
+        if isLowPower {
+            if isAV1 { s -= 300 } else if isHEVC { s -= 120 } else if isAVC { s += 40 }
+        } else {
+            if isAV1 { s -= 150 } else if isHEVC { s += 40 } else if isAVC { s += 15 }
+        }
+        if isDolbyVision { s += 35 }
+        if isHDR10Plus { s += 30 } else if isHDR { s += 25 }
+        if hasAtmos { s += 20 }
+        if hasDDP { s += 15 } else if hasTrueHD { s += 10 } else if hasDTS { s += 8 }
+        if !isCached, let seeds = seeders {
+            if seeds == 0 { s -= 300 } else if seeds >= 20 { s += 20 } else if seeds >= 5 { s += 10 }
+        }
+        if let size = sizeBytes, let res = resolution {
+            let gb = Double(size) / 1_073_741_824
+            let range: ClosedRange<Double>
+            switch res {
+            case "2160p": range = 8...60
+            case "1080p": range = 2...15
+            case "720p": range = 0.7...6
+            default: range = 0.2...3
+            }
+            if range.contains(gb) { s += 30 } else if gb > range.upperBound { s += 10 } else if gb < range.lowerBound / 2 { s -= 25 }
+        }
+        return s
+    }
+}
