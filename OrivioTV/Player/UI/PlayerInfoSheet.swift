@@ -336,7 +336,7 @@ struct PlayerInfoSheet: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 4) {
                         InfoRow(id: "reload", label: "Reload Subtitles", value: nil, focus: focus) {
-                            Task { await subs.reload(meta: vm.meta, video: vm.video, settings: settings.value) }
+                            subs.reload(meta: vm.meta, video: vm.video)
                             vm.showToast("Reloading subtitles")
                         }
                         InfoRow(id: "font", label: "Font", value: s.subtitleFont, focus: focus) { openPicker(.font, from: "font") }

@@ -32,4 +32,45 @@ final class EnglishSubtitlesTests: XCTestCase {
         let kept = EnglishSubtitles.filter(tracks) { $0.lang }.map(\.id)
         XCTAssertEqual(kept, ["1", "3", "5"])
     }
+
+    func testDecoratedTagsAndEmbeddedFallback() {
+        for tag in ["en (SDH)", "eng [Forced]", "en-US.forced", "eng_GB SDH", "English (CC)", "en-Latn-US"] {
+            XCTAssertTrue(EnglishSubtitles.isEnglish(tag), tag)
+        }
+        for tag in ["fr-ENG", "French / English", "English + Spanish", "en / es", "English (French)", "und"] {
+            XCTAssertFalse(EnglishSubtitles.isEnglish(tag), tag)
+        }
+        XCTAssertTrue(EnglishSubtitles.isEnglish(nil, embeddedTitle: "English (Forced)"))
+        XCTAssertTrue(EnglishSubtitles.isEnglish("und", embeddedTitle: "EN [SDH]"))
+        XCTAssertFalse(EnglishSubtitles.isEnglish("fra", embeddedTitle: "English"))
+        XCTAssertFalse(EnglishSubtitles.isEnglish(nil, embeddedTitle: "Forced"))
+    }
+
+    func testLateResultsAndExplicitNone() {
+        var state = SubtitleSelection()
+        let first = state.beginLoad()
+        XCTAssertTrue(state.canAutoPick(preferAddon: false))
+        XCTAssertFalse(state.canAutoPick(preferAddon: true))
+        XCTAssertTrue(state.accept(first))
+        XCTAssertTrue(state.canAutoPick(preferAddon: true))
+
+        let reload = state.beginLoad()
+        state.didSelect() // The viewer chose None while OpenSubtitles was loading.
+        XCTAssertTrue(state.accept(reload))
+        XCTAssertFalse(state.canAutoPick(preferAddon: false))
+    }
+
+    func testEpisodeChangeAndOverlappingReloads() {
+        var state = SubtitleSelection()
+        let old = state.beginLoad()
+        state.didSelect()
+        state.reset()
+        let next = state.beginLoad()
+        let reload = state.beginLoad()
+        XCTAssertFalse(state.accept(old))
+        XCTAssertFalse(state.accept(next))
+        XCTAssertFalse(state.canAutoPick(preferAddon: true))
+        XCTAssertTrue(state.accept(reload))
+        XCTAssertTrue(state.canAutoPick(preferAddon: true))
+    }
 }

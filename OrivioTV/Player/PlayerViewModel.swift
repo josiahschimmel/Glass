@@ -212,7 +212,6 @@ final class PlayerViewModel: ObservableObject {
         loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
         openWithPreflight(url: request.url, headers: request.headers, startAt: pendingResume ?? 0)
         startTick()
-        Task { await subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename) }
         computeNextEpisode()
         loadEpisodeList()
         onNowPlayingChanged?(meta, video)
@@ -256,6 +255,7 @@ final class PlayerViewModel: ObservableObject {
         engineKind = e.kind
         subtitles.engine = e
         subtitles.reset()
+        subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
         engineState = .preparing
         openedAt = nil
@@ -437,7 +437,6 @@ final class PlayerViewModel: ObservableObject {
         speed = mem.speed
         audioSync = mem.audioSync
         loadEpisodeList()
-        Task { await subtitles.loadAddonSubtitles(meta: meta, video: newVideo, filename: e.stream.behaviorHints?.filename) }
     }
 
     /// Reopens the engine for the current request (episode advance keeps the display pin).
@@ -582,7 +581,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func selectSubtitle(_ c: SubtitleChoice) {
-        subtitles.select(c, settings: settings.value)
+        subtitles.select(c)
         PlaybackMemory.update(titleKey) { $0.subtitleLanguage = Languages.normalize(c.language) }
     }
 
@@ -958,6 +957,7 @@ final class PlayerViewModel: ObservableObject {
         engine?.stop()
         engine = nil
         subtitles.engine = nil
+        subtitles.reset()
         NotificationCenter.default.removeObserver(self)
     }
 
