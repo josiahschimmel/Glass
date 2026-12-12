@@ -39,9 +39,11 @@ public struct SearchDelivery: Equatable, Sendable {
 /// results for the rest of the session.
 @MainActor
 public final class PredictiveSearchSession {
-    public static let defaultDebounceMilliseconds = 300
-    public static let minimumCharacters = 2
-    public static var defaultDebounce: Duration { .milliseconds(defaultDebounceMilliseconds) }
+    // Default arguments are type-checked off the main actor. These values do
+    // not touch instance state, so they stay nonisolated for that check.
+    public nonisolated static let defaultDebounceMilliseconds = 300
+    public nonisolated static let minimumCharacters = 2
+    public nonisolated static var defaultDebounce: Duration { .milliseconds(defaultDebounceMilliseconds) }
 
     public typealias Sleeper = (Duration) async -> Bool
     public typealias Fetch = (String) async -> [SearchHit]
@@ -61,7 +63,7 @@ public final class PredictiveSearchSession {
         self.fetch = fetch
     }
 
-    public static func wallClock(_ duration: Duration) async -> Bool {
+    public nonisolated static func wallClock(_ duration: Duration) async -> Bool {
         do {
             try await Task.sleep(for: duration)
             return !Task.isCancelled
@@ -98,7 +100,7 @@ public final class PredictiveSearchSession {
         }
     }
 
-    public static func normalize(_ raw: String) -> String {
+    public nonisolated static func normalize(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 }
