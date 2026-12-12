@@ -1,8 +1,19 @@
 # Glass v1 handoff
 
-## PR 1a — review checkpoint
+## PR 1b — player correctness and cleanup
 
-Branch `codex/wave-1a` from `main` at `bb3e097`. See [the architect's scope](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187) and [the follow-up](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646883798). Wait for review before PR 1b. Wave 2 remains on hold.
+Branch `codex/wave-1b` from `main` at `6d4328d`. Scope follows [the architect brief](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187). Only stale callbacks from P0-05 are included. Wave 2 and skipped items stay on hold.
+
+- `eac4d73` (P2-01/05/06) — `PlayerViewModel.swift`, `AddonModels.swift` and `Languages.swift` remove obsolete preflight and scrobble state and unused helpers. The info sheet reports the current cache route.
+- `d9fbdf7` (P1-01/03) — GlassCore `AudioTrackRank.swift` and `AudioTrackRankTests.swift`, `PlayerViewModel.swift` and `AetherPlaybackEngine.swift` rank the available language candidates and refresh track information without an extra probe.
+- `18aebab` (P0-01/02) — `AetherPlaybackEngine.swift`, `PlayerViewModel.swift` and `PlayerViewModel+Flow.swift` handle rebuffer recovery and reopen completed titles at zero.
+- `d205d39` (P0-04 and the lifecycle portion of P0-05) — GlassCore `PlaybackTransitions.swift` and `PlaybackTransitionsTests.swift`, `PlayerViewModel.swift`, `PlayerViewModel+Flow.swift`, `PictureInPicture.swift`, `UI/PlayerScreen.swift` and `Core/Cache/MediaCacheServer.swift` cancel obsolete work and reject stale callbacks.
+
+Wait for PR 1b review. Check both jobs on the PR head. Device checks include a short rebuffer followed by 20 seconds of healthy playback, replay from Post-play, rapid channel or episode changes, dismissal during resolution, a paused seek followed by source replacement, PiP return and close, and the PR 1a badge when switching audio. No separate Atmos probe is enabled.
+
+## PR 1a — merged in `6d4328d`
+
+Branch `codex/wave-1a` from `main` at `bb3e097`. See [the architect's scope](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187) and [the follow-up](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646883798). The follow-up in `fa98a60` kept the telemetry sinks on main and restarted the five-second badge once on late Atmos confirmation.
 
 - `7f6a6e9` (P1-07) — GlassCore `AIOStreamsManifestURL.swift` and `AIOStreamsManifestURLTests.swift` preserve encoded configuration paths and parse named hosts with ports.
 - `6d42b40` (partial P1-15) — `PredictiveSearchTests.swift` finishes the suspended fetch. `.github/workflows/build-tvos-ipa.yml` boots the selected tvOS simulator and uploads failure diagnostics with `scripts/make-ipa.sh`. Removed obsolete scheme queries and a stale comment in `project.yml`.
@@ -226,7 +237,7 @@ FFmpeg stream index; `TrackInfo.isAtmos` is E-AC-3 JOC; TrueHD Atmos shows up on
 
 ## Archived Milestone 2 handoff prompt
 
-For historical context only. Follow the PR 1a checkpoint above.
+For historical context only. Follow the latest checkpoint above.
 
 ```
 Continue Glass v1 on https://github.com/josiahschimmel/Glass, branch feat/glass-m2, based on feat/glass-m1. Read AGENTS.md and HANDOFF.md first.

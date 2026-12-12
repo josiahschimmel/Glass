@@ -99,7 +99,10 @@ struct PlayerScreen: View {
         .animation(Motion.chromeIn, value: vm.overlay)
         .onAppear {
             vm.screenVisible = true
-            vm.onExit = { PlayerPresenter.shared.request = nil }
+            vm.onExit = { [id = request.id] in
+                guard PlayerPresenter.shared.request?.id == id else { return }
+                PlayerPresenter.shared.request = nil
+            }
             vm.onNowPlayingChanged = { meta, video in NowPlayingReporter.changed(meta: meta, video: video) }
             if vm.started {
                 PlayerPresenter.shared.parkedModel = nil

@@ -25,20 +25,19 @@ extension PlayerViewModel {
         guard meta.isSeries else { episodeList = []; return }
         if let s = video?.season { episodeList = meta.episodes(season: s) } else { episodeList = meta.orderedEpisodes }
         if meta.videos.isEmpty {
-            Task {
+            episodeListTask = Task { [weak self, meta] in
                 let full = await MetaService.fetch(meta)
-                if !full.videos.isEmpty {
-                    meta = full
-                    computeNextEpisode()
-                    if let s = video?.season { episodeList = full.episodes(season: s) }
-                }
+                guard let self, !Task.isCancelled, self.isActive, !full.videos.isEmpty else { return }
+                self.meta = full
+                if !self.isSwitchingSource { self.computeNextEpisode() }
+                if let s = self.video?.season { self.episodeList = full.episodes(season: s) }
             }
         }
     }
 
     /// Appears at the credits chapter or **Show Up Next** seconds before the end.
     func checkUpNextTrigger(_ t: Double) {
-        guard firstFrameShown, duration > 60, nextVideo != nil, !upNextCancelled, !advancing, !isSwitchingSource,
+        guard firstFrameShown, duration > 60, nextVideo != nil, !upNextCancelled, !isSwitchingSource,
               !pickingNextSource, overlay == .none || overlay.transportVisible, scrub == nil else { return }
         let lead = Double(settings.value.upNextSecondsBeforeEnd)
         let trigger = creditsStart ?? (duration - lead)
@@ -65,26 +64,30 @@ extension PlayerViewModel {
     }
 
     private func runUpNextCountdown() {
-        Task { [weak self] in
-            while let self, let r = self.upNextRemaining, self.overlay == .upNext {
+        upNextTask?.cancel()
+        upNextTask = Task { [weak self] in
+            while let self, !Task.isCancelled, self.isActive, let r = self.upNextRemaining, self.overlay == .upNext {
                 if r <= 0 {
                     self.upNextRemaining = nil
                     self.playNext(auto: true)
                     return
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, self.isActive, self.upNextRemaining != nil else { return }
                 if self.overlay == .upNext, !self.isPaused { self.upNextRemaining = max(0, r - 0.25) }
             }
         }
     }
 
     func cancelUpNext() {
+        upNextTask?.cancel()
         upNextRemaining = nil
         upNextCancelled = true
         overlay = .none
     }
 
     func handleEnded() {
+        guard isActive, !isSwitchingSource, zapTargetIndex == nil else { return }
         saveProgress(transient: false)
         if nextVideo != nil, settings.value.autoPlayNextEpisode || request.shuffle {
             if overlay == .upNext, upNextRemaining == nil { return } // waiting for Play
@@ -96,13 +99,6 @@ extension PlayerViewModel {
         overlay = .postPlay
     }
 
-    func replay() {
-        isFinished = false
-        overlay = .none
-        seek(to: 0, keepPaused: false)
-        engine?.play()
-    }
-
     func continueAfterStillWatching() {
         autoAdvanceCount = 0
         overlay = .none
@@ -111,18 +107,15 @@ extension PlayerViewModel {
 
     /// Advances inside the same full-screen cover; reports the now-playing change.
     func playNext(auto: Bool, chosen: StreamEntry? = nil) {
-        guard let next = nextVideo, !advancing else { return }
-        advancing = true
+        guard isActive, let next = nextVideo, !auto || !isSwitchingSource else { return }
         overlay = .none
         saveProgress(transient: false)
         if duration > 0, currentTime / duration >= 0.9 { AppStores.shared.watched.markWatched(meta: meta, video: video) }
         applyVerdict()
         scrobbleStop()
         loadingStatus = "Loading \(next.seasonEpisodeCode)…"
-        isSwitchingSource = true
         if auto { autoAdvanceCount += 1 } else { autoAdvanceCount = 0 }
-        Task {
-            defer { advancing = false; isSwitchingSource = false }
+        transition { [self] token in
             let candidates: [StreamEntry]
             var all: [StreamEntry] = []
             if let chosen {
@@ -132,6 +125,7 @@ extension PlayerViewModel {
             } else {
                 let search = StreamSearch(meta: meta, video: next)
                 search.start()
+                defer { search.cancel() }
                 // Wait for results (bounded by patience), picking as soon as a same-source link arrives.
                 let deadline = Date().addingTimeInterval(TimeInterval(settings.value.sourceSearchPatience))
                 var picked: [StreamEntry] = []
@@ -141,15 +135,21 @@ extension PlayerViewModel {
                        entry.stream.behaviorHints?.bingeGroup != nil { break }
                     if search.isComplete { break }
                     try? await Task.sleep(nanoseconds: 400_000_000)
+                    guard transitions.isCurrent(token) else { return }
                 }
-                search.cancel()
                 all = search.entries
                 candidates = rankNextCandidates(search.entries)
             }
             // Retry ladder.
             for (i, c) in candidates.prefix(4).enumerated() {
                 if i > 0 { try? await Task.sleep(nanoseconds: UInt64(i) * 500_000_000) }
-                guard let resolved = try? await StreamResolver.resolve(c, video: next, timeout: 25, onStatus: { [weak self] s in self?.loadingStatus = s }) else { continue }
+                guard transitions.isCurrent(token) else { return }
+                let result = try? await StreamResolver.resolve(c, video: next, timeout: 25) { [weak self] status in
+                    guard let self, self.transitions.isCurrent(token) else { return }
+                    self.loadingStatus = status
+                }
+                guard transitions.isCurrent(token) else { return }
+                guard let resolved = result else { continue }
                 advance(to: next, entry: c, entries: all.isEmpty ? allEntries : all, resolved: resolved)
                 return
             }
@@ -380,7 +380,8 @@ extension PlayerViewModel {
 
     /// Up Next hold → Select Source: a picker of the next episode's links.
     func openNextSourcePicker() {
-        guard let next = nextVideo else { return }
+        guard isActive, let next = nextVideo else { return }
+        upNextTask?.cancel()
         upNextRemaining = nil
         nextEntries = []
         pickingNextSource = true
@@ -392,11 +393,12 @@ extension PlayerViewModel {
         }
         let search = StreamSearch(meta: meta, video: next)
         search.onEntries = { [weak self, weak search] _ in
-            guard let self, let search else { return }
+            guard let self, self.isActive, let search, self.nextSourceSearch === search else { return }
             self.nextEntries = search.entries
         }
-        search.start()
+        nextSourceSearch?.cancel()
         nextSourceSearch = search
+        search.start()
         returnOverlay = .upNext
         overlay = .sources
     }
@@ -421,11 +423,12 @@ extension PlayerViewModel {
     func fetchAlternatives() {
         let search = StreamSearch(meta: meta, video: video)
         search.onEntries = { [weak self, weak search] _ in
-            guard let self, let search else { return }
+            guard let self, self.isActive, let search, self.alternativesSearch === search else { return }
             self.allEntries = search.entries
         }
-        search.start()
+        alternativesSearch?.cancel()
         alternativesSearch = search
+        search.start()
     }
 }
 
@@ -446,15 +449,15 @@ extension PlayerViewModel {
     /// waits for the presses to settle so flicking past channels is cheap.
     func zap(_ delta: Int) {
         let list = liveChannels
-        guard !list.isEmpty else { return }
+        guard isActive, !list.isEmpty else { return }
         let from = zapTargetIndex ?? list.firstIndex { $0.id == meta.id } ?? 0
         let to = (from + delta + list.count) % list.count
+        cancelTransition()
         zapTargetIndex = to
         showBanner(for: list[to])
-        zapTask?.cancel()
         zapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 700_000_000)
-            guard let self, !Task.isCancelled else { return }
+            guard let self, self.isActive, !Task.isCancelled else { return }
             self.zapTargetIndex = nil
             if list[to].id != self.meta.id { self.switchChannel(to: list[to]) }
         }
@@ -473,12 +476,13 @@ extension PlayerViewModel {
 
     /// Changes channel inside this player (no cover dismiss/present).
     func switchChannel(to c: LiveChannel) {
+        guard isActive else { return }
         overlay = .none
         loadingStatus = "Tuning \(c.name)…"
-        isSwitchingSource = true
-        Task {
-            defer { isSwitchingSource = false }
-            switch await LivePlayback.resolve(c) {
+        transition { [self] token in
+            let result = await LivePlayback.resolve(c)
+            guard transitions.isCurrent(token) else { return }
+            switch result {
             case .failure(let e):
                 showToast(e.message)
             case .success(let src):
@@ -503,10 +507,13 @@ extension PlayerViewModel {
 
     /// Start Over: the current programme from its start, from the archive.
     func startOver() {
-        guard let c = currentChannel, let p = startOverProgramme else { return }
+        guard isActive, let c = currentChannel, let p = startOverProgramme else { return }
         overlay = .none
-        Task {
-            guard let url = await LivePlayback.catchupURL(c, p) else { showToast("Couldn't build the catch-up address."); return }
+        loadingStatus = "Starting over…"
+        transition { [self] token in
+            let result = await LivePlayback.catchupURL(c, p)
+            guard transitions.isCurrent(token) else { return }
+            guard let url = result else { showToast("Couldn't build the catch-up address."); return }
             meta = MetaItem(id: "\(c.id)@\(p.id)", type: "recording", name: p.title, poster: c.logo, logo: c.logo, description: p.desc, genres: [c.name])
             setStreamKind(isLive: false, forceDemuxer: false)
             let e = StreamEntry(stream: Stream(name: c.name, title: p.title, url: url.absoluteString), addonName: c.name, addonID: "livetv", index: 0)

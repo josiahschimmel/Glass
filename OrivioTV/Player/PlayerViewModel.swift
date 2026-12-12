@@ -111,9 +111,10 @@ final class PlayerViewModel: ObservableObject {
     private var lastCacheSpansAt = Date.distantPast
     /// Disk-cached stretches as 0…1 fractions of the RUNTIME (calibrated from bytes).
     @Published private(set) var cacheSpans: [ClosedRange<Double>] = []
-    /// The DV/Atmos header probe in flight; a newer load supersedes it by token.
-    private var preflightTask: Task<Void, Never>?
-    private var preflightToken: UUID?
+    private enum CacheRoute { case disabled, direct, proxy }
+    private var cacheRoute: CacheRoute = .direct
+    private let cacheOwner = UUID()
+    private var audioSelection = AudioTrackSelection()
     private var triedLinks: Set<String> = []
     private var sessionStart: Date = Date()
     private var sessionFloor: Double = 0
@@ -127,9 +128,13 @@ final class PlayerViewModel: ObservableObject {
     var playPauseStamps: [Date] = []
     private var pausedAt: Date?
     private var suspendedAt: Date?
-    private var scrobbleStarted = false
     var upNextCancelled = false
-    var advancing = false
+    let transitions = PlaybackTransitions()
+    var isTornDown: Bool { transitions.isTornDown }
+    var isActive: Bool { !isTornDown && !exitCover }
+    var episodeListTask: Task<Void, Never>?
+    var upNextTask: Task<Void, Never>?
+    private var introTask: Task<Void, Never>?
     var swipeRun: (count: Int, last: Date)?
     var lastPanAt = Date.distantPast
     private var openedAt: Date?
@@ -204,15 +209,14 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Lifecycle
 
     func start() {
-        guard !started else { return }
+        guard isActive, !started else { return }
         started = true
         DisplayModeManager.shared.beginPlayback()
         sessionStart = Date()
         loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
-        openWithPreflight(url: request.url, headers: request.headers, startAt: pendingResume ?? 0)
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0)
         startTick()
         computeNextEpisode()
-        loadEpisodeList()
         onNowPlayingChanged?(meta, video)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -239,23 +243,70 @@ final class PlayerViewModel: ObservableObject {
         return ""
     }
 
-    /// Opens AetherEngine. Profile 7 → 8.1 and TrueHD 5.1.2 are load options, not a second engine.
-    private func openWithPreflight(url: URL, headers: [String: String], startAt: Double) {
-        openEngine(chooseEngine(), url: url, headers: headers, startAt: startAt)
+    // Source, episode, live channel and archive requests supersede each other.
+    func transition(_ resolve: @escaping @MainActor (UInt64) async -> Void) {
+        guard isActive else { return }
+        zapTask?.cancel()
+        zapTask = nil
+        zapTargetIndex = nil
+        upNextTask?.cancel()
+        retryAdvance = false
+        isSwitchingSource = true
+        transitions.start { [weak self] token in
+            await resolve(token)
+            guard let self, self.transitions.isCurrent(token) else { return }
+            self.isSwitchingSource = false
+        }
+    }
+
+    func cancelTransition() {
+        transitions.cancel()
+        zapTask?.cancel()
+        zapTask = nil
+        zapTargetIndex = nil
+        isSwitchingSource = false
+    }
+
+    /// Called for a replacement engine or actual exit, never for PiP parking.
+    private func cancelPlaybackWork() {
+        cancelTransition()
+        watchdog?.cancel()
+        rebufferTask?.cancel()
+        seekPlayWatch?.cancel()
+        nudgeTask?.cancel()
+        nudgeDelta = nil
+        quickSeekHUD = nil
+        scrub = nil
+        upNextTask?.cancel()
+        upNextRemaining = nil
+        episodeListTask?.cancel()
+        introTask?.cancel()
+        // Alternatives belong to the title, so a same-title failover keeps collecting links.
+        if let search = alternativesSearch,
+           !isActive || search.meta.id != meta.id || search.video?.id != video?.id {
+            search.cancel()
+            alternativesSearch = nil
+        }
+        nextSourceSearch?.cancel()
+        nextSourceSearch = nil
+        pickingNextSource = false
+        engine?.delegate = nil
     }
 
     private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double) {
-        preflightTask?.cancel()
-        preflightToken = nil
+        guard isActive else { return }
+        cancelPlaybackWork()
         engine?.stop()
         let e = AetherPlaybackEngine(isLive: isLive)
         e.delegate = self
         engine = e
         engineKind = e.kind
+        loadEpisodeList()
         subtitles.engine = e
         subtitles.reset()
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
+        audioSelection = AudioTrackSelection()
         audioInfo = AudioFormatInfo()
         videoInfo = VideoFormatInfo()
         engineState = .preparing
@@ -278,7 +329,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func tick() {
-        guard let e = engine else { return }
+        guard isActive, let e = engine else { return }
         let t = e.currentTime
         if abs(t - currentTime) > 0.05 { currentTime = t }
         let d = e.duration
@@ -291,7 +342,7 @@ final class PlayerViewModel: ObservableObject {
         checkUpNextTrigger(t)
         checkStall()
         if let s = scrub, !s.wheel, Date().timeIntervalSince(s.lastInput) > 6 { cancelScrub() }
-        if !cacheDurationNoted, duration > 0, !isLive {
+        if cacheRoute == .proxy, !cacheDurationNoted, duration > 0 {
             cacheDurationNoted = true
             MediaCacheServer.shared.noteDuration(duration)
         }
@@ -315,15 +366,24 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func refreshInfo() {
-        guard let e = engine else { return }
+        guard isActive, let e = engine else { return }
         engineFormatChanged(e)
         audioTracks = e.audioTracks
-        selectedAudioID = e.selectedAudio?.id
         var status: [String] = []
         if e.downloadedBytes > 0 { status.append("Downloaded: \(StreamEntry.formatBytes(e.downloadedBytes))") }
         let ahead = max(0, e.bufferedTime - e.currentTime)
         status.append("Engine buffer: \(Int(ahead))s")
-        status.append(settings.value.hybridCache ? "Cache: off (direct stream)" : "Cache: disabled in Settings")
+        switch cacheRoute {
+        case .disabled: status.append("Cache: disabled in Settings")
+        case .direct: status.append("Cache: off (direct stream)")
+        case .proxy:
+            let health = MediaCacheServer.shared.health
+            if health.hasSession {
+                status.append("Cache: " + StreamEntry.formatBytes(health.onDiskBytes) + " on disk")
+            } else {
+                status.append(health.failure == nil ? "Cache: starting" : "Cache: unavailable (direct stream)")
+            }
+        }
         cacheStatus = status
     }
 
@@ -366,7 +426,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Failure / failover
 
     private func handleFailure(_ message: String) {
-        guard !advancing else { return }
+        guard isActive, !isSwitchingSource, zapTargetIndex == nil else { return }
         saveProgress(transient: false)
         let resumeAt = max(currentTime, sessionFloor, pendingResume ?? 0)
         decisions.log("engine", "AetherEngine", "failed: \(message)")
@@ -376,7 +436,7 @@ final class PlayerViewModel: ObservableObject {
     /// Move the title to the next ranked link (same add-on, then same
     /// resolution, uncached last); the error card when none is left.
     func failOverToNextLink(_ message: String, at position: Double? = nil) {
-        guard !advancing else { return }
+        guard isActive, !isSwitchingSource, zapTargetIndex == nil else { return }
         let resumeAt = position ?? max(currentTime, sessionFloor, pendingResume ?? 0)
         triedLinks.insert(entry.rejectionKey)
         let candidates = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey).filter { !triedLinks.contains($0.rejectionKey) }
@@ -389,25 +449,29 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func switchSource(to e: StreamEntry, at position: Double? = nil, label: String = "Switching source…") {
+        guard isActive else { return }
         let resumeAt = position ?? max(currentTime, 0)
-        isSwitchingSource = true
         loadingStatus = label
-        Task {
+        transition { [self] token in
             do {
-                let resolved = try await StreamResolver.resolve(e, video: video, timeout: 30) { [weak self] s in self?.loadingStatus = s }
+                let resolved = try await StreamResolver.resolve(e, video: video, timeout: 30) { [weak self] status in
+                    guard let self, self.transitions.isCurrent(token) else { return }
+                    self.loadingStatus = status
+                }
+                guard transitions.isCurrent(token) else { return }
                 applyVerdict()
                 entry = e
                 request.url = resolved.url
                 request.headers = resolved.headers
                 pendingResume = resumeAt
-                isSwitchingSource = false
                 overlay = .none
                 sessionStart = Date()
-                openWithPreflight(url: resolved.url, headers: resolved.headers, startAt: resumeAt)
+                openEngine(chooseEngine(), url: resolved.url, headers: resolved.headers, startAt: resumeAt)
                 stores.progress.rememberLink(LastLink(stream: e.stream, addonName: e.addonName, rejectionKey: e.rejectionKey, savedAt: Date()),
                                              signature: e.signature, for: titleKey)
             } catch {
-                isSwitchingSource = false
+                guard transitions.isCurrent(token) else { return }
+                cancelTransition()
                 triedLinks.insert(e.rejectionKey)
                 handleFailure(error.localizedDescription)
             }
@@ -434,7 +498,6 @@ final class PlayerViewModel: ObservableObject {
         let mem = PlaybackMemory.get(titleKey)
         speed = mem.speed
         audioSync = mem.audioSync
-        loadEpisodeList()
     }
 
     /// Reopens the engine for the current request (episode advance keeps the display pin).
@@ -443,6 +506,30 @@ final class PlayerViewModel: ObservableObject {
         sessionFloor = startAt
         loadingStatus = startAt > 1 ? "Resuming…" : "Loading…"
         openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: startAt)
+    }
+
+    func replay() {
+        overlay = .none
+        guard engineState == .ended || isFinished else {
+            seek(to: 0, keepPaused: false)
+            engine?.play()
+            return
+        }
+        // An ended Aether session no longer accepts seeks.
+        isFinished = false
+        isPaused = false
+        pausedAt = nil
+        suspendedAt = nil
+        currentTime = 0
+        bufferedTime = 0
+        sessionStart = Date()
+        introDismissed = false
+        upNextCancelled = false
+        upNextRemaining = nil
+        autoAdvanceCount = 0
+        retryAdvance = false
+        triedLinks.removeAll()
+        reopen(startAt: 0)
     }
 
     func retry() {
@@ -465,7 +552,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Transport
 
     func togglePlayPause() {
-        guard let e = engine else { return }
+        guard isActive, let e = engine else { return }
         if isFinished { replay(); return }
         if isPaused { resume() } else {
             e.pause()
@@ -479,7 +566,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func resume() {
-        guard let e = engine else { return }
+        guard isActive, let e = engine else { return }
         let longIdle = pausedAt.map { Date().timeIntervalSince($0) > 300 } ?? false
         let suspended = suspendedAt != nil
         isPaused = false
@@ -502,27 +589,27 @@ final class PlayerViewModel: ObservableObject {
     /// Every seek keeps the transport state (a skip while paused stays paused).
     /// Never `play()` inside a seek: a seek-play watchdog starts the picture if it didn't move.
     func seek(to time: Double, keepPaused: Bool? = nil) {
-        guard let e = engine else { return }
+        guard isActive, let e = engine else { return }
         let target = max(0, duration > 0 ? min(time, duration - 1) : time)
         nudgeTask?.cancel()
         nudgeDelta = nil
         if target < currentTime { sessionFloor = min(sessionFloor, target) }
         if let r = introRange, target < r.lowerBound { introDismissed = false }
         let stayPaused = keepPaused ?? isPaused
-        e.seek(to: target) { [weak self] _ in
-            guard let self else { return }
-            if stayPaused { self.engine?.pause() }
-            self.armSeekPlayWatch(expectPlaying: !stayPaused, from: target)
+        e.seek(to: target) { [weak self, weak e] _ in
+            guard let self, self.isActive, let e, self.engine === e else { return }
+            if stayPaused { e.pause() }
+            self.armSeekPlayWatch(for: e, expectPlaying: !stayPaused, from: target)
         }
         currentTime = target
     }
 
-    private func armSeekPlayWatch(expectPlaying: Bool, from: Double) {
+    private func armSeekPlayWatch(for e: PlaybackEngine, expectPlaying: Bool, from: Double) {
         seekPlayWatch?.cancel()
         guard expectPlaying else { return }
-        seekPlayWatch = Task { [weak self] in
+        seekPlayWatch = Task { [weak self, weak e] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let self, !Task.isCancelled, !self.isPaused, let e = self.engine else { return }
+            guard let self, self.isActive, !Task.isCancelled, !self.isPaused, let e, self.engine === e else { return }
             if abs(e.currentTime - from) < 0.2, !e.isPlaying {
                 self.decisions.log("seek", "watchdog", "picture didn't move — play()")
                 e.play()
@@ -540,22 +627,24 @@ final class PlayerViewModel: ObservableObject {
         nudgeDelta = (nudgeDelta ?? 0) + seconds
         if hud { quickSeekHUD = nudgeDelta }
         nudgeTask?.cancel()
-        nudgeTask = Task { [weak self] in
+        nudgeTask = Task { [weak self, weak engine] in
             try? await Task.sleep(nanoseconds: UInt64(debounce * 1_000_000_000))
-            guard let self, !Task.isCancelled, let d = self.nudgeDelta else { return }
+            guard let self, self.isActive, !Task.isCancelled, let engine, self.engine === engine,
+                  let d = self.nudgeDelta else { return }
             let target = self.currentTime + d
             self.nudgeDelta = nil
             self.seek(to: target)
             try? await Task.sleep(nanoseconds: 500_000_000)
-            if self.nudgeDelta == nil { self.quickSeekHUD = nil }
+            if self.isActive, self.engine === engine, self.nudgeDelta == nil { self.quickSeekHUD = nil }
         }
     }
 
     private func flashQuickSeek(_ s: Double) {
         quickSeekHUD = s
-        Task {
+        Task { [weak self, weak engine] in
             try? await Task.sleep(nanoseconds: 900_000_000)
-            if nudgeDelta == nil { quickSeekHUD = nil }
+            guard let self, self.isActive, let engine, self.engine === engine else { return }
+            if self.nudgeDelta == nil { self.quickSeekHUD = nil }
         }
     }
 
@@ -572,10 +661,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func selectAudio(_ t: EngineTrack) {
+        audioSelection.didSelectManually()
         engine?.select(audio: t)
         selectedAudioID = t.id
         PlaybackMemory.update(titleKey) { $0.audioLanguage = Languages.normalize(t.language) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.refreshInfo() }
     }
 
     func selectSubtitle(_ c: SubtitleChoice) {
@@ -585,28 +674,22 @@ final class PlayerViewModel: ObservableObject {
 
     /// Settings language always wins; a per-title remembered pick is only a fallback.
     private func applyAudioLanguagePolicy() {
-        guard let e = engine else { return }
+        guard let e = engine, e.isReady else { return }
         let tracks = e.audioTracks
         guard tracks.count > 1 else { return }
         let pref = settings.value.preferredAudioLanguage
         let inPref = tracks.filter { Languages.matches($0.language, pref) }
         let remembered = PlaybackMemory.get(titleKey).audioLanguage
         let pool = !inPref.isEmpty ? inPref : (remembered.map { r in tracks.filter { Languages.matches($0.language, r) } } ?? [])
-        guard !pool.isEmpty else { return }
-        // E-AC-3 +60, AC-3 +5 (multichannel only), so a remux's E-AC-3 JOC beats its TrueHD.
-        let best = pool.max { score($0) < score($1) }!
+        func rank(_ track: EngineTrack) -> AudioTrackRank {
+            AudioTrackRank(codec: track.codec, isAtmos: track.isAtmos,
+                           channels: track.channels, isDefault: track.isDefault)
+        }
+        guard let best = audioSelection.pick(from: pool, rank: rank) else { return }
         if best.id != e.selectedAudio?.id {
             decisions.log("audio", best.displayName, !inPref.isEmpty ? "Settings language" : "remembered for this title")
             e.select(audio: best)
         }
-    }
-
-    private func score(_ t: EngineTrack) -> Int {
-        var s = (t.channels ?? 2) * 2
-        if t.codec == "E-AC-3" { s += 60 }
-        if t.codec == "AC-3", (t.channels ?? 2) > 2 { s += 5 }
-        if t.isDefault { s += 3 }
-        return s
     }
 
     // MARK: - Chrome
@@ -663,21 +746,24 @@ final class PlayerViewModel: ObservableObject {
     /// open: the proxy answers 307 to the origin whenever it can't help, and
     /// `beginSession` itself declines HLS and anything non-http.
     func cachedPlaybackURL(_ origin: URL, headers: [String: String]) -> URL {
-        guard settings.value.hybridCache, !isLive, !request.forceDemuxer,
-              ["http", "https"].contains(origin.scheme?.lowercased() ?? "") else { return origin }
-        guard let proxied = MediaCacheServer.shared.beginSession(origin: origin, headers: headers.isEmpty ? nil : headers) else {
-            decisions.log("cache", "declined", "HLS, non-http, or the listener is unavailable — direct playback")
-            return origin
+        let wasProxied = cacheRoute == .proxy
+        defer {
+            if wasProxied, cacheRoute != .proxy { MediaCacheServer.shared.endSession(owner: cacheOwner) }
         }
-        // An origin that answers an HTTP error to every range request is the
-        // wrong KIND of link (a cast endpoint dressed as a file): move this film
-        // to another source rather than leave it uncacheable and unseekable.
-        let key = entry.rejectionKey
-        MediaCacheServer.shared.onOriginRefusedRanges = { [weak self] note in
-            guard let self, self.entry.rejectionKey == key else { return }
+        cacheRoute = settings.value.hybridCache ? .direct : .disabled
+        guard cacheRoute != .disabled, !isLive, !request.forceDemuxer,
+              ["http", "https"].contains(origin.scheme?.lowercased() ?? "") else { return origin }
+        let proxied = MediaCacheServer.shared.beginSession(origin: origin, headers: headers.isEmpty ? nil : headers,
+                                                           owner: cacheOwner) { [weak self, weak engine] note in
+            guard let self, self.isActive, let engine, self.engine === engine else { return }
             self.decisions.log("cache", "source refuses ranges", note)
             self.failOverToNextLink("This source refuses byte ranges — no caching or seeking.")
         }
+        guard let proxied else {
+            decisions.log("cache", "declined", "HLS, non-http, or the listener is unavailable — direct playback")
+            return origin
+        }
+        cacheRoute = .proxy
         return proxied
     }
 
@@ -686,7 +772,7 @@ final class PlayerViewModel: ObservableObject {
     /// bytes and time disagree by minutes on a variable-bitrate file.
     private func refreshCacheSpans() {
         let cache = MediaCacheServer.shared
-        guard !isLive, duration > 0, cache.hasLiveSession else {
+        guard cacheRoute == .proxy, duration > 0, cache.hasLiveSession else {
             if !cacheSpans.isEmpty { cacheSpans = [] }
             return
         }
@@ -804,11 +890,12 @@ final class PlayerViewModel: ObservableObject {
             creditsStart = c.start
         }
         if introRange == nil, settings.value.aniSkip, meta.genres.contains(where: { $0.lowercased().contains("anim") }) {
-            Task {
-                if let iv = await IntroService.intervals(meta: meta, video: video, duration: duration) {
-                    if introRange == nil, let i = iv.intro { introRange = i }
-                    if creditsStart == nil, let o = iv.outro { creditsStart = o.lowerBound }
-                }
+            introTask?.cancel()
+            introTask = Task { [weak self, meta, video, duration] in
+                let result = await IntroService.intervals(meta: meta, video: video, duration: duration)
+                guard let self, !Task.isCancelled, self.isActive, let iv = result else { return }
+                if self.introRange == nil, let i = iv.intro { self.introRange = i }
+                if self.creditsStart == nil, let o = iv.outro { self.creditsStart = o.lowerBound }
             }
         }
     }
@@ -847,7 +934,6 @@ final class PlayerViewModel: ObservableObject {
 
     private func scrobble(_ action: String) {
         guard ScrobblePolicy.allows(signedIn: stores.trakt.isSignedIn, enabled: stores.traktFlags.value.scrobble, isLive: isLive, isRecording: isRecording, duration: duration) else { return }
-        if action == "start" { scrobbleStarted = true }
         let fraction = currentTime / duration
         let m = meta, v = video
         Task { await TraktService.scrobble(action, meta: m, video: v, progress: fraction) }
@@ -857,15 +943,16 @@ final class PlayerViewModel: ObservableObject {
 
     /// Opaque black cover → 250 ms → detach video → release criteria → 0.8 s settle → dismiss.
     func exit() {
-        guard !exitCover else { return }
+        guard isActive else { return }
         saveProgress(transient: false)
         applyVerdict()
         scrobble("stop")
         exitCover = true
         tickTimer?.invalidate()
-        watchdog?.cancel()
+        cancelPlaybackWork()
         Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !isTornDown else { return }
             engine?.pause()
             engine?.view.removeFromSuperview()
             // tvOS switches the panel back to the menu mode now. Wait that out
@@ -877,6 +964,7 @@ final class PlayerViewModel: ObservableObject {
             } else {
                 try? await Task.sleep(nanoseconds: 800_000_000)
             }
+            guard !isTornDown else { return }
             teardown()
             onExit?()
         }
@@ -891,7 +979,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func startPiP() {
-        guard let e = engine else { return }
+        guard isActive, let e = engine else { return }
         overlay = .none
         if let layer = e.avPlayerLayer {
             pip.start(layer: layer)
@@ -919,16 +1007,15 @@ final class PlayerViewModel: ObservableObject {
     func setPiPActive(_ on: Bool) { pipActive = on }
 
     func teardown() {
-        MediaCacheServer.shared.endSession()
+        guard !isTornDown else { return }
+        transitions.teardown()
+        cancelPlaybackWork()
+        bannerTask?.cancel()
+        MediaCacheServer.shared.endSession(owner: cacheOwner)
         cacheSpans = []
-        preflightTask?.cancel()
-        preflightToken = nil
         previews.stop()
         tickTimer?.invalidate()
         hideTask?.cancel()
-        watchdog?.cancel()
-        nudgeTask?.cancel()
-        seekPlayWatch?.cancel()
         engine?.stop()
         engine = nil
         subtitles.engine = nil
@@ -937,7 +1024,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     @objc private func appWillResign() {
-        guard !pipActive else { return }
+        guard isActive, !pipActive else { return }
         suspendedAt = Date()
         if !isPaused {
             engine?.pause()
@@ -949,6 +1036,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     @objc private func appDidBecomeActive() {
+        guard isActive else { return }
         // The cache's stall clocks are wall-clock: restamp after a suspension.
         MediaCacheServer.shared.noteAppResumed()
         guard !pipActive, suspendedAt != nil else { return }
@@ -965,8 +1053,13 @@ final class PlayerViewModel: ObservableObject {
 
 extension PlayerViewModel: PlaybackEngineDelegate {
     func engine(_ e: PlaybackEngine, state: EngineState) {
-        guard e === engine else { return }
+        guard isActive, e === engine else { return }
         engineState = state
+        if state != .buffering {
+            stallSince = nil
+            rebufferTask?.cancel()
+            showRebuffer = false
+        }
         switch state {
         case .ready:
             openedAt = Date()
@@ -986,12 +1079,9 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 self.showRebuffer = true
             }
         case .playing:
-            rebufferTask?.cancel()
-            showRebuffer = false
             if !firstFrameShown { engineDidRenderFirstFrame(e) }
         case .paused:
-            rebufferTask?.cancel()
-            showRebuffer = false
+            break
         case .ended:
             // An "end" before any picture is a load failure, not a finished title.
             if !firstFrameShown || duration <= 0 {
@@ -1009,7 +1099,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
     }
 
     func engineDidRenderFirstFrame(_ e: PlaybackEngine) {
-        guard e === engine, !firstFrameShown else { return }
+        guard isActive, e === engine, !firstFrameShown else { return }
         firstFrameShown = true
         watchdog?.cancel()
         loadingStatus = ""
@@ -1022,8 +1112,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         #if DEBUG
         // `-pipTest`: 10 s in, start Picture in Picture (device check; logs the outcome).
         if CommandLine.arguments.contains("-pipTest") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-                guard let self else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak e] in
+                guard let self, self.isActive, let e, self.engine === e else { return }
                 DebugLog.write("PIPTEST canPiP=\(self.canPiP) engine=\(self.engine.map { "\($0.kind)" } ?? "-")")
                 self.startPiP()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { DebugLog.write("PIPTEST active=\(self.pipActive)") }
@@ -1032,16 +1122,16 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         // `-seekTest <sec>`: 12 s in, seek there (engine seek checks without a remote).
         if let i = CommandLine.arguments.firstIndex(of: "-seekTest"), i + 1 < CommandLine.arguments.count {
             let arg = CommandLine.arguments[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
-                guard let self else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self, weak e] in
+                guard let self, self.isActive, let e, self.engine === e else { return }
                 DebugLog.write("SEEKTEST from=\(self.currentTime) to=\(arg) overlay=\(self.overlay)")
                 switch arg {
                 case "replay": self.replay()
                 case "pause":
                     // Pause, then resume 3 s later: the clock must hold, then roll again.
                     self.togglePlayPause()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                        guard let self else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak e] in
+                        guard let self, self.isActive, let e, self.engine === e else { return }
                         DebugLog.write("SEEKTEST paused 3s time=\(self.currentTime) playing=\(self.engine?.isPlaying ?? false)")
                         self.togglePlayPause()
                     }
@@ -1053,8 +1143,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 default:
                     if let t = Double(arg) { self.seek(to: t, keepPaused: false) }
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-                    guard let self else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak e] in
+                    guard let self, self.isActive, let e, self.engine === e else { return }
                     DebugLog.write("SEEKTEST after 6s time=\(self.currentTime) state=\(self.engineState) paused=\(self.isPaused) overlay=\(self.overlay)")
                     DebugLog.write("SEEKTEST audio now \(self.engine?.selectedAudio?.displayName ?? "-") · \(self.engine?.audioInfo.output ?? "-")")
                     for line in MediaCacheServer.shared.probeLines { DebugLog.write("SEEKTEST cache \(line)") }
@@ -1064,8 +1154,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         }
         // `-scrubTest <sec>`: 12 s in, open a scrub at that time (preview checks without a remote).
         if let i = CommandLine.arguments.firstIndex(of: "-scrubTest"), i + 1 < CommandLine.arguments.count, let t = Double(CommandLine.arguments[i + 1]) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
-                guard let self else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self, weak e] in
+                guard let self, self.isActive, let e, self.engine === e else { return }
                 self.raiseTransport()
                 self.beginScrub()
                 self.scrub?.target = t
@@ -1077,18 +1167,19 @@ extension PlayerViewModel: PlaybackEngineDelegate {
     }
 
     func engineFormatChanged(_ e: PlaybackEngine) {
-        guard e === engine else { return }
+        guard isActive, e === engine else { return }
         let audio = e.audioInfo
         let video = e.videoInfo
+        if selectedAudioID != e.selectedAudio?.id { selectedAudioID = e.selectedAudio?.id }
         if audioInfo != audio { audioInfo = audio }
         if videoInfo != video { videoInfo = video }
     }
 
     func engineTracksChanged(_ e: PlaybackEngine) {
-        guard e === engine else { return }
+        guard isActive, e === engine else { return }
         subtitles.rebuild()
-        audioTracks = e.audioTracks
-        selectedAudioID = e.selectedAudio?.id
+        applyAudioLanguagePolicy()
+        refreshInfo()
     }
 }
 

@@ -54,11 +54,13 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 Task { @MainActor in self?.apply(state) }
             }
             .store(in: &bag)
-        core.$isBuffering
+        // Aether can stay in .playing throughout a rebuffer. Forward both
+        // edges, without treating the initial false value as a recovery.
+        core.$isBuffering.removeDuplicates().dropFirst()
             .sink { [weak self] buffering in
                 Task { @MainActor in
-                    guard let self, self.ready, buffering, self.core?.state == .playing else { return }
-                    self.delegate?.engine(self, state: .buffering)
+                    guard let self, self.ready, self.core?.state == .playing else { return }
+                    self.delegate?.engine(self, state: buffering ? .buffering : .playing)
                 }
             }
             .store(in: &bag)
@@ -286,7 +288,6 @@ final class AetherPlaybackEngine: PlaybackEngine {
                             || track.profile?.localizedCaseInsensitiveContains("Atmos") == true)
         }
         delegate?.engineTracksChanged(self)
-        delegate?.engineFormatChanged(self)
     }
 
     private func publishSubtitles(_ tracks: [TrackInfo]) {

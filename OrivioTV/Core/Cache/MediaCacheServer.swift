@@ -556,7 +556,8 @@ final class MediaCacheServer {
     /// a file — and no number of retries changes that. Seen on a "DMM Cast for
     /// TorBox" entry that played (the proxy fails open to the origin) while
     /// caching, seeking and scrub previews were all quietly impossible.
-    var onOriginRefusedRanges: ((String) -> Void)?
+    private var onOriginRefusedRanges: ((String) -> Void)?
+    private var sessionOwner: UUID?
     private var snapshotWindow: String?
     // Raw ramp/throttle values. The old snapshotRamp/snapshotPool STRINGS
     // were formatted inside publishSnapshot — i.e. on every ~4 MB flush and
@@ -930,7 +931,8 @@ final class MediaCacheServer {
     /// Start caching `origin` and return the localhost URL to play instead,
     /// or nil when the stream doesn't qualify (non-http, already proxied,
     /// HLS/playlist) or the listener can't start. Ends any previous session.
-    func beginSession(origin: URL, headers: [String: String]? = nil) -> URL? {
+    func beginSession(origin: URL, headers: [String: String]? = nil, owner: UUID,
+                      onOriginRefusedRanges: @escaping (String) -> Void) -> URL? {
         guard let scheme = origin.scheme?.lowercased(), scheme == "http" || scheme == "https",
               origin.host != "127.0.0.1", origin.host != "localhost" else { return nil }
         let ext = origin.pathExtension.lowercased()
@@ -977,10 +979,14 @@ final class MediaCacheServer {
                 // pool use the current headers from here on.
                 sessionHeaders = headers
                 guard startListenerLocked() else { return nil }
+                sessionOwner = owner
+                self.onOriginRefusedRanges = onOriginRefusedRanges
                 return proxyURL(for: origin)
             }
             teardownSessionLocked()
             guard startListenerLocked() else { return nil }
+            sessionOwner = owner
+            self.onOriginRefusedRanges = onOriginRefusedRanges
             self.origin = origin
             resolvedOrigin = nil
             staleResolvedOrigin = nil
@@ -1084,13 +1090,18 @@ final class MediaCacheServer {
         }
     }
 
-    func endSession() {
-        q.async { [weak self] in self?.teardownSessionLocked() }
+    func endSession(owner: UUID) {
+        q.async { [weak self] in
+            guard let self, self.sessionOwner == owner else { return }
+            self.teardownSessionLocked()
+        }
     }
 
     // MARK: - Session teardown (on q)
 
     private func teardownSessionLocked() {
+        sessionOwner = nil
+        onOriginRefusedRanges = nil
         for worker in workers { worker.cancel() }
         workers = []
         fetchCursor = 0
@@ -2164,7 +2175,9 @@ final class MediaCacheServer {
             if status != 416, recoveryAttempts >= Self.maxRecoveryAttempts {
                 let note = "answered \(status) to every range request, across"
                     + " \(Self.maxRecoveryAttempts) retries"
-                DispatchQueue.main.async { [weak self] in self?.onOriginRefusedRanges?(note) }
+                // Capture the reporting session's callback before crossing queues.
+                let notify = onOriginRefusedRanges
+                DispatchQueue.main.async { notify?(note) }
             }
             return .abandon
         }
