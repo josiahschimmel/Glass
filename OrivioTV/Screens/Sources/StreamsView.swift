@@ -243,11 +243,6 @@ struct StreamsView: View {
         }
     }
 
-    private var groups: [SourceGroup] {
-        let entries = addonFilter.map { f in search.entries.filter { $0.addonName == f } } ?? search.entries
-        return SourceFilters.group(entries, settings: settings, addonOrder: addons.addons.map(\.displayName))
-    }
-
     #if DEBUG
     static let debugFullNames = CommandLine.arguments.contains("-fullNames")
     #else
@@ -285,9 +280,10 @@ struct StreamsView: View {
     }
 
     private var list: some View {
-        let groups = self.groups
+        let snapshot = search.sourceList(settings: settings, selected: addonFilter, addonOrder: addons.addons.map(\.displayName))
+        let groups = snapshot.groups
         let firstID = groups.first?.tiers.first?.entries.first?.id
-        let addonNames = Array(Set(search.entries.map(\.addonName))).sorted()
+        let addonNames = snapshot.addonNames
         return ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 26) {
                 header

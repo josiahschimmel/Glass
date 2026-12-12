@@ -2,6 +2,16 @@ import XCTest
 import GlassCore
 
 final class StreamTraitsTests: XCTestCase {
+    func testPreviewMatchesStableSortAcrossTiesAndLateArrivals() {
+        struct Link: Equatable { let id: Int; let score: Int }
+        let links = [3, 3, 2, 3, 3, 4, -1, 4, 4, 4].enumerated().map { Link(id: $0.offset, score: $0.element) }
+        for count in 0...links.count {
+            let batch = Array(links.prefix(count))
+            let expected = batch.sorted { $0.score > $1.score }.prefix(3)
+            XCTAssertEqual(SourceRanking.preview(batch, score: \.score), Array(expected))
+        }
+    }
+
     // Expected values from the pre-extraction StreamTraits and StreamScoring rules.
     func testCachedTrueHDRemux() {
         let t = StreamTraits(allText: "[RD+]\nMovie.2160p.REMUX.DV.HEVC.TrueHD.Atmos\n💾 45 GiB 👤 0", name: "[RD+]")

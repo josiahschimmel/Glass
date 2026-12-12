@@ -177,3 +177,19 @@ public struct StreamTraits: Hashable, Sendable {
         return s
     }
 }
+
+public enum SourceRanking {
+    /// Keep only the three displayed links. Strict comparison places a new
+    /// tie behind earlier arrivals, including at the cutoff.
+    public static func preview<Entry>(_ entries: [Entry], score: KeyPath<Entry, Int>) -> [Entry] {
+        var best: [Entry] = []
+        for entry in entries {
+            let value = entry[keyPath: score]
+            let index = best.firstIndex { $0[keyPath: score] < value } ?? best.count
+            guard index < 3 else { continue }
+            if best.count == 3 { best.removeLast() }
+            best.insert(entry, at: index)
+        }
+        return best
+    }
+}
