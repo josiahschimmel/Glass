@@ -20,7 +20,7 @@ final class SyncHub: ObservableObject {
     private var lastTrackerSync = Date.distantPast
     private var started = false
 
-    private var isPlaying: Bool { PlayerPresenter.shared.isPresenting || PlayerPresenter.shared.parkedModel != nil || PiPHandoff.shared.isActive }
+    private var isPlaying: Bool { PlayerPresenter.shared.isPresenting || PlayerPresenter.shared.parkedModel != nil }
 
     private init() {}
 

@@ -164,11 +164,8 @@ struct PlayerPickers: View {
     }
 
     private var engineRows: [InfuseRow] {
-        var rows = [InfuseRow(id: "auto", title: "Auto", subtitle: "Native for MP4/HLS, FFmpeg for everything else")]
-        for k in [EngineKind.native, .ffmpeg, .vlc] {
-            rows.append(InfuseRow(id: k.rawValue, title: k.label, checked: vm.engineKind == k))
-        }
-        return rows
+        [InfuseRow(id: EngineKind.aether.rawValue, title: "AetherEngine",
+                   subtitle: "TrueHD Atmos 5.1.2 and Dolby Vision", checked: true)]
     }
 
     private var sources: some View {

@@ -8,20 +8,16 @@ configs:
   Profile: release
 options:
   deploymentTarget:
-    tvOS: "17.0"
+    tvOS: "17.4"
   createIntermediateGroups: true
 packages:
-  # Vendored with Orivio patches (grep "ORIVIO PATCH"). Re-apply them if re-vendored.
-  KSPlayer:
-    path: Vendor/KSPlayer
+  # Pins AetherEngine 7.82.0 with TrueHDObjectAudio and DolbyVisionFelCurves.
+  GlassPlayback:
+    path: Packages/GlassPlayback
   # Vendored with one patch: the availability pre-check must not throw on a
   # bot-check page (VPN users lost every trailer otherwise).
   YouTubeKit:
     path: Vendor/YouTubeKit
-  # Binary xcframework; the tvOS slice vends module `TVVLCKit`.
-  VLCKit:
-    url: https://github.com/tylerjonesio/vlckit-spm
-    from: 3.6.0
 targets:
   Glass:
     type: application
@@ -29,13 +25,8 @@ targets:
     sources:
       - path: OrivioTV
     dependencies:
-      - package: KSPlayer
+      - package: GlassPlayback
       - package: YouTubeKit
-      - package: VLCKit
-        product: VLCKitSPM
-      # libdovi (Rust dolby_vision crate, C API): DV Profile 7 → 8.1 RPU conversion.
-      - framework: Vendor/libdovi.xcframework
-        embed: false
       - target: GlassTopShelf
     info:
       path: Config/Info.plist
@@ -195,7 +186,7 @@ schemes:
         - GlassUITests
     run:
       config: Debug
-      # KSPlayer tolerates a nil Metal texture on device; sim validation SIGABRTs on it.
+      # Metal validation SIGABRTs the simulator; leave it off.
       environmentVariables:
         - variable: MTL_DEBUG_LAYER
           value: "0"

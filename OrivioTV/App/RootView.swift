@@ -74,7 +74,6 @@ struct RootView: View {
                 .environment(\.theme, theme)
                 .environmentObject(router)
         }
-        .modifier(ClassicPlayerCover(presenter: presenter, theme: theme))
         .fullScreenCover(item: $trailers.request) { r in
             TrailerFullScreen(keys: r.keys) { trailers.request = nil }
                 .ignoresSafeArea()

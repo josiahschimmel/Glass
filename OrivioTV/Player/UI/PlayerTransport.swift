@@ -1,5 +1,4 @@
 import SwiftUI
-import KSPlayer
 
 /// §7.10: scrim, "Swipe down for Info", title line + glyphs, the bar, times,
 /// the scrub HUD and the Subtitles/Audio popovers.

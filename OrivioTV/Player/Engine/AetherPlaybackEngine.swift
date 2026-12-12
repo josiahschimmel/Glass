@@ -1,0 +1,344 @@
+import AVFoundation
+import Combine
+import UIKit
+import GlassPlayback
+
+/// The only playback engine. VOD, Live TV, and sports (including NFL and NBA
+/// channels, which arrive as live requests) all load through AetherEngine.
+///
+/// TrueHD Atmos is rendered to a 5.1.2 bed (`objectAudioRendering: .render(.l512)`),
+/// which tvOS 27 sends to the Sonos Arc as Dolby MAT. E-AC-3 JOC stays a
+/// stream copy on the loopback HLS path (FFmpegBuild's `dec3` box). Dolby
+/// Vision Profile 7 is rewritten to 8.1, and a FEL's curves are folded when
+/// the `DolbyVisionFelCurves` trait is linked.
+@MainActor
+final class AetherPlaybackEngine: PlaybackEngine {
+    let kind: EngineKind = .aether
+    weak var delegate: PlaybackEngineDelegate?
+    let view: UIView
+
+    private let core: AetherEngine?
+    private let live: Bool
+    private var bag = Set<AnyCancellable>()
+    private var loadTask: Task<Void, Never>?
+    private var rateValue: Float = 1
+    private var delayValue: Double = 0
+    private var ready = false
+    private var announcedFirstFrame = false
+    private var audio: [EngineTrack] = []
+    private var subtitles: [EngineTrack] = []
+    private let bootError: String?
+
+    init(isLive: Bool) {
+        self.live = isLive
+        do {
+            let core = try AetherEngine()
+            self.core = core
+            let surface = AetherPlayerView(frame: .zero)
+            core.bind(view: surface)
+            self.view = surface
+            self.bootError = nil
+            observe(core)
+        } catch {
+            self.core = nil
+            self.view = UIView()
+            self.bootError = error.localizedDescription
+        }
+    }
+
+    private func observe(_ core: AetherEngine) {
+        core.$state
+            .sink { [weak self] state in
+                Task { @MainActor in self?.apply(state) }
+            }
+            .store(in: &bag)
+        core.$isBuffering
+            .sink { [weak self] buffering in
+                Task { @MainActor in
+                    guard let self, self.ready, buffering, self.core?.state == .playing else { return }
+                    self.delegate?.engine(self, state: .buffering)
+                }
+            }
+            .store(in: &bag)
+        core.$audioTracks
+            .sink { [weak self] tracks in
+                Task { @MainActor in self?.publishAudio(tracks) }
+            }
+            .store(in: &bag)
+        core.$subtitleTracks
+            .sink { [weak self] tracks in
+                Task { @MainActor in self?.publishSubtitles(tracks) }
+            }
+            .store(in: &bag)
+    }
+
+    // MARK: PlaybackEngine
+
+    var currentTime: Double { core?.currentTime ?? 0 }
+    var duration: Double { core?.duration ?? 0 }
+    var bufferedTime: Double { core?.bufferedPosition ?? 0 }
+    var isPlaying: Bool { core?.state == .playing }
+    var isReady: Bool { ready }
+    var naturalSize: CGSize {
+        guard let core, core.sourceVideoWidth > 0, core.sourceVideoHeight > 0 else { return .zero }
+        return CGSize(width: CGFloat(core.sourceVideoWidth), height: CGFloat(core.sourceVideoHeight))
+    }
+    var chapters: [Chapter] {
+        (core?.mediaChapters ?? []).map { chapter in
+            Chapter(start: chapter.startSeconds,
+                    end: chapter.startSeconds + chapter.durationSeconds,
+                    title: chapter.name)
+        }
+    }
+    var rate: Float {
+        get { rateValue }
+        set {
+            rateValue = newValue
+            core?.setRate(newValue)
+        }
+    }
+    var audioTracks: [EngineTrack] { audio }
+    var selectedAudio: EngineTrack? {
+        guard let id = core?.activeAudioTrackIndex else { return nil }
+        return audio.first { $0.index == id }
+    }
+    var subtitleTracks: [EngineTrack] { subtitles }
+    var supportsAudioDelay: Bool { true }
+    var audioDelay: Double {
+        get { core?.audioDelaySeconds ?? delayValue }
+        set {
+            delayValue = newValue
+            core?.setAudioDelay(newValue)
+        }
+    }
+    var downloadedBytes: Int64 { 0 }
+    var avPlayerLayer: AVPlayerLayer? { core?.nativePlayerLayer }
+
+    var videoInfo: VideoFormatInfo {
+        guard let core else { return VideoFormatInfo() }
+        var info = VideoFormatInfo()
+        info.codec = core.sourceVideoCodecName
+        if core.sourceVideoWidth > 0, core.sourceVideoHeight > 0 {
+            info.resolution = CGSize(width: CGFloat(core.sourceVideoWidth), height: CGFloat(core.sourceVideoHeight))
+        }
+        info.dvProfile = core.sourceDVProfile
+        info.isDolbyVision = core.videoFormat == .dolbyVision || core.sourceDVProfile != nil
+        info.isHDR = core.videoFormat == .hdr10 || core.videoFormat == .hdr10Plus || core.videoFormat == .hlg || info.isDolbyVision
+        switch core.videoFormat {
+        case .sdr: info.dynamicRange = "SDR"
+        case .hdr10: info.dynamicRange = "HDR10"
+        case .hdr10Plus: info.dynamicRange = "HDR10+"
+        case .dolbyVision: info.dynamicRange = "Dolby Vision"
+        case .hlg: info.dynamicRange = "HLG"
+        }
+        if core.dolbyVisionConversion == .profile7ToProfile81 {
+            info.output = "Dolby Vision Profile 8.1"
+            info.isDolbyVision = true
+        } else if info.isDolbyVision {
+            info.output = "Dolby Vision"
+        } else {
+            info.output = info.dynamicRange
+        }
+        return info
+    }
+
+    var audioInfo: AudioFormatInfo {
+        guard let core else { return AudioFormatInfo() }
+        let track = selectedAudioTrack
+        var info = AudioFormatInfo()
+        info.codec = track?.codec
+        info.channels = track?.channels
+        let atmos = track?.isAtmos == true
+            || track?.trueHDAtmos == .atmos
+            || track?.profile?.localizedCaseInsensitiveContains("Atmos") == true
+        if atmos { info.atmos = "Dolby Atmos" }
+        switch core.audioDelivery {
+        case .streamCopy:
+            info.output = atmos ? "E-AC-3 JOC stream copy" : "Stream copy"
+        case .bridged:
+            info.output = atmos ? "5.1.2 PCM / Dolby MAT" : "PCM bridge"
+        case .decoded:
+            info.output = "PCM"
+        case .playerManaged:
+            info.output = "AVPlayer"
+        case .none, .noAudioInSource, .droppedNoPipeline:
+            info.output = nil
+        }
+        return info
+    }
+
+    func start(url: URL, headers: [String: String], startAt: Double) {
+        guard let core else {
+            delegate?.engine(self, state: .failed(bootError ?? "AetherEngine failed to start."))
+            return
+        }
+        loadTask?.cancel()
+        ready = false
+        announcedFirstFrame = false
+        delegate?.engine(self, state: .preparing)
+        var options = LoadOptions()
+        options.objectAudioRendering = .render(.l512)
+        options.foldsDolbyVisionFEL = true
+        options.dolbyVisionHandling = .automatic
+        options.panelPresentsDolbyVision = true
+        options.preferDualLayerDolbyVision = false
+        options.isLive = live
+        options.httpHeaders = headers
+        let resume = startAt > 0.5 ? startAt : nil
+        loadTask = Task { [weak self] in
+            do {
+                _ = try await core.load(url: url, startPosition: resume, options: options)
+                guard let self, !Task.isCancelled else { return }
+                core.play()
+                if self.rateValue != 1 { core.setRate(self.rateValue) }
+                if self.delayValue != 0 { core.setAudioDelay(self.delayValue) }
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.delegate?.engine(self, state: .failed(error.localizedDescription))
+            }
+        }
+    }
+
+    func play() { core?.play() }
+    func pause() { core?.pause() }
+
+    func seek(to time: Double, completion: @escaping (Bool) -> Void) {
+        guard let core else { completion(false); return }
+        Task {
+            await core.seek(to: time)
+            completion(true)
+        }
+    }
+
+    func select(audio track: EngineTrack) {
+        core?.selectAudioTrack(index: track.index)
+    }
+
+    func select(subtitle track: EngineTrack?) {
+        if let track {
+            core?.selectSubtitleTrack(index: track.index)
+        } else {
+            core?.clearSubtitle()
+        }
+    }
+
+    func subtitleParts(at time: Double) -> [SubtitlePart] {
+        guard let core else { return [] }
+        return core.subtitleCues.compactMap { cue in
+            guard cue.endTime >= time, cue.startTime <= time + 0.05 else { return nil }
+            return Self.part(from: cue)
+        }
+    }
+
+    func setContentMode(_ mode: UIView.ContentMode) {
+        switch mode {
+        case .scaleAspectFill: core?.videoGravity = .resizeAspectFill
+        case .scaleToFill: core?.videoGravity = .resize
+        default: core?.videoGravity = .resizeAspect
+        }
+    }
+
+    func stop() {
+        loadTask?.cancel()
+        loadTask = nil
+        bag.removeAll()
+        core?.stop()
+    }
+
+    // MARK: Mapping
+
+    private var selectedAudioTrack: TrackInfo? {
+        guard let core, let id = core.activeAudioTrackIndex else { return core?.audioTracks.first }
+        return core.audioTracks.first { $0.id == id }
+    }
+
+    private func publishAudio(_ tracks: [TrackInfo]) {
+        audio = tracks.map { track in
+            EngineTrack(id: "a\(track.id)", index: track.id, name: track.name,
+                        language: track.language, codec: track.codec,
+                        channels: track.channels > 0 ? track.channels : nil,
+                        isDefault: track.isDefault, isForced: false, isImage: false,
+                        isAtmos: track.isAtmos || track.trueHDAtmos == .atmos
+                            || track.profile?.localizedCaseInsensitiveContains("Atmos") == true)
+        }
+        delegate?.engineTracksChanged(self)
+    }
+
+    private func publishSubtitles(_ tracks: [TrackInfo]) {
+        subtitles = tracks.map { track in
+            EngineTrack(id: "s\(track.id)", index: track.id, name: track.name,
+                        language: track.language, codec: track.codec, channels: nil,
+                        isDefault: track.isDefault, isForced: track.isForced,
+                        isImage: track.codec == "hdmv_pgs_subtitle" || track.codec == "dvd_subtitle" || track.codec == "dvb_subtitle",
+                        isAtmos: false)
+        }
+        delegate?.engineTracksChanged(self)
+    }
+
+    private func apply(_ state: PlaybackState) {
+        switch state {
+        case .idle, .loading:
+            if !ready { delegate?.engine(self, state: .preparing) }
+        case .playing:
+            if !ready {
+                ready = true
+                delegate?.engine(self, state: .ready)
+            }
+            delegate?.engine(self, state: .playing)
+            if !announcedFirstFrame {
+                announcedFirstFrame = true
+                delegate?.engineDidRenderFirstFrame(self)
+            }
+        case .paused:
+            if !ready {
+                ready = true
+                delegate?.engine(self, state: .ready)
+            }
+            delegate?.engine(self, state: .paused)
+        case .seeking:
+            delegate?.engine(self, state: .buffering)
+        case .ended:
+            delegate?.engine(self, state: .ended)
+        case .error(let message):
+            delegate?.engine(self, state: .failed(message))
+        }
+    }
+
+    private static func part(from cue: SubtitleCue) -> SubtitlePart? {
+        switch cue.body {
+        case .text(let string):
+            let part = SubtitlePart(cue.startTime, cue.endTime, attributedString: NSAttributedString(string: string))
+            part.textPosition = placement(cue.placement)
+            return part
+        case .richText(let runs):
+            let text = runs.map(\.text).joined()
+            let part = SubtitlePart(cue.startTime, cue.endTime, attributedString: NSAttributedString(string: text))
+            part.textPosition = placement(cue.placement)
+            return part
+        case .image(let image):
+            let part = SubtitlePart(cue.startTime, cue.endTime, attributedString: nil)
+            let canvas = image.canvasSize == .zero ? CGSize(width: 1920, height: 1080) : image.canvasSize
+            part.canvasSize = canvas
+            part.origin = CGPoint(x: image.position.origin.x * canvas.width, y: image.position.origin.y * canvas.height)
+            part.image = UIImage(cgImage: image.cgImage)
+            return part
+        }
+    }
+
+    /// ASS numpad alignment: 1 bottom-left through 9 top-right.
+    private static func placement(_ placement: SubtitleTextPlacement?) -> TextPosition? {
+        guard let alignment = placement?.alignment else { return nil }
+        var position = TextPosition()
+        switch alignment {
+        case 7, 8, 9: position.verticalAlign = .top
+        case 4, 5, 6: position.verticalAlign = .center
+        default: position.verticalAlign = .bottom
+        }
+        switch alignment {
+        case 1, 4, 7: position.horizontalAlign = .leading
+        case 3, 6, 9: position.horizontalAlign = .trailing
+        default: position.horizontalAlign = .center
+        }
+        return position
+    }
+}

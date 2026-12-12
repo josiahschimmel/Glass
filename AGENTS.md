@@ -34,6 +34,8 @@ Pin these versions. Tags have no `v` prefix.
 
 Enable these package traits on the AetherEngine dependency. Both are off by
 default; without them the matching `LoadOptions` fields compile and do nothing.
+Glass turns them on in `Packages/GlassPlayback` (exact `7.82.0`) and links that
+local product. The app does not link the `TrueHD` product itself.
 
 - `TrueHDObjectAudio` — links LibTrueHD and the bed regression.
 - `DolbyVisionFelCurves` — folds a Profile 7 FEL residual into the Profile 8.1 RPU.

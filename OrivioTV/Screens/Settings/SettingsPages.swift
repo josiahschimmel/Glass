@@ -572,17 +572,11 @@ private struct PlaybackSettings: View {
                 }
             }
         }
-        SettingsGroup(header: "Player", footer: "Auto uses the Native engine for MP4/HLS and FFmpeg for everything else, falling back automatically.") {
-            PickerRow(label: "Playback engine", options: EnginePreference.allCases, selection: $player.value.engine, title: \.label)
+        SettingsGroup(header: "Player", footer: "Glass plays everything in AetherEngine: TrueHD Atmos as 5.1.2, Dolby Vision Profile 7 as 8.1.") {
             PickerRow(label: "Playback mode", options: PlaybackMode.allCases, selection: $player.value.playbackMode, title: \.label)
             ToggleRow(label: "Hybrid disk cache", isOn: $player.value.hybridCache)
             ToggleRow(label: "Dolby Atmos passthrough", isOn: $player.value.atmosPassthrough)
             PickerRow(label: "Video scaling", options: VideoScaling.allCases, selection: $player.value.videoScaling, title: \.label)
-        }
-        SettingsGroup(header: "External player", footer: "Used when the engine is External app, and from a source's hold menu.") {
-            PickerRow(label: "External player", options: ExternalPlayerApp.allCases, selection: $player.value.externalPlayer, title: \.label)
-            ToggleRow(label: "Forward subtitles", isOn: $player.value.externalForwardSubtitles)
-            ToggleRow(label: "Send the rest of the season", isOn: $player.value.externalSendSeason)
         }
         SettingsGroup(header: "Content & trailers") {
             ToggleRow(label: "Parental guide", isOn: $player.value.parentalGuide)

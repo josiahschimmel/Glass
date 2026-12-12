@@ -47,7 +47,7 @@ struct StreamsView: View {
         #endif
         switch request.mode {
         case .manual: return false
-        case .infuse, .shuffle, .resume: return true
+        case .shuffle, .resume: return true
         case .normal, .fromStart:
             return profiles.active.autoLink.enabled || settings.autoPlayBestSource || settings.reuseLastLink
         }
@@ -152,7 +152,7 @@ struct StreamsView: View {
         if candidates.isEmpty, case .resume = request.mode {
             candidates = AutoSelect.ranked(pool.filter { AutoSelect.eligible($0, ctx: context) }, ctx: context)
         }
-        if candidates.isEmpty, request.mode == .shuffle || request.mode == .infuse {
+        if candidates.isEmpty, request.mode == .shuffle {
             candidates = AutoSelect.ranked(pool.filter { AutoSelect.eligible($0, ctx: context) }, ctx: context)
         }
         guard let next = candidates.first, autoAttempts < 4, autoTried.count < 25 else {
@@ -212,21 +212,6 @@ struct StreamsView: View {
         // Remember the link (Reuse last link) and its "look" (resume format match).
         let link = LastLink(stream: entry.stream, addonName: entry.addonName, rejectionKey: entry.rejectionKey, savedAt: Date())
         stores.progress.rememberLink(link, signature: entry.signature, for: titleKey)
-
-        if request.mode == .infuse || settings.engine == .external {
-            let app: ExternalPlayerApp = request.mode == .infuse ? .infuse : settings.externalPlayer
-            Task {
-                var sub: URL?
-                if settings.externalForwardSubtitles { sub = await SubtitleFetcher.preferredSubtitleURL(meta: meta, video: request.video) }
-                if ExternalPlayback.launch(app, meta: meta, video: request.video, url: resolved.url, subtitles: sub) {
-                    launched = true
-                    autoActive = false
-                } else {
-                    errorMessage = "\(app.label) isn't installed."
-                }
-            }
-            return
-        }
 
         var resume: Double?
         switch request.mode {
@@ -349,7 +334,6 @@ struct StreamsView: View {
                     }
                         .buttonStyle(SourceRowStyle())
                         .modifier(FirstLinkFocus(isFirst: e.id == firstID, focused: $firstLinkFocused))
-                        .modifier(SourceHoldMenu(entry: e) { infuse(e) })
                 }
             }
             if let state = search.states.first(where: { $0.name == g.addonName }), state.status == .searching {
@@ -427,22 +411,6 @@ struct StreamsView: View {
             .padding(50)
             .glassCard(radius: Metrics.popoverRadius, dark: true)
             FocusAnchor()
-        }
-    }
-
-    private func infuse(_ e: StreamEntry) {
-        resolving = e
-        resolveTask = Task {
-            do {
-                let r = try await StreamResolver.resolve(e, video: request.video, timeout: 60) { resolvingStatus = $0 }
-                resolving = nil
-                var sub: URL?
-                if settings.externalForwardSubtitles { sub = await SubtitleFetcher.preferredSubtitleURL(meta: meta, video: request.video) }
-                _ = ExternalPlayback.launch(.infuse, meta: meta, video: request.video, url: r.url, subtitles: sub)
-            } catch {
-                resolving = nil
-                errorMessage = error.localizedDescription
-            }
         }
     }
 }
@@ -549,22 +517,6 @@ struct SourceRowStyle: ButtonStyle {
                 .scaleEffect(focused ? 1.02 : 1)
                 .animation(Motion.focus, value: focused)
                 .environment(\.rowFocused, focused)
-        }
-    }
-}
-
-/// Source row hold: Play in Infuse (if installed).
-struct SourceHoldMenu: ViewModifier {
-    let entry: StreamEntry
-    let onInfuse: () -> Void
-
-    func body(content: Content) -> some View {
-        if ExternalPlayers.infuseInstalled {
-            StableContextMenu(content: content, key: entry.id) {
-                Button(action: onInfuse) { Label("Play in Infuse", systemImage: "arrow.up.forward.app") }
-            }
-        } else {
-            content
         }
     }
 }
