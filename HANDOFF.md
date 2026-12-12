@@ -1,6 +1,15 @@
 # Glass v1 handoff
 
-## Speed audit PR B — Home, artwork and source selection
+## Speed audit PR C — Continue Watching and Detail searches
+
+Branch `codex/speed-c` from `main` at `d59610a`. See the [approved constraints](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7658736979) and [PR C clearance](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7660929041).
+
+- `ba9d11b` (S04) — `OrivioTV/Core/Services/MetaService.swift`, `OrivioTV/Core/Stores/ProgressStore.swift`, `WatchedStore.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `HomeView.swift` and GlassCore `ContinueWatchingOrder.swift` / `ContinueWatchingOrderTests.swift`. Home scopes share one build per input revision. Show local progress first, retain eligible Next Up cards during refresh and use only the current merged result for Top Shelf and recommendations.
+- `5c97ef2` (S02) — `OrivioTV/App/Navigation.swift`, `OrivioTV/Core/Sources/StreamSearch.swift`, `OrivioTV/Screens/Detail/DetailModel.swift`, `DetailView.swift`, `DetailSections.swift`, `OrivioTV/Screens/Sources/StreamsView.swift` and GlassCore `StreamSearchHandoff.swift` / `StreamSearchHandoffTests.swift`. Sources can claim an exact running Detail search once. Completed searches and different targets require a fresh lookup. Stream requests remain uncached.
+
+Wait for both CI jobs and architect review before merging. On Apple TV, check local cards with slow Next Up, profile switches, dismissals, both sort orders and the final Top Shelf snapshot. Compare request counts for Play during and after a preview, manual selection, resume, shuffle, retry and Back. S05 and S09 remain on hold. Skip S12 and S16.
+
+## Speed audit PR B — merged in `d59610a`
 
 Branch `codex/speed-b` from `main` at `c0b6451`. See the [approved scope](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7658736979) and [PR B go-ahead](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7659031289).
 
@@ -11,7 +20,7 @@ Branch `codex/speed-b` from `main` at `c0b6451`. See the [approved scope](https:
 - `39227e9` (S10) — `OrivioTV/Core/Models/StreamModels.swift` and GlassCore `StreamTraits.swift` / `StreamTraitsTests.swift` share precompiled patterns and source scoring with golden tests.
 - `b751054` (S11) — `StreamSearch.swift`, `StreamsView.swift`, `OrivioTV/Screens/Detail/DetailModel.swift`, `StreamTraits.swift` and `StreamTraitsTests.swift` cache grouped sources per search and keep preview ties in arrival order.
 
-Check both PR jobs and wait for review and explicit merge approval. On Apple TV compare cold and cached Home, a slow preferred hero, rapid Detail paging, poster loading during focus moves, and source filters, ties and resume. Start PR C (S04 and S02) only after PR B merges.
+[PR B](https://github.com/josiahschimmel/Glass/pull/8) passed [both CI jobs](https://github.com/josiahschimmel/Glass/actions/runs/49031603684) and merged. On Apple TV compare cold and cached Home, a slow preferred hero, rapid Detail paging, poster loading during focus moves, and source filters, ties and resume.
 
 ## Speed audit PR A — merged in `c0b6451`
 
