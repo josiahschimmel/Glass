@@ -15,7 +15,7 @@ Update this file at the end of every step, including the new commit SHA.
 
 - `AGENTS.md` — permanent Glass v1 rules (hardware, engine pins, traits, v1 scope, CI).
 - `HANDOFF.md` — this file.
-- Commit: `STEP1_SHA` (`docs: add Glass v1 AGENTS.md and HANDOFF.md`).
+- Commit: `023160be7b2a028136100a8ef225fb758c7830ab` (`docs: add Glass v1 AGENTS.md and HANDOFF.md`).
 
 ## Remaining — Milestone 1
 
