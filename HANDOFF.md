@@ -56,6 +56,7 @@ The first `unsigned-ipa` run (https://github.com/josiahschimmel/Glass/actions/ru
 
 - `ExternalPlayback` in `DeepLinks.swift` — the callback now shows a toast. Playback stays in AetherEngine.
 - `@Atomic`, `PlayerProbe`, `PlayerViewModel.colorTrail`, `PlayerTempSweep`, `ProbeGate`, and `ColorProbeServer` — restored in `OrivioTV/Player/Diagnostics.swift` and added to `Glass.xcodeproj`. No KSPlayer import.
+- Commit: `0431d145ceae387bde6bf361116a85cc6321707d` (`fix: restore diagnostics types the engine swap still calls`).
 
 ## Remaining — Milestone 1
 
@@ -168,7 +169,7 @@ Read AGENTS.md and HANDOFF.md first. Stay inside Milestone 1. This machine is Li
 
 Milestone 1 code is on branch feat/glass-m1. Step 1 docs 023160be7b2a028136100a8ef225fb758c7830ab. Step 2 rebrand 25bd1efde1af9c4ff48ffa87201014db56968f62. Step 3 AetherEngine 37b653958e5a40005fc1e89be205b9a1712dfc1a (Packages/GlassPlayback exact 7.82.0, traits TrueHDObjectAudio and DolbyVisionFelCurves, AetherPlaybackEngine, tvOS 17.4). Step 4 IPA workflow eb091595f3b6fcb673f5b5c8a853975abe9eac4e (.github/workflows/build-tvos-ipa.yml on runs-on xcode-27). UNSIGNED=1 sets CODE_SIGNING_ALLOWED=NO. The artifact is Glass-tvOS-unsigned.ipa. The job copies Secrets.example.swift to OrivioTV/Secrets.swift before building.
 
-The first unsigned-ipa run (48929429189, head b76ddb95) failed because deleting ClassicPlayer and DVSupport dropped types the rest of the app still calls. Those types are back in OrivioTV/Player/Diagnostics.swift (Atomic, PlayerProbe, colorTrail, PlayerTempSweep, ProbeGate, ColorProbeServer). DeepLinks no longer calls ExternalPlayback. If a later xcode-27 job fails, fix only the compiler errors it prints, commit, and push to feat/glass-m1. Do not guess AetherEngine APIs; the symbols Glass calls are listed in HANDOFF.md.
+The first unsigned-ipa run (48929429189, head b76ddb95) failed because deleting ClassicPlayer and DVSupport dropped types the rest of the app still calls. Those types are back in OrivioTV/Player/Diagnostics.swift (Atomic, PlayerProbe, colorTrail, PlayerTempSweep, ProbeGate, ColorProbeServer), commit 0431d145ceae387bde6bf361116a85cc6321707d. DeepLinks no longer calls ExternalPlayback. If a later xcode-27 job fails, fix only the compiler errors it prints, commit, and push to feat/glass-m1. Do not guess AetherEngine APIs; the symbols Glass calls are listed in HANDOFF.md.
 
 Milestone 2, not started: one editable AIOStreams manifest URL in a minimal Settings screen; strip add-on store, debrid, and leftover external-player menus; English-only OpenSubtitles; verify native Stremio and Trakt sync; custom SwiftUI box-style grid keyboard on the left with live predictive Movie/TV results on the right (250–350 ms debounce, minimum 2 characters, cancel in-flight work, session cache); Vortex-inspired glass HUD. Do not start Milestone 2 until Milestone 1's IPA builds.
 ```
