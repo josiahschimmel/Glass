@@ -1,4 +1,5 @@
 import SwiftUI
+import GlassCore
 
 struct HomeRowDescriptor: Hashable, Codable {
     enum Kind: Hashable, Codable {
@@ -197,20 +198,35 @@ final class HomeModel: ObservableObject {
         if rows.isEmpty, !fromCache { state = .loading("Loading catalogs…") }
         let home = stores.home.value
         loadTask = Task { [weak self] in
+            var cached: [HomeRow]?
             if fromCache {
-                let cached = await Task.detached(priority: .userInitiated) { Persistence.loadFile([HomeRow].self, url: url) }.value
-                guard let self, !Task.isCancelled else { return }
-                if self.rows.isEmpty, let cached {
-                    let keys = Set(descriptors.map(\.key))
-                    self.rows = cached.filter { keys.contains($0.id) }
-                    self.recomputeHero(stores: stores)
-                }
-                if self.rows.isEmpty { self.state = .loading("Loading catalogs…") }
+                cached = await Task.detached(priority: .userInitiated) { Persistence.loadFile([HomeRow].self, url: url) }.value
             }
-            guard let self else { return }
-            var fresh: [String: [MetaItem]] = [:]
-            var lastFlush = Date()
+            guard let self, !Task.isCancelled else { return }
+            func prepare(_ raw: [MetaItem]) -> [MetaItem] {
+                HomeCatalogBatch.firstUnique(raw, limit: 30, id: \.id) { item in
+                    if home.hideUnreleased && item.isUnreleased { return nil }
+                    return item.withPoster(banners: home.posterBanners)
+                }
+            }
             let catalogDescriptors = descriptors.filter { if case .catalog = $0.kind { return true }; return false }
+            let valid = Set(catalogDescriptors.map(\.kind))
+            var prepared: [String: [MetaItem]] = [:]
+            for row in cached ?? self.rows where valid.contains(row.descriptor.kind) {
+                prepared[row.id] = prepare(row.items)
+            }
+            let hasCachedItems = prepared.values.contains { !$0.isEmpty }
+            if fromCache {
+                if hasCachedItems {
+                    self.apply(descriptors: descriptors, prepared: prepared, home: home, final: false)
+                } else {
+                    self.state = .loading("Loading catalogs…")
+                }
+            }
+            var batch = HomeCatalogBatch(hasVisibleCatalog: hasCachedItems, now: ProcessInfo.processInfo.systemUptime)
+            // Retain a visible fallback until final publication if a catalog returns empty.
+            // A failed request leaves the cached row in place even at completion.
+            var emptyKeys = Set<String>()
             let addonsByURL = Dictionary(stores.addons.addons.map { ($0.manifestURL, $0) }, uniquingKeysWith: { a, _ in a })
             await withTaskGroup(of: (String, [MetaItem]?).self) { group in
                 var iterator = catalogDescriptors.makeIterator()
@@ -226,17 +242,24 @@ final class HomeModel: ObservableObject {
                 for _ in 0..<limit { addNext() }
                 while let (key, items) = await group.next() {
                     if Task.isCancelled { group.cancelAll(); return }
-                    if let items { fresh[key] = items }
                     addNext()
-                    if Date().timeIntervalSince(lastFlush) > 0.4 {
-                        lastFlush = Date()
-                        self.apply(descriptors: descriptors, fresh: fresh, home: home, stores: stores, final: false)
-                        if self.rows.contains(where: { !$0.items.isEmpty }) { self.state = .loading("Loading artwork…") }
+                    guard let items else { continue }
+                    let row = prepare(items)
+                    if row.isEmpty {
+                        emptyKeys.insert(key)
+                    } else {
+                        prepared[key] = row
+                        emptyKeys.remove(key)
+                    }
+                    if batch.shouldFlush(hasItems: !row.isEmpty, now: ProcessInfo.processInfo.systemUptime) {
+                        self.apply(descriptors: descriptors, prepared: prepared, home: home, final: false)
+                        if self.state != .loading("Loading artwork…") { self.state = .loading("Loading artwork…") }
                     }
                 }
             }
             guard !Task.isCancelled else { return }
-            self.apply(descriptors: descriptors, fresh: fresh, home: home, stores: stores, final: true)
+            for key in emptyKeys { prepared[key] = nil }
+            self.apply(descriptors: descriptors, prepared: prepared, home: home, final: true)
             self.state = (self.rows.isEmpty && self.continueWatching.isEmpty) ? .failed : .loaded
             let toSave = self.rows.filter { if case .catalog = $0.descriptor.kind { return true }; return false }
             Task.detached(priority: .utility) { Persistence.saveFile(toSave, url: url) }
@@ -245,33 +268,27 @@ final class HomeModel: ObservableObject {
         scheduleAutoRefresh(stores: stores)
     }
 
-    private func apply(descriptors: [HomeRowDescriptor], fresh: [String: [MetaItem]], home: HomeSettings, stores: AppStores, final: Bool) {
+    private func apply(descriptors: [HomeRowDescriptor], prepared: [String: [MetaItem]], home: HomeSettings, final: Bool) {
         var out: [HomeRow] = []
         for d in descriptors {
             switch d.kind {
             case .catalog:
-                let raw = fresh[d.key] ?? rows.first { $0.id == d.key }?.items ?? []
-                var seen = Set<String>()
-                var items = raw.filter { seen.insert($0.id).inserted }
-                if home.hideUnreleased { items = items.filter { !$0.isUnreleased } }
-                items = items.map { $0.withPoster(banners: home.posterBanners) }
-                items = Array(items.prefix(30))
-                if final && items.isEmpty { continue }
+                guard let items = prepared[d.key], !items.isEmpty else { continue }
                 out.append(HomeRow(descriptor: d, items: items))
             case .collection, .collectionsShared, .recommendation:
                 out.append(HomeRow(descriptor: d, items: []))
             }
         }
         if out != rows { rows = out }
-        recomputeHero(stores: stores)
+        recomputeHero(home: home, final: final)
     }
 
-    private func recomputeHero(stores: AppStores) {
-        let home = stores.home.value
+    private func recomputeHero(home: HomeSettings, final: Bool) {
         let catalogRows = rows.filter { if case .catalog = $0.descriptor.kind { return !$0.items.isEmpty }; return false }
-        // Hero source: chosen catalog if on screen, else the first row.
-        let source = catalogRows.first { $0.id == home.heroSource } ?? catalogRows.first
-        heroSourceKey = source?.id
+        let key = HomeCatalogBatch.heroKey(available: catalogRows.map(\.id), preferred: home.heroSource,
+                                           current: heroSourceKey, final: final)
+        let source = catalogRows.first { $0.id == key }
+        if heroSourceKey != key { heroSourceKey = key }
         let newHero = Array((source?.items ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(10))
         if newHero.map(\.id) != heroItems.map(\.id) {
             heroItems = newHero

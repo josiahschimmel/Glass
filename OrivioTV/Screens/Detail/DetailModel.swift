@@ -1,4 +1,5 @@
 import SwiftUI
+import GlassCore
 
 @MainActor
 final class DetailModel: ObservableObject {
@@ -171,8 +172,8 @@ final class DetailModel: ObservableObject {
         search.onEntries = { [weak self, weak search] _ in
             guard let self, let search else { return }
             let settings = AppStores.shared.player.value
-            let ranked = SourceFilters.apply(search.entries, settings: settings).sorted { $0.sourceScore > $1.sourceScore }
-            self.previewSources = Array(ranked.prefix(3))
+            let filtered = SourceFilters.apply(search.entries, settings: settings)
+            self.previewSources = SourceRanking.preview(filtered, score: \.sourceScore)
             var badges: [String] = []
             if search.entries.contains(where: { $0.resolutionLabel == "2160p" }) { badges.append("4K") }
             if search.entries.contains(where: { $0.traits.isDolbyVision }) { badges.append("Dolby Vision") }

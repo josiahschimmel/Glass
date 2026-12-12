@@ -1,6 +1,19 @@
 # Glass v1 handoff
 
-## Speed audit PR A — unused code cleanup
+## Speed audit PR B — Home, artwork and source selection
+
+Branch `codex/speed-b` from `main` at `c0b6451`. See the [approved scope](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7658736979) and [PR B go-ahead](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7659031289).
+
+- `4e9c59c` (S01) — `OrivioTV/Screens/Sources/StreamsView.swift` and `OrivioTV/Core/Sources/StreamSearch.swift` reuse the selection context and only scan for a saved link when reuse is enabled.
+- `c14a6b8` (S06) — `OrivioTV/Screens/Detail/DetailView.swift` checks cancellation and activity before requesting neighbors.
+- `51ed6f1` (S03, S08) — `OrivioTV/Screens/Home/HomeModel.swift` and GlassCore `HomeCatalog.swift` / `HomeCatalogTests.swift` publish the first usable catalog, stabilize the hero during loading and prepare only the first 30 eligible unique items per response.
+- `d0ac243` (S07) — `OrivioTV/Design/ImagePipeline.swift` lets visible art bypass queued prefetches and starts at most one speculative transfer at a time.
+- `39227e9` (S10) — `OrivioTV/Core/Models/StreamModels.swift` and GlassCore `StreamTraits.swift` / `StreamTraitsTests.swift` share precompiled patterns and source scoring with golden tests.
+- `b751054` (S11) — `StreamSearch.swift`, `StreamsView.swift`, `OrivioTV/Screens/Detail/DetailModel.swift`, `StreamTraits.swift` and `StreamTraitsTests.swift` cache grouped sources per search and keep preview ties in arrival order.
+
+Check both PR jobs and wait for review and explicit merge approval. On Apple TV compare cold and cached Home, a slow preferred hero, rapid Detail paging, poster loading during focus moves, and source filters, ties and resume. Start PR C (S04 and S02) only after PR B merges.
+
+## Speed audit PR A — merged in `c0b6451`
 
 Branch `codex/speed-a-cleanup` from `main` at `3fc4520`. See the [architect's approval and sequencing](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7658736979).
 
@@ -9,7 +22,7 @@ Branch `codex/speed-a-cleanup` from `main` at `3fc4520`. See the [architect's ap
 - `cd9cfd8` (S15) — removed unused authorization, validation and availability helpers in `OrivioTV/Core/Services/DebridService.swift`. Saved provider settings, resolution and cloud access remain intact.
 - `f552766` (S17) — removed nine unused declarations from `OrivioTV/App/NavChrome.swift`, `OrivioTV/App/PlayActions.swift`, `OrivioTV/Design/Components/Buttons.swift`, `OrivioTV/Core/Models/AddonModels.swift`, `OrivioTV/Core/Models/StreamModels.swift`, `OrivioTV/Core/Stores/AddonManager.swift` and `OrivioTV/Core/Performance/PerformanceProfile.swift`. Kept `resolutionOrder` and `engineReadAheadBytes`.
 
-The repository reference scan passed. Check `unit-tests` and `unsigned-ipa` on the PR head and wait for explicit merge approval. Start PR B only after PR A merges and PR C only after PR B merges. S05 and S09 remain on hold. Skip S12 and S16.
+The repository reference scan and [both CI jobs](https://github.com/josiahschimmel/Glass/actions/runs/49019184019) passed. S05 and S09 remain on hold. Skip S12 and S16.
 
 ## PR 1b — merged in `3fc4520`
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Fans out to every enabled stream-capable add-on and plugin concurrently,
+/// Fans out to every enabled stream-capable add-on concurrently,
 /// each bounded by **Source search patience**. Results stream in as add-ons answer.
 @MainActor
 final class StreamSearch: ObservableObject {
@@ -16,7 +16,9 @@ final class StreamSearch: ObservableObject {
         var status: Status
     }
 
-    @Published private(set) var entries: [StreamEntry] = []
+    @Published private(set) var entries: [StreamEntry] = [] {
+        didSet { revision &+= 1 }
+    }
     @Published private(set) var states: [AddonState] = []
     /// Add-ons skipped for structural reasons (don't serve this type / id).
     @Published private(set) var skipped: [String] = []
@@ -26,7 +28,27 @@ final class StreamSearch: ObservableObject {
     let video: MetaVideo?
     var onEntries: (([StreamEntry]) -> Void)?
     private var task: Task<Void, Never>?
-    private var counter = 0
+    private var revision: UInt64 = 0
+
+    // Owned by one search. Include every input to the filtered list and avoid
+    // publishing the memoized result back into the view that requested it.
+    private struct ListKey: Equatable {
+        let revision: UInt64
+        let settings: PlayerSettings
+        let selected: String?
+        let addonOrder: [String]
+    }
+    private var cachedList: (key: ListKey, value: SourceList)?
+
+    func sourceList(settings: PlayerSettings, selected: String?, addonOrder: [String]) -> SourceList {
+        let key = ListKey(revision: revision, settings: settings, selected: selected, addonOrder: addonOrder)
+        if let cachedList, cachedList.key == key { return cachedList.value }
+        let selectedEntries = selected.map { name in entries.filter { $0.addonName == name } } ?? entries
+        let list = SourceList(groups: SourceFilters.group(selectedEntries, settings: settings, addonOrder: addonOrder),
+                              addonNames: Set(entries.map(\.addonName)).sorted())
+        cachedList = (key, list)
+        return list
+    }
 
     init(meta: MetaItem, video: MetaVideo?) {
         self.meta = meta
@@ -42,7 +64,7 @@ final class StreamSearch: ObservableObject {
         states = []
         skipped = []
         isComplete = false
-        counter = 0
+        cachedList = nil
         let stores = AppStores.shared
         let patience = TimeInterval(stores.player.value.sourceSearchPatience)
         task = Task { [weak self] in
@@ -168,6 +190,11 @@ enum RejectedLinks {
 
 // MARK: - Grouping and filters
 
+struct SourceList {
+    let groups: [SourceGroup]
+    let addonNames: [String]
+}
+
 struct SourceTier: Identifiable {
     var id: String { label }
     let label: String
@@ -217,9 +244,12 @@ enum SourceFilters {
             }
             var tierOrder = StreamScoring.resolutionOrder + ["Other"]
             if PerformanceProfile.isLowPower { tierOrder = ["1080p", "720p", "2160p", "480p", "Other"] }
+            // Grouping preserves input order within a bucket. Use the explicit
+            // tier order and a stable sort so equal scores retain arrival order.
+            let buckets = Dictionary(grouping: list) { $0.resolutionLabel ?? "Other" }
             let tiers = tierOrder.compactMap { label -> SourceTier? in
-                let inTier = list.filter { ($0.resolutionLabel ?? "Other") == label }.sorted { $0.sourceScore > $1.sourceScore }
-                guard !inTier.isEmpty else { return nil }
+                guard let bucket = buckets[label] else { return nil }
+                let inTier = bucket.sorted { $0.sourceScore > $1.sourceScore }
                 return SourceTier(label: label == "2160p" ? "4K" : label, entries: Array(inTier.prefix(s.linksPerResolution)))
             }
             return SourceGroup(addonName: name, tiers: tiers)
@@ -236,7 +266,6 @@ enum AutoSelect {
         var autoLink: AutoLinkPrefs
         var settings: PlayerSettings
         var resumeSignature: StreamSignature?
-        var lastLink: LastLink?
     }
 
     static func eligible(_ e: StreamEntry, ctx: Context) -> Bool {
@@ -272,8 +301,8 @@ enum AutoSelect {
     }
 
     /// 2. Reuse last link — the stored stream itself, if inside the window.
-    static func reuseLastLink(ctx: Context) -> LastLink? {
-        guard ctx.settings.reuseLastLink, let last = ctx.lastLink else { return nil }
+    static func reuseLastLink(ctx: Context, progress: ProgressStore) -> LastLink? {
+        guard ctx.settings.reuseLastLink, let last = progress.lastLink(for: ctx.titleKey) else { return nil }
         guard Date().timeIntervalSince(last.savedAt) < TimeInterval(ctx.settings.reuseWindowHours * 3600) else { return nil }
         guard !RejectedLinks.isRejected(last.rejectionKey, title: ctx.titleKey) else { return nil }
         return last
@@ -284,7 +313,10 @@ enum AutoSelect {
         let pool = entries.filter { eligible($0, ctx: ctx) }
         if let sig = ctx.resumeSignature {
             let matches = pool.filter { sig.matches($0) }.sorted { $0.sourceScore > $1.sourceScore }
-            if !matches.isEmpty { return matches + ranked(pool.filter { !matches.contains($0) }, ctx: ctx) }
+            if !matches.isEmpty {
+                let matchedIDs = Set(matches.map(\.id))
+                return matches + ranked(pool.filter { !matchedIDs.contains($0.id) }, ctx: ctx)
+            }
         }
         guard ctx.settings.autoPlayBestSource else { return [] }
         return ranked(pool, ctx: ctx)
