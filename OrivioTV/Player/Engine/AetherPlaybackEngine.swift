@@ -186,6 +186,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         options.dolbyVisionHandling = .automatic
         options.panelPresentsDolbyVision = true
         options.preferDualLayerDolbyVision = false
+        options.generatesBackgroundScrubPreviews = false
         options.isLive = live
         options.httpHeaders = headers
         let resume = startAt > 0.5 ? startAt : nil
