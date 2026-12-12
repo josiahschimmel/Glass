@@ -67,9 +67,4 @@ enum SubtitleFetcher {
         }
         return EnglishSubtitles.filter(lists.flatMap { $0 }) { $0.lang }
     }
-
-    static func preferredSubtitleURL(meta: MetaItem, video: MetaVideo?) async -> URL? {
-        let subs = await fetchAll(meta: meta, video: video)
-        return subs.first.flatMap { URL(string: $0.url) }
-    }
 }

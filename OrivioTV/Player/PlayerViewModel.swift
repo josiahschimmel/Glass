@@ -111,9 +111,8 @@ final class PlayerViewModel: ObservableObject {
     private var lastCacheSpansAt = Date.distantPast
     /// Disk-cached stretches as 0…1 fractions of the RUNTIME (calibrated from bytes).
     @Published private(set) var cacheSpans: [ClosedRange<Double>] = []
-    /// The DV/Atmos header probe in flight; a newer load supersedes it by token.
-    private var preflightTask: Task<Void, Never>?
-    private var preflightToken: UUID?
+    private enum CacheRoute { case disabled, direct, proxy }
+    private var cacheRoute: CacheRoute = .direct
     private var triedLinks: Set<String> = []
     private var sessionStart: Date = Date()
     private var sessionFloor: Double = 0
@@ -127,7 +126,6 @@ final class PlayerViewModel: ObservableObject {
     var playPauseStamps: [Date] = []
     private var pausedAt: Date?
     private var suspendedAt: Date?
-    private var scrobbleStarted = false
     var upNextCancelled = false
     var advancing = false
     var swipeRun: (count: Int, last: Date)?
@@ -209,7 +207,7 @@ final class PlayerViewModel: ObservableObject {
         DisplayModeManager.shared.beginPlayback()
         sessionStart = Date()
         loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
-        openWithPreflight(url: request.url, headers: request.headers, startAt: pendingResume ?? 0)
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0)
         startTick()
         computeNextEpisode()
         loadEpisodeList()
@@ -239,14 +237,7 @@ final class PlayerViewModel: ObservableObject {
         return ""
     }
 
-    /// Opens AetherEngine. Profile 7 → 8.1 and TrueHD 5.1.2 are load options, not a second engine.
-    private func openWithPreflight(url: URL, headers: [String: String], startAt: Double) {
-        openEngine(chooseEngine(), url: url, headers: headers, startAt: startAt)
-    }
-
     private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double) {
-        preflightTask?.cancel()
-        preflightToken = nil
         engine?.stop()
         let e = AetherPlaybackEngine(isLive: isLive)
         e.delegate = self
@@ -323,7 +314,17 @@ final class PlayerViewModel: ObservableObject {
         if e.downloadedBytes > 0 { status.append("Downloaded: \(StreamEntry.formatBytes(e.downloadedBytes))") }
         let ahead = max(0, e.bufferedTime - e.currentTime)
         status.append("Engine buffer: \(Int(ahead))s")
-        status.append(settings.value.hybridCache ? "Cache: off (direct stream)" : "Cache: disabled in Settings")
+        switch cacheRoute {
+        case .disabled: status.append("Cache: disabled in Settings")
+        case .direct: status.append("Cache: off (direct stream)")
+        case .proxy:
+            let health = MediaCacheServer.shared.health
+            if health.hasSession {
+                status.append("Cache: " + StreamEntry.formatBytes(health.onDiskBytes) + " on disk")
+            } else {
+                status.append(health.failure == nil ? "Cache: starting" : "Cache: unavailable (direct stream)")
+            }
+        }
         cacheStatus = status
     }
 
@@ -403,7 +404,7 @@ final class PlayerViewModel: ObservableObject {
                 isSwitchingSource = false
                 overlay = .none
                 sessionStart = Date()
-                openWithPreflight(url: resolved.url, headers: resolved.headers, startAt: resumeAt)
+                openEngine(chooseEngine(), url: resolved.url, headers: resolved.headers, startAt: resumeAt)
                 stores.progress.rememberLink(LastLink(stream: e.stream, addonName: e.addonName, rejectionKey: e.rejectionKey, savedAt: Date()),
                                              signature: e.signature, for: titleKey)
             } catch {
@@ -663,7 +664,8 @@ final class PlayerViewModel: ObservableObject {
     /// open: the proxy answers 307 to the origin whenever it can't help, and
     /// `beginSession` itself declines HLS and anything non-http.
     func cachedPlaybackURL(_ origin: URL, headers: [String: String]) -> URL {
-        guard settings.value.hybridCache, !isLive, !request.forceDemuxer,
+        cacheRoute = settings.value.hybridCache ? .direct : .disabled
+        guard cacheRoute != .disabled, !isLive, !request.forceDemuxer,
               ["http", "https"].contains(origin.scheme?.lowercased() ?? "") else { return origin }
         guard let proxied = MediaCacheServer.shared.beginSession(origin: origin, headers: headers.isEmpty ? nil : headers) else {
             decisions.log("cache", "declined", "HLS, non-http, or the listener is unavailable — direct playback")
@@ -678,6 +680,7 @@ final class PlayerViewModel: ObservableObject {
             self.decisions.log("cache", "source refuses ranges", note)
             self.failOverToNextLink("This source refuses byte ranges — no caching or seeking.")
         }
+        cacheRoute = .proxy
         return proxied
     }
 
@@ -686,7 +689,7 @@ final class PlayerViewModel: ObservableObject {
     /// bytes and time disagree by minutes on a variable-bitrate file.
     private func refreshCacheSpans() {
         let cache = MediaCacheServer.shared
-        guard !isLive, duration > 0, cache.hasLiveSession else {
+        guard cacheRoute == .proxy, duration > 0, cache.hasLiveSession else {
             if !cacheSpans.isEmpty { cacheSpans = [] }
             return
         }
@@ -847,7 +850,6 @@ final class PlayerViewModel: ObservableObject {
 
     private func scrobble(_ action: String) {
         guard ScrobblePolicy.allows(signedIn: stores.trakt.isSignedIn, enabled: stores.traktFlags.value.scrobble, isLive: isLive, isRecording: isRecording, duration: duration) else { return }
-        if action == "start" { scrobbleStarted = true }
         let fraction = currentTime / duration
         let m = meta, v = video
         Task { await TraktService.scrobble(action, meta: m, video: v, progress: fraction) }
@@ -921,8 +923,6 @@ final class PlayerViewModel: ObservableObject {
     func teardown() {
         MediaCacheServer.shared.endSession()
         cacheSpans = []
-        preflightTask?.cancel()
-        preflightToken = nil
         previews.stop()
         tickTimer?.invalidate()
         hideTask?.cancel()

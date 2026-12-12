@@ -1,8 +1,12 @@
 # Glass v1 handoff
 
-## PR 1a — review checkpoint
+## PR 1b — player correctness and cleanup
 
-Branch `codex/wave-1a` from `main` at `bb3e097`. See [the architect's scope](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187) and [the follow-up](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646883798). Wait for review before PR 1b. Wave 2 remains on hold.
+Branch `codex/wave-1b` from `main` at `6d4328d`. Scope follows [the architect brief](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187). Only stale callbacks from P0-05 are included. Wave 2 and skipped items stay on hold.
+
+## PR 1a — merged in `6d4328d`
+
+Branch `codex/wave-1a` from `main` at `bb3e097`. See [the architect's scope](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646425187) and [the follow-up](https://github.com/josiahschimmel/Glass/pull/3#issuecomment-7646883798). The follow-up in `fa98a60` kept the telemetry sinks on main and restarted the five-second badge once on late Atmos confirmation.
 
 - `7f6a6e9` (P1-07) — GlassCore `AIOStreamsManifestURL.swift` and `AIOStreamsManifestURLTests.swift` preserve encoded configuration paths and parse named hosts with ports.
 - `6d42b40` (partial P1-15) — `PredictiveSearchTests.swift` finishes the suspended fetch. `.github/workflows/build-tvos-ipa.yml` boots the selected tvOS simulator and uploads failure diagnostics with `scripts/make-ipa.sh`. Removed obsolete scheme queries and a stale comment in `project.yml`.
@@ -226,7 +230,7 @@ FFmpeg stream index; `TrackInfo.isAtmos` is E-AC-3 JOC; TrueHD Atmos shows up on
 
 ## Archived Milestone 2 handoff prompt
 
-For historical context only. Follow the PR 1a checkpoint above.
+For historical context only. Follow the latest checkpoint above.
 
 ```
 Continue Glass v1 on https://github.com/josiahschimmel/Glass, branch feat/glass-m2, based on feat/glass-m1. Read AGENTS.md and HANDOFF.md first.
