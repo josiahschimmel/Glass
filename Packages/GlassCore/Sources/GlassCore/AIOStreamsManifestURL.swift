@@ -50,7 +50,7 @@ public enum AIOStreamsManifestURL {
                 return .failure(.unsupportedScheme(scheme))
             }
         } else {
-            let hostToken = text.split(separator: "/").first.map(String.init) ?? text
+            let hostToken = String(text.prefix { !"/?#".contains($0) })
             let hostOnly = hostToken.split(separator: ":").first.map(String.init)?.lowercased() ?? ""
             let prefix = prefersHTTP(hostOnly) ? "http://" : "https://"
             text = prefix + text
@@ -68,17 +68,13 @@ public enum AIOStreamsManifestURL {
         components.host = host
         components.fragment = nil
 
-        var path = components.path
-        if path.isEmpty || path == "/" {
-            path = "/manifest.json"
-        } else if path.hasSuffix("/manifest.json") || path == "/manifest.json" {
-            // already a manifest path
-        } else if path.hasSuffix("/") {
-            path += "manifest.json"
-        } else if !path.hasSuffix("manifest.json") {
-            path += "/manifest.json"
-        }
-        components.path = path
+        if let port = components.port, !(1...65535).contains(port) { return .failure(.invalid) }
+
+        // A configuration token can contain %2F. Decoding the path would split that token.
+        var path = components.percentEncodedPath
+        if path.hasSuffix("/") { path.removeLast() }
+        if !path.hasSuffix("/manifest.json") { path += "/manifest.json" }
+        components.percentEncodedPath = path
 
         guard let normalized = components.url?.absoluteString, !normalized.isEmpty else {
             return .failure(.invalid)
@@ -89,7 +85,12 @@ public enum AIOStreamsManifestURL {
     /// `http:` / `https:` / `file:` — not the port in `192.168.1.20:3000`.
     private static func explicitScheme(_ text: String) -> String? {
         guard let match = text.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) else { return nil }
-        return String(text[match].dropLast()).lowercased()
+        let token = text[match].dropLast().lowercased()
+        if token == "localhost" || token.contains(".") {
+            let port = text[match.upperBound...].prefix { !"/?#".contains($0) }
+            if !port.isEmpty, port.allSatisfy({ $0.isASCII && $0.isNumber }) { return nil }
+        }
+        return token
     }
 
     // MARK: Host class

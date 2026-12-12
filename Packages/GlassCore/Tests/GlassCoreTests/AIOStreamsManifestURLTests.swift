@@ -70,6 +70,23 @@ final class AIOStreamsManifestURLTests: XCTestCase {
         XCTAssertEqual(tryParse("http://100.128.0.1/a").kind, .other)
     }
 
+    func testHostWithPortIsNotAScheme() {
+        XCTAssertEqual(tryParse("media.local:3000/aio").normalized, "http://media.local:3000/aio/manifest.json")
+        XCTAssertEqual(tryParse("glass.tailnet.ts.net:8080").normalized, "http://glass.tailnet.ts.net:8080/manifest.json")
+        XCTAssertEqual(tryParse("localhost:3000?x=1").normalized, "http://localhost:3000/manifest.json?x=1")
+        XCTAssertEqual(tryParse("example.org:8443/cfg").normalized, "https://example.org:8443/cfg/manifest.json")
+        XCTAssertEqual(AIOStreamsManifestURL.parse("media.local:65536/aio"), .failure(.invalid))
+        XCTAssertEqual(AIOStreamsManifestURL.parse("ftp:1234"), .failure(.unsupportedScheme("ftp")))
+    }
+
+    func testEncodedConfigurationRemainsOnePathComponent() {
+        let parsed = tryParse("media.local:3000/a%2Fb%3Fc%252F%23/?key=a%2Fb#fragment")
+        XCTAssertEqual(parsed.normalized, "http://media.local:3000/a%2Fb%3Fc%252F%23/manifest.json?key=a%2Fb")
+        XCTAssertEqual(tryParse(parsed.normalized), parsed)
+        XCTAssertEqual(tryParse("example.org/notmanifest.json").normalized,
+                       "https://example.org/notmanifest.json/manifest.json")
+    }
+
     func testOtherHostsStayValid() {
         let parsed = tryParse("https://example.com/addon")
         XCTAssertEqual(parsed.kind, .other)
