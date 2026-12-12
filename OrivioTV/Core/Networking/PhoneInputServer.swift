@@ -153,7 +153,7 @@ final class PhoneInputServer: ObservableObject {
         } ?? ""
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>Orivio</title><style>
+        <title>Glass</title><style>
         body{font-family:-apple-system,system-ui,sans-serif;background:#1b1f2a;color:#fff;margin:0;padding:24px}
         h1{font-size:24px}p{color:#aab}textarea,input{width:100%;box-sizing:border-box;font-size:17px;padding:12px;border-radius:12px;border:0;background:#2c3242;color:#fff}
         button{margin-top:16px;width:100%;padding:14px;font-size:18px;font-weight:600;border:0;border-radius:24px;background:#fff;color:#111}

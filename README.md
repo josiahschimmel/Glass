@@ -1,28 +1,19 @@
-# Orivio TV
+# Glass
 
-A native tvOS media player, rebuilt in SwiftUI with an Apple-TV-premium feel. Orivio TV
-is a from-scratch Apple TV port of [Orivio](https://github.com/OrivioMedia/OrivioTV) — the
-Android TV Stremio-addon player — and syncs with the same account. Licensed GPLv3,
-matching the upstream project.
+Glass is Josiah Schimmel's personal Apple TV app: a tvOS build for an Apple TV 4K
+(3rd generation) on tvOS 27, playing into a Sonos Arc (5.1.2). It is a fork of
+[Orivio TV](https://github.com/OrivioMedia/OrivioTV) (the Apple TV port of the Android
+Stremio-addon player) and still syncs with that account. Licensed GPLv3, matching
+the upstream project.
 
-## ❤️ Support Orivio TV
-
-Orivio TV is free and open-source. I'm raising funds to put it on **TestFlight** so it can
-be installed without sideloading — if you'd like to help make that happen, donations are
-hugely appreciated:
-
-**→ [ko-fi.com/oriviotv](https://ko-fi.com/oriviotv)**
+Sideload the unsigned `.ipa` from GitHub Actions (`Glass-tvOS-unsigned.ipa`) with
+BeamIPA on Windows 11. The workflow lands in Milestone 1.
 
 ## Install
 
-Grab the latest `.ipa` from [Releases](../../releases):
-
-- **`OrivioTV-V2(Sideloady).ipa`** — for **Sideloadly** and similar sideloaders.
-- **`OrivioTV-0.7.15-tvos.ipa`** — for **Xcode** (Devices & Simulators) or **Apple
-  Configurator**.
-
-Both are the same unsigned arm64 tvOS build (Apple TV HD / 4K, tvOS 17+); the sideload tool
-re-signs with your Apple ID on install.
+The sideload build is the unsigned Release `.ipa` from GitHub Actions
+(`Glass-tvOS-unsigned.ipa`). BeamIPA on Windows 11 re-signs it over the air.
+The bundle id is `com.josiahschimmel.glass`.
 
 The upstream app is Kotlin + Jetpack Compose + ExoPlayer/mpv, so nothing could be reused
 directly; this is a from-scratch reimplementation of the same product:
@@ -84,13 +75,13 @@ addons, only the Orivio account, Trakt, and TMDB enrichment need them:
 ```bash
 cp Secrets.example.swift NuvioTV/Secrets.swift   # then edit NuvioTV/Secrets.swift
 xcodegen generate
-xcodebuild -project OrivioTV.xcodeproj -scheme OrivioTV \
+xcodebuild -project Glass.xcodeproj -scheme Glass \
   -destination 'generic/platform=tvOS Simulator' build
 ```
 
 `NuvioTV/Secrets.swift` is gitignored, so your keys never enter the repo.
 
-To run on a real Apple TV, open `OrivioTV.xcodeproj` in Xcode, pick your signing team,
+To run on a real Apple TV, open `Glass.xcodeproj` in Xcode, pick your signing team,
 and run on the device. Dev flags: launch with `-playerDemo` to open the player against
 Apple's public HLS test stream (`-playerDemoTour` walks the overlay states); `-detailDemo`
 jumps straight to a Detail screen so cast/trailers/more-like-this enrichment is visible

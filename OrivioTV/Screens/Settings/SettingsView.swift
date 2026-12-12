@@ -196,7 +196,7 @@ struct SettingsView: View {
                 .frame(width: 64, height: 64)
             VStack(alignment: .leading, spacing: 4) {
                 Text(p.name).font(.system(size: 28, weight: .bold)).lineLimit(1)
-                Text(hub.isSignedIn ? "Orivio account · Signed in" : "Orivio account · Not signed in")
+                Text(hub.isSignedIn ? "Glass account · Signed in" : "Glass account · Not signed in")
                     .font(.system(size: 19, weight: .medium)).opacity(0.65)
             }
         }

@@ -91,7 +91,7 @@ struct WatchPartyPanel: View {
                     .foregroundStyle(.white.opacity(0.65))
             }
             if !service.isSignedIn {
-                Text("Watch Party needs an Orivio account. Sign in from Settings → Account.")
+                Text("Watch Party needs a Glass account. Sign in from Settings → Account.")
                     .font(.system(size: 19))
                     .foregroundStyle(.white.opacity(0.45))
             }
@@ -299,7 +299,7 @@ struct WatchPartyPanel: View {
 
     private func startParty() {
         guard service.isSignedIn else {
-            service.report("Sign in to Orivio to use Watch Party.")
+            service.report("Sign in to Glass to use Watch Party.")
             return
         }
         Task {

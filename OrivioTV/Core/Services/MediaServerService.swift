@@ -148,7 +148,7 @@ enum PlexService {
         req.httpMethod = method
         if let timeout { req.timeoutInterval = timeout }
         let headers = [
-            "Accept": "application/json", "X-Plex-Product": "Orivio TV", "X-Plex-Version": "1.0",
+            "Accept": "application/json", "X-Plex-Product": "Glass", "X-Plex-Version": "1.0",
             "X-Plex-Client-Identifier": clientIdentifier, "X-Plex-Platform": "tvOS",
             "X-Plex-Device": "Apple TV", "X-Plex-Device-Name": "Apple TV",
         ]
@@ -274,7 +274,7 @@ enum JellyfinService {
         var req = URLRequest(url: url)
         req.httpMethod = method
         if let timeout { req.timeoutInterval = timeout }
-        var auth = "MediaBrowser Client=\"Orivio TV\", Device=\"Apple TV\", DeviceId=\"\(deviceID)\", Version=\"1.0\""
+        var auth = "MediaBrowser Client=\"Glass\", Device=\"Apple TV\", DeviceId=\"\(deviceID)\", Version=\"1.0\""
         if let token, !token.isEmpty {
             auth += ", Token=\"\(token)\""
             req.setValue(token, forHTTPHeaderField: "X-Emby-Token")

@@ -1,6 +1,6 @@
 # Glass v1 handoff
 
-Status: **Milestone 1 in progress** (step 1 of 5 landed; steps 2–5 remain).
+Status: **Milestone 1 in progress** (steps 1–2 landed; steps 3–5 remain).
 
 Branch: `feat/glass-m1`  
 Base: `main` (`04f26d0697d80a2f1ef8ec4afce218ace9306c1f`)  
@@ -16,13 +16,18 @@ Update this file at the end of every step, including the new commit SHA.
 - `AGENTS.md` — permanent Glass v1 rules (hardware, engine pins, traits, v1 scope, CI).
 - `HANDOFF.md` — this file.
 - Commit: `023160be7b2a028136100a8ef225fb758c7830ab` (`docs: add Glass v1 AGENTS.md and HANDOFF.md`).
+- SHA line: `0432f55` (`docs: record the step 1 commit SHA in HANDOFF.md`).
+
+### Step 2 — Rebrand to Glass
+
+- Display name **Glass**. Bundle id `com.josiahschimmel.glass` (Top Shelf `.topshelf`, UI tests `.uitests`) in `project.yml`, `Glass.xcodeproj/project.pbxproj`, and `Config/Info.plist`.
+- Xcode project renamed `OrivioTV.xcodeproj` → `Glass.xcodeproj`. Targets and scheme are `Glass`, `GlassTopShelf`, `GlassUITests`. Swift sources stay in `OrivioTV/`.
+- User-facing copy (welcome, settings, account, watch party, backup errors, phone page, Plex/Jellyfin client name, User-Agent) says Glass. Internal types (`OrivioAccount`, `OrivioSync`) and cache directories (`OrivioCache`) are unchanged. Backup import still accepts `orivio-tvos` blobs.
+- `scripts/build.sh` and `scripts/make-ipa.sh` build `Glass.xcodeproj` / scheme `Glass` / `Glass.app`.
+- Commit: `STEP2_SHA`.
 
 ## Remaining — Milestone 1
 
-- [ ] **Step 2 — Rebrand to Glass.** Display name, bundle id prefix
-  `com.josiahschimmel.glass`, Xcode scheme / project metadata, primary
-  user-facing strings. Leave internal type names (`OrivioAccount`, and so on)
-  alone unless a user sees them.
 - [ ] **Step 3 — AetherEngine only.** Remove KSPlayer, VLCKit, `DVSampleEngine`
   / `ClassicDVSampleEngine`, and external-player handoff. Depend on
   AetherEngine `7.82.0` with traits `TrueHDObjectAudio` and
@@ -138,8 +143,9 @@ Glass `Chapter` and map `ChapterInfo` into it.
 - External handoff: `OrivioTV/Core/Services/ExternalPlayers.swift`,
   `SettingsModels.externalPlayer`, Infuse rows in `DetailView.swift`.
 - `scripts/make-ipa.sh` already understands `UNSIGNED=1`
-  (`CODE_SIGNING_ALLOWED=NO`). It still packages `OrivioTV.app` and
-  `com.orivio.tv.appletv`. Step 4 points it at Glass.
+  (`CODE_SIGNING_ALLOWED=NO`). After step 2 it packages `Glass.app` with
+  `com.josiahschimmel.glass`. Step 4 adds the Actions workflow and the
+  `Glass-tvOS-unsigned.ipa` artifact name.
 - There is no `.github/workflows` at the repo root yet (only vendor copies).
 
 ## Resume handoff prompt
@@ -151,11 +157,10 @@ Continue Glass v1 Milestone 1 on https://github.com/josiahschimmel/Glass, branch
 
 Read AGENTS.md and HANDOFF.md first. Stay inside Milestone 1. This machine is Linux with no Xcode; GitHub Actions runs-on: xcode-27 is the compile check. Do not guess AetherEngine or LibTrueHD APIs — the verified symbols are in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 
-Done: Step 1 only (AGENTS.md, HANDOFF.md).
+Done: Step 1 (AGENTS.md, HANDOFF.md, 023160be7b2a028136100a8ef225fb758c7830ab) and Step 2 (rebrand to Glass: Glass.xcodeproj, scheme Glass, bundle id com.josiahschimmel.glass).
 
 Next, in order, commit and push to feat/glass-m1 after each step, and update HANDOFF.md with files and SHAs:
 
-2. Rebrand user-facing Orivio strings, display name, bundle id prefix com.josiahschimmel.glass, and the Xcode scheme/project metadata to Glass.
 3. Remove KSPlayer, VLCKit, DVSampleEngine / ClassicDVSampleEngine, and external-player handoff. Integrate AetherEngine 7.82.0 with traits TrueHDObjectAudio and DolbyVisionFelCurves (LibTrueHD 3.2.1 via that trait, not a second product link). Load options: objectAudioRendering .render(.l512), foldsDolbyVisionFEL true, dolbyVisionHandling .automatic, panelPresentsDolbyVision true, isLive for Live TV and sports. Route VOD, Live TV, and sports through that one engine. Update project.yml and the checked-in pbxproj. Raise the tvOS deployment target to 17.4.
 4. Add .github/workflows/build-tvos-ipa.yml (workflow_dispatch, push to main, pull requests) on runs-on: xcode-27. Unsigned Release ipa via UNSIGNED=1 / CODE_SIGNING_ALLOWED=NO. Artifact Glass-tvOS-unsigned.ipa. Mark Milestone 1 complete in HANDOFF.md and refresh this prompt for Milestone 2 and for fixing CI compiler errors.
 5. Open a PR into main titled "Glass v1 — Milestone 1: Rebrand, AetherEngine 5.1.2, xcode-27 IPA CI, & Handoff Docs". Stop after the PR is open.

@@ -7,7 +7,7 @@ import Foundation
 @MainActor
 enum LocalBackup {
     struct Blob: Codable {
-        var app = "orivio-tvos"
+        var app = "glass-tvos"
         var version = 1
         var createdAt = Date()
         var addons: [String]
@@ -21,7 +21,7 @@ enum LocalBackup {
     static var filename: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
-        return "orivio-backup-\(f.string(from: Date())).json"
+        return "glass-backup-\(f.string(from: Date())).json"
     }
 
     static func export() -> String {
@@ -46,13 +46,14 @@ enum LocalBackup {
 
     enum ImportError: LocalizedError {
         case unreadable
-        var errorDescription: String? { "That isn't an Orivio backup." }
+        var errorDescription: String? { "That isn't a Glass backup." }
     }
 
     static func importBackup(_ text: String) async throws -> Summary {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        guard let data = text.data(using: .utf8), let blob = try? dec.decode(Blob.self, from: data), blob.app == "orivio-tvos" else {
+        guard let data = text.data(using: .utf8), let blob = try? dec.decode(Blob.self, from: data),
+              blob.app == "glass-tvos" || blob.app == "orivio-tvos" else {
             throw ImportError.unreadable
         }
         let s = AppStores.shared

@@ -1,4 +1,4 @@
-name: OrivioTV
+name: Glass
 # Profile = Release optimisation + the DEBUG launch switches, installed under the
 # Debug ids (keeps the test TV's data): what to measure performance with —
 # an unoptimised Debug build is several times slower in SwiftUI.
@@ -23,7 +23,7 @@ packages:
     url: https://github.com/tylerjonesio/vlckit-spm
     from: 3.6.0
 targets:
-  OrivioTV:
+  Glass:
     type: application
     platform: tvOS
     sources:
@@ -36,11 +36,11 @@ targets:
       # libdovi (Rust dolby_vision crate, C API): DV Profile 7 → 8.1 RPU conversion.
       - framework: Vendor/libdovi.xcframework
         embed: false
-      - target: OrivioTopShelf
+      - target: GlassTopShelf
     info:
       path: Config/Info.plist
       properties:
-        CFBundleDisplayName: "Orivio TV"
+        CFBundleDisplayName: "Glass"
         # tvOS ignores it; Sideloadly's validator rejects the IPA without it.
         LSRequiresIPhoneOS: true
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
@@ -57,21 +57,21 @@ targets:
           - open-vidhub
           - senplayer
         CFBundleURLTypes:
-          - CFBundleURLName: tv.orivio.deeplink
+          - CFBundleURLName: com.josiahschimmel.glass
             CFBundleURLSchemes:
-              - orivio
+              - glass
               - stremio
-          # Install-unique callback scheme so Infuse x-success and Top Shelf
-          # links land in *this* install when several sideloads exist.
-          - CFBundleURLName: tv.orivio.callback
+              - orivio
+          # Install-unique callback scheme so Top Shelf links land in this install.
+          - CFBundleURLName: com.josiahschimmel.glass.callback
             CFBundleURLSchemes:
               - "$(PRODUCT_BUNDLE_IDENTIFIER)"
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSLocalNetworkUsageDescription: "Orivio runs a small page on your network so you can add add-ons and keys from your phone."
+        NSLocalNetworkUsageDescription: "Glass runs a small page on your network so you can add add-ons and keys from your phone."
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.orivio.tv.appletv.dev
+        PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass
         DEVELOPMENT_TEAM: CYCSPZ5MTR
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.9"
@@ -83,10 +83,10 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Config/OrivioTV.entitlements
       configs:
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: com.prestonhakanson.orivio.tv
+          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass
           CODE_SIGN_ENTITLEMENTS: Config/OrivioTV-Debug.entitlements
         Profile:
-          PRODUCT_BUNDLE_IDENTIFIER: com.prestonhakanson.orivio.tv
+          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass
           CODE_SIGN_ENTITLEMENTS: Config/OrivioTV-Debug.entitlements
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
     preBuildScripts:
@@ -131,7 +131,7 @@ targets:
                 ;;
             esac
           done
-  OrivioTopShelf:
+  GlassTopShelf:
     type: app-extension
     platform: tvOS
     sources:
@@ -143,7 +143,7 @@ targets:
     info:
       path: OrivioTopShelf/Info.plist
       properties:
-        CFBundleDisplayName: Orivio TV
+        CFBundleDisplayName: Glass
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
@@ -152,7 +152,7 @@ targets:
     settings:
       base:
         # Must stay prefixed by the app's id; moves with it.
-        PRODUCT_BUNDLE_IDENTIFIER: com.orivio.tv.appletv.dev.topshelf
+        PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass.topshelf
         DEVELOPMENT_TEAM: CYCSPZ5MTR
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.9"
@@ -162,37 +162,37 @@ targets:
         CODE_SIGN_ENTITLEMENTS: OrivioTopShelf/OrivioTopShelf.entitlements
       configs:
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: com.prestonhakanson.orivio.tv.topshelf
+          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass.topshelf
           CODE_SIGN_ENTITLEMENTS: OrivioTopShelf/OrivioTopShelf-Debug.entitlements
         Profile:
-          PRODUCT_BUNDLE_IDENTIFIER: com.prestonhakanson.orivio.tv.topshelf
+          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass.topshelf
           CODE_SIGN_ENTITLEMENTS: OrivioTopShelf/OrivioTopShelf-Debug.entitlements
-  OrivioTVUITests:
+  GlassUITests:
     type: bundle.ui-testing
     platform: tvOS
     sources:
-      - OrivioTVUITests
+      - path: OrivioTVUITests
     dependencies:
-      - target: OrivioTV
+      - target: Glass
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.orivio.tv.appletv.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass.uitests
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "3"
-        TEST_TARGET_NAME: OrivioTV
+        TEST_TARGET_NAME: Glass
         # Signed so the remote-script test can drive a real Apple TV too.
         DEVELOPMENT_TEAM: CYCSPZ5MTR
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: "YES"
 schemes:
-  OrivioTV:
+  Glass:
     build:
       targets:
-        OrivioTV: all
-        OrivioTVUITests: [test]
+        Glass: all
+        GlassUITests: [test]
     test:
       targets:
-        - OrivioTVUITests
+        - GlassUITests
     run:
       config: Debug
       # KSPlayer tolerates a nil Metal texture on device; sim validation SIGABRTs on it.

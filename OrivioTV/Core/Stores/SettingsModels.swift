@@ -39,7 +39,7 @@ enum AccentChoice: String, Codable, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .systemWhite: return "System White"
-        case .orivioPurple: return "Orivio Purple"
+        case .orivioPurple: return "Glass"
         default: return rawValue.capitalized
         }
     }

@@ -110,10 +110,11 @@ compile check is GitHub Actions on `xcode-27`.
 - Install on Windows 11 with BeamIPA (wireless sideload). The `.ipa` is
   unsigned; BeamIPA re-signs it.
 
-`project.yml` (XcodeGen) is the project source. `OrivioTV.xcodeproj` is
+`project.yml` (XcodeGen) is the project source. `Glass.xcodeproj` is
 checked in because the runner may not have XcodeGen. Change both when the
 target, packages, or file list change, or the Actions build will not match
-the spec.
+the spec. The scheme and the app target are both named `Glass`. The Swift
+sources still live in the `OrivioTV/` directory.
 
 ## Rules for every change
 

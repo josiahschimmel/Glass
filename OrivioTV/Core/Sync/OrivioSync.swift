@@ -643,7 +643,7 @@ final class OrivioSync {
     @discardableResult
     func pullBadges(manual: Bool = false) async -> String {
         let p = pid
-        guard account.isSignedIn else { return "Sign in to your Orivio account first" }
+        guard account.isSignedIn else { return "Sign in to your Glass account first" }
         if !manual, stores.badges.isConfigured || badgeFallbackTried.contains(p) { return "" }
         badgeFallbackTried.insert(p)
         for platform in ["tv"] + Self.otherBlobPlatforms {
@@ -654,7 +654,7 @@ final class OrivioSync {
             stores.badges.applyRemote(rulesJSON: rules)
             return stores.badges.isConfigured ? "Synced \(stores.badges.filterCount) badge filters from your account" : "That badge pack had no usable filters"
         }
-        return "No badge pack on this account yet — import one below or in any Orivio app"
+        return "No badge pack on this account yet — import one below or on another device"
     }
 
     private func pullSettingsBlob(_ p: Int) async throws {

@@ -38,7 +38,7 @@ enum HTTPError: LocalizedError {
 /// fresh says so on the `URLRequest` (`fresh: true`) — `ttl: 0` is not
 /// "uncached" when the shared session has a disk cache.
 enum HTTP {
-    static let userAgent = "OrivioTV/1.0 (tvOS)"
+    static let userAgent = "Glass/1.0 (tvOS)"
 
     static let session: URLSession = {
         let config = URLSessionConfiguration.default
