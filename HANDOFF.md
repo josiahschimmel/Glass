@@ -1,6 +1,6 @@
 # Glass v1 handoff
 
-Status: **Milestone 2 CI is green.** Pull request: https://github.com/josiahschimmel/Glass/pull/2 (`feat/glass-m2` → `feat/glass-m1`). Milestone 1 stays on `feat/glass-m1` (https://github.com/josiahschimmel/Glass/pull/1). Run 48935423422 on `2ef6cf6d801be4958dfe7990a794a0e7a14ecc80` passed `unsigned-ipa` and `unit-tests`. Artifact `Glass-tvOS-unsigned.ipa` is 25208656 bytes.
+Status: **Milestone 2 is in review.** Pull request: https://github.com/josiahschimmel/Glass/pull/2 (`feat/glass-m2` → `feat/glass-m1`). Milestone 1 stays on `feat/glass-m1` (https://github.com/josiahschimmel/Glass/pull/1). Run 48935423422 on `2ef6cf6d801be4958dfe7990a794a0e7a14ecc80` passed `unsigned-ipa` and `unit-tests`. Artifact `Glass-tvOS-unsigned.ipa` is 25208656 bytes. Run 48936811475 passed the IPA job and lost the simulator test runner before any test (`Channel disconnected`). The unit-test job now boots the Apple TV simulator and retries that failure once.
 
 Branch: `feat/glass-m2` (stacked on `feat/glass-m1`)  
 Base for this branch: `feat/glass-m1`  
@@ -109,6 +109,7 @@ Logic that the simulator can run lives in `Packages/GlassCore` (no AetherEngine,
 - CI: `5ec56f11cb63dc237b58bd60b99a4b75953c043c` (`ci: run GlassCore unit tests on the Apple TV simulator`).
 - Search isolation: `ead2b3883c7b7a9cf686cb467c54daf9cc78afe9` (`search: keep debounce defaults off the main actor`). Run 48934065779 failed both jobs on `PredictiveSearchSession.defaultDebounce`: Xcode 27 type-checks default arguments off the main actor. The timing constants and wall-clock sleeper are `nonisolated`.
 - Manifest save: `ea74f076549f9186f0672454166cfcfa94c7a7a7` (`settings: name the manifest binding before saving`). Run 48934569385 passed `unit-tests` and failed `unsigned-ipa` because `Task { await save($0) }` took `$0` as the task closure's argument. The binding value is named before the task.
+- Simulator retry: run 48936811475 on `c02b9e413e3b04df2287b19865100931c66b44fa` passed `unsigned-ipa` and failed `unit-tests` with `Failed to establish communication with the test runner` before any assertion. The workflow boots the simulator and retries that case once. A real test failure still fails the job.
 
 ### v1 readiness
 

@@ -64,11 +64,34 @@ jobs:
           PY
           )
           echo "Using $DEST"
+          UDID="${DEST##*=}"
+          # The tvOS simulator sometimes reports a nil architecture and drops
+          # xctest before any test runs. Boot it first, and retry that case once.
+          boot_sim() {
+            xcrun simctl boot "$UDID" || true
+            xcrun simctl bootstatus "$UDID" -b
+          }
+          run_tests() {
+            xcodebuild test \
+              -scheme GlassCore \
+              -destination "$DEST" \
+              -derivedDataPath "${RUNNER_TEMP}/GlassCoreDerived" \
+              -parallel-testing-enabled NO \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO
+          }
           xcodebuild -list
-          xcodebuild test \
-            -scheme GlassCore \
-            -destination "$DEST" \
-            -derivedDataPath "${RUNNER_TEMP}/GlassCoreDerived" \
-            -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
+          boot_sim
+          log="${RUNNER_TEMP}/glasscore-test.log"
+          set +e
+          run_tests 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$status" -ne 0 ]] && grep -q "Failed to establish communication with the test runner" "$log"; then
+            echo "Simulator dropped the test runner before any test. Retrying once."
+            xcrun simctl shutdown "$UDID" || true
+            boot_sim
+            run_tests
+          elif [[ "$status" -ne 0 ]]; then
+            exit "$status"
+          fi
