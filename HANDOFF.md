@@ -44,7 +44,7 @@ Update this file at the end of every step, including the new commit SHA.
 - `UNSIGNED=1` passes `CODE_SIGNING_ALLOWED=NO` and `CODE_SIGNING_REQUIRED=NO`. The script also copies the Sideload IPA to `ipa_out/Glass-tvOS-unsigned.ipa`.
 - The workflow uploads that file as the artifact `Glass-tvOS-unsigned.ipa`. Download it from the Actions run and sideload with BeamIPA on Windows 11.
 - This VM cannot compile Swift. The first real build is that workflow. If it fails, fix the compiler errors it prints and push to `feat/glass-m1`.
-- Commit: recorded in the follow-up SHA line after this file lands.
+- Commit: `eb091595f3b6fcb673f5b5c8a853975abe9eac4e` (`ci: build an unsigned tvOS IPA on xcode-27`).
 
 ## Remaining — Milestone 1
 
@@ -156,7 +156,7 @@ Continue Glass v1 Milestone 1 on https://github.com/josiahschimmel/Glass, branch
 
 Read AGENTS.md and HANDOFF.md first. Stay inside Milestone 1. This machine is Linux with no Xcode; GitHub Actions runs-on: xcode-27 is the compile check. Do not guess AetherEngine or LibTrueHD APIs — the verified symbols are in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 
-Milestone 1 code is on branch feat/glass-m1. Step 1 docs 023160be7b2a028136100a8ef225fb758c7830ab. Step 2 rebrand 25bd1efde1af9c4ff48ffa87201014db56968f62. Step 3 AetherEngine 37b653958e5a40005fc1e89be205b9a1712dfc1a (Packages/GlassPlayback exact 7.82.0, traits TrueHDObjectAudio and DolbyVisionFelCurves, AetherPlaybackEngine, tvOS 17.4). Step 4 is .github/workflows/build-tvos-ipa.yml on runs-on xcode-27. UNSIGNED=1 sets CODE_SIGNING_ALLOWED=NO. The artifact is Glass-tvOS-unsigned.ipa. The job copies Secrets.example.swift to OrivioTV/Secrets.swift before building.
+Milestone 1 code is on branch feat/glass-m1. Step 1 docs 023160be7b2a028136100a8ef225fb758c7830ab. Step 2 rebrand 25bd1efde1af9c4ff48ffa87201014db56968f62. Step 3 AetherEngine 37b653958e5a40005fc1e89be205b9a1712dfc1a (Packages/GlassPlayback exact 7.82.0, traits TrueHDObjectAudio and DolbyVisionFelCurves, AetherPlaybackEngine, tvOS 17.4). Step 4 IPA workflow eb091595f3b6fcb673f5b5c8a853975abe9eac4e (.github/workflows/build-tvos-ipa.yml on runs-on xcode-27). UNSIGNED=1 sets CODE_SIGNING_ALLOWED=NO. The artifact is Glass-tvOS-unsigned.ipa. The job copies Secrets.example.swift to OrivioTV/Secrets.swift before building.
 
 If the xcode-27 job fails, fix only the compiler errors it prints, commit, and push to feat/glass-m1. Do not guess AetherEngine APIs; the symbols Glass calls are listed in HANDOFF.md.
 
