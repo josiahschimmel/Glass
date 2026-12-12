@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import GlassCore
 
 struct HomeRowDescriptor: Hashable, Codable {
@@ -111,6 +112,7 @@ final class HomeModel: ObservableObject {
     private var fingerprint = ""
     private var loadTask: Task<Void, Never>?
     private var cwBuild: ContinueWatchingBuilder.Build?
+    private var cwSubscription: AnyCancellable?
     private var refreshTimer: Timer?
 
     private var cacheURL: URL {
@@ -179,19 +181,19 @@ final class HomeModel: ObservableObject {
 
     // MARK: Loading
 
-    func loadIfNeeded(stores: AppStores, force: Bool = false) {
+    func loadIfNeeded(stores: AppStores) {
         let fp = makeFingerprint(stores: stores)
-        if !force, fp == fingerprint, state == .loaded || isLoading {
+        if fp == fingerprint, state == .loaded || isLoading {
             refreshContinueWatching(stores: stores)
             return
         }
         fingerprint = fp
-        load(stores: stores, force: force)
+        load(stores: stores)
     }
 
     private var isLoading: Bool { if case .loading = state { return true }; return false }
 
-    private func load(stores: AppStores, force: Bool) {
+    private func load(stores: AppStores, retryNextUp: Bool = false) {
         loadTask?.cancel()
         let descriptors = descriptors(stores: stores)
         // Paint from the disk cache first (stale-while-revalidate). The decode runs
@@ -267,7 +269,7 @@ final class HomeModel: ObservableObject {
             let toSave = self.rows.filter { if case .catalog = $0.descriptor.kind { return true }; return false }
             Task.detached(priority: .utility) { Persistence.saveFile(toSave, url: url) }
         }
-        refreshContinueWatching(stores: stores)
+        refreshContinueWatching(stores: stores, explicitRetry: retryNextUp)
         scheduleAutoRefresh(stores: stores)
     }
 
@@ -304,8 +306,8 @@ final class HomeModel: ObservableObject {
         if newFeatured.map(\.id) != featured.map(\.id) { featured = newFeatured }
     }
 
-    func refreshContinueWatching(stores: AppStores) {
-        let build = ContinueWatchingBuilder.build(stores: stores)
+    func refreshContinueWatching(stores: AppStores, explicitRetry: Bool = false) {
+        let build = ContinueWatchingBuilder.build(stores: stores, explicitRetry: explicitRetry)
         guard cwBuild !== build else { return }
         let sameProfile = cwBuild?.revision.profile == build.revision.profile
         cwBuild = build
@@ -313,32 +315,46 @@ final class HomeModel: ObservableObject {
             recommendationCache.removeAll()
             if !recommendationRows.isEmpty { recommendationRows = [] }
         }
-        publishContinueWatching(build.provisional(retaining: sameProfile ? continueWatching : []))
+        publishContinueWatching(build.visible(retaining: sameProfile ? continueWatching : []))
 
-        Task { [weak self] in
-            let merged = await build.result.value
-            guard let self, self.cwBuild === build, build.isCurrent(stores) else { return }
-            self.publishContinueWatching(merged)
+        // The build only publishes on the main actor. A retry from any tab
+        // updates every scope already observing this revision.
+        cwSubscription = build.$merged.sink { [weak self, weak build] merged in
+            guard let merged, let self, let build, self.cwBuild === build, build.isCurrent(stores) else { return }
+            self.publishContinueWatching(build.visible(retaining: self.continueWatching, merged: merged))
+            guard !build.retry.isRunning else { return }
             if self.scope == .all { TopShelfExporter.export(items: merged, stores: stores) }
-            await self.refreshRecommendations(stores: stores, build: build)
+            self.refreshAfterMerge(merged, stores: stores, build: build)
+        }
+    }
+
+    private func refreshAfterMerge(_ merged: [ContinueWatchingItem], stores: AppStores, build: ContinueWatchingBuilder.Build) {
+        let attempt = build.retry.retryCount
+        Task { [weak self] in
+            guard let self, build.isCurrent(stores, attempt: attempt) else { return }
+            await self.refreshRecommendations(stores: stores, build: build, attempt: attempt, merged: merged)
 
             // Enrichment writes to the shared progress store. Let Home alone do
             // this once and apply the batch together after validating the inputs.
-            guard self.scope == .all, build.isCurrent(stores), build.revision.tmdb.enrichContinueWatching else { return }
+            guard self.scope == .all, build.isCurrent(stores, attempt: attempt), build.revision.tmdb.enrichContinueWatching else { return }
             var updates: [(String, MetaItem)] = []
             for item in merged where item.meta.poster == nil && item.meta.background == nil {
                 guard let progress = item.progress else { continue }
                 if let full = await MetaService.cachedShow(item.meta.id, type: item.meta.type) {
                     updates.append((progress.id, full))
                 }
-                guard build.isCurrent(stores) else { return }
+                guard build.isCurrent(stores, attempt: attempt) else { return }
             }
             for (id, meta) in updates { stores.progress.enrich(id: id, with: meta) }
         }
     }
 
+    private func scoped(_ all: [ContinueWatchingItem]) -> [ContinueWatchingItem] {
+        all.filter { scope == .all || (scope == .shows) == ($0.meta.isSeries || $0.video != nil) }
+    }
+
     private func publishContinueWatching(_ all: [ContinueWatchingItem]) {
-        let items = all.filter { scope == .all || (scope == .shows) == ($0.meta.isSeries || $0.video != nil) }
+        let items = scoped(all)
         if items != continueWatching { continueWatching = items }
         if state == .failed, !items.isEmpty { state = .loaded }
     }
@@ -349,7 +365,8 @@ final class HomeModel: ObservableObject {
     private var recommendationCache: [String: (title: String, items: [MetaItem])] = [:]
 
     /// Up to two rows built from the most recently finished titles.
-    private func refreshRecommendations(stores: AppStores, build: ContinueWatchingBuilder.Build) async {
+    private func refreshRecommendations(stores: AppStores, build: ContinueWatchingBuilder.Build, attempt: Int,
+                                        merged: [ContinueWatchingItem]) async {
         // Settings → Layout can switch these off ("… to Watch After …"); the
         // lookup below is a TMDB round-trip per finished title, so it is not
         // worth starting when the rows would not be shown.
@@ -367,14 +384,17 @@ final class HomeModel: ObservableObject {
         let recent = finished.sorted { $0.value.date > $1.value.date }
             .filter { scope.includes(type: $0.value.type) }
             .prefix(2)
-        let seen = Set(finished.keys).union(continueWatching.map(\.meta.id))
+        let seen = Set(finished.keys).union(scoped(merged).map(\.meta.id))
         var rows: [HomeRow] = []
         for (id, info) in recent {
             if recommendationCache[id] == nil {
-                guard let meta = await MetaService.cachedShow(id, type: info.type) else { continue }
-                guard build.isCurrent(stores) else { return }
+                // Don't bypass Next Up's backoff for the same missing show.
+                guard !build.retry.failedIDs.contains(id) else { continue }
+                let metadata = await MetaService.cachedShow(id, type: info.type)
+                guard build.isCurrent(stores, attempt: attempt) else { return }
+                guard let meta = metadata else { continue }
                 let items = await Self.picks(after: meta, stores: stores)
-                guard build.isCurrent(stores) else { return }
+                guard build.isCurrent(stores, attempt: attempt) else { return }
                 recommendationCache[id] = (Self.rowTitle(after: meta), items)
             }
             guard let (title, items) = recommendationCache[id] else { continue }
@@ -384,7 +404,7 @@ final class HomeModel: ObservableObject {
                                       numbered: false, supportsSkip: false)
             rows.append(HomeRow(descriptor: d, items: Array(fresh).map { $0.withPoster(banners: stores.home.value.posterBanners) }))
         }
-        guard build.isCurrent(stores) else { return }
+        guard build.isCurrent(stores, attempt: attempt) else { return }
         if rows.map(\.id) != recommendationRows.map(\.id) || rows.map(\.items.count) != recommendationRows.map(\.items.count) {
             recommendationRows = rows
         }
@@ -426,17 +446,17 @@ final class HomeModel: ObservableObject {
         let t = Timer(timeInterval: TimeInterval(minutes * 60), repeats: true) { [weak self] _ in
             Task { @MainActor in
                 AddonClient.catalogCache.removeAll()
-                self?.load(stores: stores, force: true)
+                self?.load(stores: stores)
             }
         }
         RunLoop.main.add(t, forMode: .default)
         refreshTimer = t
     }
 
-    func retry(stores: AppStores) {
+    func retry(stores: AppStores, retryNextUp: Bool = false) {
         AddonClient.catalogCache.removeAll()
-        fingerprint = ""
-        loadIfNeeded(stores: stores, force: true)
+        fingerprint = makeFingerprint(stores: stores)
+        load(stores: stores, retryNextUp: retryNextUp)
     }
 
     /// The hero source row is numbered by default when it's a "Top"/"Popular" catalog.

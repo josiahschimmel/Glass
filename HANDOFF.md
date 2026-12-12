@@ -1,13 +1,22 @@
 # Glass v1 handoff
 
-## Speed audit PR C — Continue Watching and Detail searches
+## Follow-up PR 1 — Next Up recovery and stale cards
+
+Branch `codex/next-up-recovery` from `main` at `7086fdb`. [Architect instructions](https://github.com/josiahschimmel/Glass/pull/10#issuecomment-7661484316). Keep draft #10 open as the planning record.
+
+- `95a873f` (F01) — `OrivioTV/Core/Services/MetaService.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `OrivioTV/Screens/Home/HomeView.swift`, `Packages/GlassCore/Sources/GlassCore/NextUpRetry.swift` and `Packages/GlassCore/Tests/GlassCoreTests/NextUpRetryTests.swift`. The three scopes share the initial build and up to two retries of missing metadata. Try Again bypasses the 45-second backoff. Normal refreshes respect it. Successful lookups with no next episode are complete.
+- `20259c9` (F02) — `OrivioTV/Core/Services/MetaService.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `OrivioTV/Screens/Home/HomeRows.swift`, `OrivioTV/Design/Components/HoldMenus.swift`, `Packages/GlassCore/Sources/GlassCore/NextUpEligibility.swift` and `Packages/GlassCore/Tests/GlassCoreTests/NextUpEligibilityTests.swift`. Retain a focusable card during refresh and check watched marks and finished progress before each action. Only confirmed merged items feed Top Shelf and recommendations.
+
+On Apple TV, simulate a failed lookup and recovery across tabs. Sync a watched episode with the card focused or the menu open. Check Select, Play/Pause, the hold menu and focus as the next episode arrives. Wait for both CI jobs and leave the merge for review. Only after this PR merges, branch from updated main for F03 and F04 in separate commits. S05, S09 and Wave 2 remain on hold.
+
+## Speed audit PR C — merged in `7086fdb`
 
 Branch `codex/speed-c` from `main` at `d59610a`. See the [approved constraints](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7658736979) and [PR C clearance](https://github.com/josiahschimmel/Glass/pull/6#issuecomment-7660929041).
 
 - `ba9d11b` (S04) — `OrivioTV/Core/Services/MetaService.swift`, `OrivioTV/Core/Stores/ProgressStore.swift`, `WatchedStore.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `HomeView.swift` and GlassCore `ContinueWatchingOrder.swift` / `ContinueWatchingOrderTests.swift`. Home scopes share one build per input revision. Show local progress first, retain eligible Next Up cards during refresh and use only the current merged result for Top Shelf and recommendations.
 - `5c97ef2` (S02) — `OrivioTV/App/Navigation.swift`, `OrivioTV/Core/Sources/StreamSearch.swift`, `OrivioTV/Screens/Detail/DetailModel.swift`, `DetailView.swift`, `DetailSections.swift`, `OrivioTV/Screens/Sources/StreamsView.swift` and GlassCore `StreamSearchHandoff.swift` / `StreamSearchHandoffTests.swift`. Sources can claim an exact running Detail search once. Completed searches and different targets require a fresh lookup. Stream requests remain uncached.
 
-Wait for both CI jobs and architect review before merging. On Apple TV, check local cards with slow Next Up, profile switches, dismissals, both sort orders and the final Top Shelf snapshot. Compare request counts for Play during and after a preview, manual selection, resume, shuffle, retry and Back. S05 and S09 remain on hold. Skip S12 and S16.
+[PR C](https://github.com/josiahschimmel/Glass/pull/9) passed [both CI jobs](https://github.com/josiahschimmel/Glass/actions/runs/49034069379) and merged. On Apple TV, check local cards with slow Next Up, profile switches, dismissals, both sort orders and the final Top Shelf snapshot. Compare request counts for Play during and after a preview, manual selection, resume, shuffle, retry and Back. S05 and S09 remain on hold. Skip S12 and S16.
 
 ## Speed audit PR B — merged in `d59610a`
 

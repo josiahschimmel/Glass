@@ -57,25 +57,33 @@ struct ContinueWatchingHoldMenu: ViewModifier {
     let onDetails: () -> Void
     let onStartOver: () -> Void
 
+    private var canAct: Bool { item.allowsActions(watched: watched, progress: progress) }
+
     func body(content: Content) -> some View {
-        StableContextMenu(content: content, key: "\(item.id)|\(item.video?.id ?? "")") {
-            Button { onPlayManually() } label: { Label("Play Manually", systemImage: "list.bullet") }
-            Button { onDetails() } label: { Label("Go to Details", systemImage: "info.circle") }
+        StableContextMenu(content: content, key: "\(item.id)|\(item.video?.id ?? "")|\(canAct)") {
+            // A menu opened before a sync may still hold the old callbacks.
+            menuActions.disabled(!canAct)
+        }
+    }
+
+    @ViewBuilder private var menuActions: some View {
+        Group {
+            Button { if canAct { onPlayManually() } } label: { Label("Play Manually", systemImage: "list.bullet") }
+            Button { if canAct { onDetails() } } label: { Label("Go to Details", systemImage: "info.circle") }
             if let v = item.video {
                 Button {
+                    guard canAct else { return }
                     watched.markWatched(meta: item.meta, video: v)
                     if let p = item.progress { progress.clear(p.id) }
                     toasts.show("Marked \(v.seasonEpisodeCode) as Watched", systemImage: "eye")
                 } label: { Label("Mark Episode Watched", systemImage: "eye") }
             }
             if item.progress != nil {
-                Button { onStartOver() } label: { Label("Start Over", systemImage: "gobackward") }
+                Button { if canAct { onStartOver() } } label: { Label("Start Over", systemImage: "gobackward") }
             }
             Button(role: .destructive) {
-                // The card id carries the store's own show key ("cw:<id>" /
-                // "nu:<id>"); a Next Up card's meta comes from the add-on and
-                // its id can differ, which removed nothing.
-                let showID = item.id.split(separator: ":", maxSplits: 1).last.map(String.init) ?? item.meta.id
+                guard canAct else { return }
+                let showID = item.storedShowID
                 progress.removeFromContinueWatching(metaID: showID)
                 if showID != item.meta.id { progress.removeFromContinueWatching(metaID: item.meta.id) }
                 toasts.show("Removed from Continue Watching", systemImage: "xmark.circle.fill")

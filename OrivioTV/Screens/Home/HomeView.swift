@@ -130,7 +130,7 @@ struct HomeView: View {
             } else if model.state == .failed {
                 OrivioEmptyState(icon: "rectangle.stack.badge.minus", title: "Nothing to show",
                                  message: "None of your add-ons returned a catalog. Check your connection or add-ons, then try again.",
-                                 actionTitle: "Try Again") { model.retry(stores: stores) }
+                                 actionTitle: "Try Again") { model.retry(stores: stores, retryNextUp: true) }
             } else {
                 content
             }
