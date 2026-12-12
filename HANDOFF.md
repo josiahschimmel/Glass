@@ -24,7 +24,7 @@ Update this file at the end of every step, including the new commit SHA.
 - Xcode project renamed `OrivioTV.xcodeproj` → `Glass.xcodeproj`. Targets and scheme are `Glass`, `GlassTopShelf`, `GlassUITests`. Swift sources stay in `OrivioTV/`.
 - User-facing copy (welcome, settings, account, watch party, backup errors, phone page, Plex/Jellyfin client name, User-Agent) says Glass. Internal types (`OrivioAccount`, `OrivioSync`) and cache directories (`OrivioCache`) are unchanged. Backup import still accepts `orivio-tvos` blobs.
 - `scripts/build.sh` and `scripts/make-ipa.sh` build `Glass.xcodeproj` / scheme `Glass` / `Glass.app`.
-- Commit: `STEP2_SHA`.
+- Commit: `25bd1efde1af9c4ff48ffa87201014db56968f62` (`rebrand: name the app Glass for Josiah's Apple TV`).
 
 ## Remaining — Milestone 1
 
@@ -157,7 +157,7 @@ Continue Glass v1 Milestone 1 on https://github.com/josiahschimmel/Glass, branch
 
 Read AGENTS.md and HANDOFF.md first. Stay inside Milestone 1. This machine is Linux with no Xcode; GitHub Actions runs-on: xcode-27 is the compile check. Do not guess AetherEngine or LibTrueHD APIs — the verified symbols are in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 
-Done: Step 1 (AGENTS.md, HANDOFF.md, 023160be7b2a028136100a8ef225fb758c7830ab) and Step 2 (rebrand to Glass: Glass.xcodeproj, scheme Glass, bundle id com.josiahschimmel.glass).
+Done: Step 1 (AGENTS.md, HANDOFF.md, 023160be7b2a028136100a8ef225fb758c7830ab) and Step 2 (rebrand, 25bd1efde1af9c4ff48ffa87201014db56968f62: Glass.xcodeproj, scheme Glass, bundle id com.josiahschimmel.glass).
 
 Next, in order, commit and push to feat/glass-m1 after each step, and update HANDOFF.md with files and SHAs:
 
