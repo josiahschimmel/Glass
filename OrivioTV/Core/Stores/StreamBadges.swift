@@ -165,7 +165,7 @@ final class StreamBadgeStore: ObservableObject, ProfileScoped {
         sourceURL = (active["sourceUrl"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         compile(payload)
         save()
-        lastStatus = "Synced \(filterCount) badge filters from your Orivio account"
+        lastStatus = "Synced \(filterCount) badge filters from your Glass account"
     }
 
     /// Our pack for the account, or nil when there's nothing new to write (the

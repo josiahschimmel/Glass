@@ -303,7 +303,7 @@ struct AvatarPickerPage: View {
         if let p = profiles.profile(profileID) {
             VStack(alignment: .leading, spacing: 30) {
                 if !account.isSignedIn {
-                    Text("Sign in to your Orivio account to use avatar pictures.").textStyle(.body, color: Palette.textSecondary)
+                    Text("Sign in to your Glass account to use avatar pictures.").textStyle(.body, color: Palette.textSecondary)
                 } else if catalog.items.isEmpty {
                     HStack(spacing: 14) {
                         ProgressView()

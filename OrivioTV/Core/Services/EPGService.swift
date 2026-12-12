@@ -209,7 +209,7 @@ final class EPGGuide: ObservableObject {
     /// Downloads to a temp file, inflating gzip (by magic, not by name) on the way.
     private static func download(_ url: URL) async throws -> URL {
         var req = URLRequest(url: url, timeoutInterval: 180)
-        req.setValue("Orivio/1.0 (AppleTV)", forHTTPHeaderField: "User-Agent")
+        req.setValue("Glass/1.0 (AppleTV)", forHTTPHeaderField: "User-Agent")
         let (tmp, response) = try await URLSession.shared.download(for: req)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: tmp)

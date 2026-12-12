@@ -44,7 +44,7 @@ struct WelcomeFlow: View {
     private var welcome: some View {
         VStack(spacing: 30) {
             Spacer()
-            Text("Orivio").font(.system(size: 110, weight: .heavy)).tracking(-2)
+            Text("Glass").font(.system(size: 110, weight: .heavy)).tracking(-2)
             Text("Everything you watch, in one place.").font(.system(size: 34, weight: .medium)).foregroundStyle(.white.opacity(0.8))
             HStack(spacing: 24) {
                 if account.isConfigured {
@@ -61,7 +61,7 @@ struct WelcomeFlow: View {
             }
             .padding(.top, 30)
             if !account.isConfigured {
-                Text("Accounts aren't configured in this build. You can still use Orivio without one.").textStyle(.cardBody)
+                Text("Accounts aren't configured in this build. You can still use Glass without one.").textStyle(.cardBody)
             }
             Spacer().frame(height: 140)
         }
@@ -81,7 +81,7 @@ struct WelcomeFlow: View {
                 .padding(28)
                 .background(RoundedRectangle(cornerRadius: 32, style: .continuous).fill(.white))
                 VStack(alignment: .leading, spacing: 24) {
-                    Text("Sign In to Orivio").font(.system(size: 52, weight: .bold))
+                    Text("Sign In to Glass").font(.system(size: 52, weight: .bold))
                     Text("Scan the code with your phone, or go to").textStyle(.body, color: Palette.textSecondary)
                     Text(account.qrLogin.map { URL(string: $0.webURL)?.host ?? $0.webURL } ?? "…").font(.system(size: 32, weight: .semibold))
                     if let code = account.qrLogin?.code {
@@ -111,7 +111,7 @@ struct WelcomeFlow: View {
         VStack(spacing: 26) {
             Image(systemName: "puzzlepiece.extension.fill").font(.system(size: 60))
             Text("Add add-ons?").font(.system(size: 52, weight: .bold))
-            Text("Add-ons bring catalogs and sources into Orivio. Cinemeta and OpenSubtitles are already installed — add more from your phone, or later in Settings → Content.")
+            Text("Add-ons bring catalogs and sources into Glass. Cinemeta and OpenSubtitles are already installed — add more from your phone, or later in Settings → Content.")
                 .textStyle(.body, color: Palette.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 900)

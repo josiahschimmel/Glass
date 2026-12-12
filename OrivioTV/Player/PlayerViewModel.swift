@@ -1,6 +1,5 @@
 import SwiftUI
 import AVFoundation
-import KSPlayer
 
 enum PlayerOverlay: Equatable {
     case none, controls, pauseInfo, audio, subtitles, episodes, sources, speed, engine, info
@@ -46,7 +45,7 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: Engine
     private(set) var engine: PlaybackEngine?
-    @Published private(set) var engineKind: EngineKind = .native
+    @Published private(set) var engineKind: EngineKind = .aether
     @Published private(set) var engineState: EngineState = .preparing
     @Published private(set) var firstFrameShown = false
     @Published private(set) var currentTime: Double = 0
@@ -107,7 +106,6 @@ final class PlayerViewModel: ObservableObject {
     private var rebufferTask: Task<Void, Never>?
     private var nudgeTask: Task<Void, Never>?
     private var seekPlayWatch: Task<Void, Never>?
-    private var failedEngines: Set<EngineKind> = []
     /// §7.18 hybrid disk cache: the duration was handed over for this load.
     private var cacheDurationNoted = false
     private var lastCacheSpansAt = Date.distantPast
@@ -194,7 +192,9 @@ final class PlayerViewModel: ObservableObject {
     }
 
     var titleKey: String { video?.id ?? meta.id }
-    var isLive: Bool { request.isLive || meta.type == "tv" || meta.type == "channel" }
+    /// Live TV and sports channels set `request.isLive`. A series (`type == "tv"`)
+    /// is video-on-demand and stays seekable. LiveTVService already marks channels live.
+    var isLive: Bool { request.isLive || meta.type == "channel" }
     /// Sources shorter than 180 s are add-on notice clips ("link expired" videos).
     var isNoticeClip: Bool { duration > 0 && duration < 180 && !isLive }
     /// A catch-up recording from the TV guide: seekable, but not a title to track.
@@ -220,26 +220,14 @@ final class PlayerViewModel: ObservableObject {
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
-    /// Engine choice (§7.2). Auto: AVPlayer for MP4/HLS, FFmpeg for MKV & friends.
+    /// Every title, live channel, and sports stream uses AetherEngine.
     func chooseEngine() -> EngineKind {
-        let pref = settings.value.engine
-        let ext = containerExtension
-        if request.forceDemuxer {
-            decisions.log("engine", "FFmpeg", "demuxer-only stream (forced)")
-            return .ffmpeg
-        }
-        switch pref {
-        case .native: decisions.log("engine", "Native", "preference"); return .native
-        case .ffmpeg: decisions.log("engine", "FFmpeg", "preference"); return .ffmpeg
-        case .vlc: decisions.log("engine", "VLC", "preference"); return .vlc
-        case .auto, .external: break
-        }
-        if ["mp4", "m4v", "mov", "m3u8"].contains(ext) {
-            decisions.log("engine", "Native", "container .\(ext)")
-            return .native
-        }
-        decisions.log("engine", "FFmpeg", ext.isEmpty ? "unknown container" : "container .\(ext)")
-        return .ffmpeg
+        let why: String
+        if isLive { why = "Live TV / sports" }
+        else if meta.type == "recording" { why = "recording" }
+        else { why = "VOD" }
+        decisions.log("engine", "AetherEngine", "\(why): TrueHD 5.1.2 (.render(.l512)) and Dolby Vision Profile 7 → 8.1")
+        return .aether
     }
 
     var containerExtension: String {
@@ -252,128 +240,16 @@ final class PlayerViewModel: ObservableObject {
         return ""
     }
 
-    /// DV/Atmos preflight hints (§7.2): nil = don't probe; otherwise whether the
-    /// hint is about audio only (shorter probe budget, stricter acceptance).
-    func dvPreflightHint() -> (audioOnly: Bool, reason: String)? {
-        let pref = settings.value.engine
-        guard pref == .auto || pref == .ffmpeg, request.url.scheme?.hasPrefix("http") == true else { return nil }
-        guard settings.value.playbackMode != .compatibility, !failedEngines.contains(.dvDirect), !isLive else { return nil }
-        guard !["mp4", "m4v", "mov", "m3u8"].contains(containerExtension), !request.forceDemuxer else { return nil }
-        let footprint = Self.memoryFootprintMB()
-        guard footprint < 850 else { decisions.log("preflight", "skip", "memory \(footprint) MB"); return nil }
-        guard !DolbyMemory.isDeclined(meta.id) else { return nil }
-        let text = entry.stream.allText.lowercased()
-        let video = text.range(of: #"\b(dv|dovi|dolby)\b"#, options: .regularExpression) != nil && DisplayModeManager.shared.supportsDolbyVision
-        let audio = text.range(of: #"(atmos(?!phere)|joc|ddp|dd\+|e-?ac-?3|ec-?3|ac-?3|true-?hd)"#, options: .regularExpression) != nil
-        let remembered = DolbyMemory.isCapable(meta.id)
-        if video { return (false, "video DV tag") }
-        if audio { return (true, "Dolby audio tag") }
-        if remembered { return (true, "remembered Dolby title") }
-        return nil
-    }
-
-    /// Opens the right engine, running the DV/Atmos preflight first when hinted.
+    /// Opens AetherEngine. Profile 7 → 8.1 and TrueHD 5.1.2 are load options, not a second engine.
     private func openWithPreflight(url: URL, headers: [String: String], startAt: Double) {
-        guard let hint = dvPreflightHint() else {
-            openEngine(chooseEngine(), url: url, headers: headers, startAt: startAt)
-            return
-        }
-        decisions.log("preflight", "probe", hint.reason)
-        preflightTask?.cancel()
-        let token = UUID()
-        preflightToken = token
-        preflightTask = Task { [weak self] in
-            let probeURL = self?.cachedPlaybackURL(url, headers: headers) ?? url
-            let probe = await StreamProbe.inspect(url: probeURL.absoluteString, headers: headers, needsStyledASS: false,
-                                                  needsHDR10Plus: true, needsDolbyVision: true,
-                                                  timeoutSeconds: hint.audioOnly ? 3 : 5)
-            guard let self, !Task.isCancelled, self.preflightToken == token, self.request.url == url else { return }
-            if let config = await self.directEngineConfig(probe: probe, audioOnly: hint.audioOnly) {
-                guard self.preflightToken == token else { return }
-                self.openEngine(.dvDirect, url: url, headers: headers, startAt: startAt, dvConfig: config)
-            } else {
-                self.openEngine(self.chooseEngine(), url: url, headers: headers, startAt: startAt)
-            }
-        }
+        openEngine(chooseEngine(), url: url, headers: headers, startAt: startAt)
     }
 
-    /// The direct-engine decision from the header probe (the old app's DV-first rules).
-    private func directEngineConfig(probe: StreamProbeResult, audioOnly: Bool) async -> DVDirectConfig? {
-        let profile = probe.dvProfile ?? 0
-        let fidelity = settings.value.playbackMode == .maximumFidelity
-        // P7 → 8.1 conversion everywhere but the A8: the base layer alone plays
-        // genuinely dark (P7 carries brightness in the enhancement layer).
-        let p7ok = fidelity || !PerformanceProfile.isLowPower
-        var dvOK = profile == 0 || profile == 5 || profile == 8 || (profile == 7 && p7ok)
-        // P7 without conversion: play the HDR10 base layer when there is a Dolby
-        // bitstream to win; otherwise this would be a video change for nothing.
-        var baseLayerForAudio = false
-        if profile == 7, !p7ok, probe.hasBitstreamableDolby {
-            dvOK = true
-            baseLayerForAudio = true
-        }
-        // A DV feed never goes to a panel with no DV mode.
-        if profile > 0, !DisplayModeManager.shared.supportsDolbyVision, !baseLayerForAudio {
-            dvOK = false
-            decisions.log("preflight", "declined", "DV profile \(profile) but the display has no DV mode")
-        }
-        // Entered for audio alone with nothing tvOS can bitstream: FFmpeg decodes identically.
-        if audioOnly, !probe.hasBitstreamableDolby {
-            dvOK = false
-            decisions.log("preflight", "declined", "no E-AC-3/AC-3 track to bitstream")
-        }
-        // H.264 rides this engine only for a Dolby bitstream.
-        let videoUsable = probe.hasHEVC || (probe.hasAVC && probe.hasBitstreamableDolby)
-        if audioOnly, probe.durationSeconds > 0, !videoUsable { DolbyMemory.markDeclined(meta.id) }
-        // ≥ 180 s: a notice clip must not take the direct engine (its failover is a tier
-        // drop on the SAME source; the normal load's duration check moves to another link).
-        guard videoUsable, dvOK, probe.hasEligibleAudio, probe.durationSeconds >= 180 else {
-            decisions.log("preflight", "normal load", "profile=\(probe.dvProfile.map(String.init) ?? "none") HEVC=\(probe.hasHEVC) audio=\(probe.hasEligibleAudio) duration=\(Int(probe.durationSeconds))s")
-            return nil
-        }
-        // Configure + activate the session BEFORE reading the route: an inactive
-        // session reports 2 channels and would fold an Atmos rig to stereo.
-        AudioOutputCapability.configureForMoviePlayback()
-        await Task.detached(priority: .userInitiated) { try? AVAudioSession.sharedInstance().setActive(true) }.value
-        let memory = PlaybackMemory.get(titleKey)
-        var config = DVDirectConfig()
-        config.preferredAudioLanguage = settings.value.preferredAudioLanguage.isEmpty ? (memory.audioLanguage ?? "") : settings.value.preferredAudioLanguage
-        config.convertProfile7 = p7ok
-        config.downmixToStereo = !AudioOutputCapability.supportsMultichannel
-        config.forceHDR10 = baseLayerForAudio
-        config.streamNameSaysAtmos = entry.stream.allText.range(of: #"atmos(?!phere)"#, options: [.regularExpression, .caseInsensitive]) != nil
-        config.probe = probe
-        config.atmosPassthrough = settings.value.atmosPassthrough
-        decisions.log("engine", EngineKind.dvDirect.label,
-                      profile > 0 ? "Dolby Vision profile \(profile)\(profile == 7 ? (baseLayerForAudio ? " (base layer)" : " → 8.1") : "")" : (probe.hasBitstreamableDolby ? "Dolby audio bitstream" : "HEVC"))
-        return config
-    }
-
-    static func memoryFootprintMB() -> Int {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
-        let kr = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
-        }
-        return kr == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : 0
-    }
-
-    private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double, dvConfig: DVDirectConfig? = nil) {
+    private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double) {
         preflightTask?.cancel()
         preflightToken = nil
         engine?.stop()
-        let e: PlaybackEngine
-        switch kind {
-        case .vlc: e = VLCEngine()
-        case .dvDirect:
-            if var dvConfig {
-                dvConfig.atmosSourceURL = url
-                e = DVDirectEngine(config: dvConfig)
-            } else {
-                e = KSEngine(kind: .ffmpeg)
-            }
-        case .native, .ffmpeg: e = KSEngine(kind: kind)
-        }
+        let e = AetherPlaybackEngine(isLive: isLive)
         e.delegate = self
         engine = e
         engineKind = e.kind
@@ -387,9 +263,8 @@ final class PlayerViewModel: ObservableObject {
         e.audioDelay = audioSync
         armWatchdog()
         objectWillChange.send()
+        _ = kind
     }
-
-    // MARK: - Tick
 
     private func startTick() {
         tickTimer?.invalidate()
@@ -495,24 +370,7 @@ final class PlayerViewModel: ObservableObject {
         guard !advancing else { return }
         saveProgress(transient: false)
         let resumeAt = max(currentTime, sessionFloor, pendingResume ?? 0)
-        // 1. Engine fallback for the same link: native ↔ FFmpeg, then VLC.
-        failedEngines.insert(engineKind)
-        let order: [EngineKind]
-        switch engineKind {
-        case .native: order = [.ffmpeg, .vlc]
-        case .ffmpeg: order = [.native, .vlc]
-        case .dvDirect: order = [.ffmpeg, .vlc]
-        case .vlc: order = []
-        }
-        if settings.value.engine == .auto || settings.value.engine == .external,
-           let next = order.first(where: { !failedEngines.contains($0) && !(($0 == .native) && !["mp4", "m4v", "mov", "m3u8", ""].contains(containerExtension)) }) {
-            decisions.log("fallback", next.label, "\(engineKind.label) failed: \(message)")
-            loadingStatus = "Trying \(next.label)…"
-            showToast("Switching to \(next.label)")
-            openEngine(next, url: request.url, headers: request.headers, startAt: resumeAt)
-            return
-        }
-        // 2. Link failover: same add-on, then same resolution, uncached last.
+        decisions.log("engine", "AetherEngine", "failed: \(message)")
         failOverToNextLink(message, at: resumeAt)
     }
 
@@ -542,7 +400,6 @@ final class PlayerViewModel: ObservableObject {
                 entry = e
                 request.url = resolved.url
                 request.headers = resolved.headers
-                failedEngines = []
                 pendingResume = resumeAt
                 isSwitchingSource = false
                 overlay = .none
@@ -573,7 +430,6 @@ final class PlayerViewModel: ObservableObject {
         introDismissed = false
         isFinished = false
         triedLinks = []
-        failedEngines = []
         sessionStart = Date()
         sessionFloor = 0
         let mem = PlaybackMemory.get(titleKey)
@@ -598,7 +454,6 @@ final class PlayerViewModel: ObservableObject {
             playNext(auto: false)
             return
         }
-        failedEngines = []
         openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: max(currentTime, sessionFloor))
     }
 
@@ -1080,9 +935,8 @@ final class PlayerViewModel: ObservableObject {
         if playing, isPaused { resume() } else if !playing, !isPaused { togglePlayPause() }
     }
 
-    /// The PiP window's mute button (the sample-feed engine has the only mute knob).
     func pipSetMuted(_ muted: Bool) {
-        (engine as? DVDirectEngine)?.setUserMuted(muted)
+        _ = muted
     }
 
     func stopPiP() { pip.stop() }
@@ -1146,7 +1000,6 @@ extension PlayerViewModel: PlaybackEngineDelegate {
             applyAudioLanguagePolicy()
             subtitles.rebuild()
             detectChapters()
-            if let k = e as? KSEngine { k.applyNativeTextStyle(settings.value) }
             refreshInfo()
         case .buffering:
             rebufferTask?.cancel()
@@ -1189,9 +1042,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         if isNoticeClip { decisions.log("notice", "clip", "\(Int(duration)) s — no progress saved") }
         scrobble("start")
         refreshInfo()
-        if case .ffmpeg = e.kind, videoInfo.isDolbyVision || audioInfo.codec?.contains("Dolby") == true { DolbyMemory.markCapable(meta.id) }
-        // The direct engine's own success is the claim that cannot be wrong.
-        if case .dvDirect = e.kind, audioInfo.output == "Dolby bitstream → HDMI" { DolbyMemory.markCapable(meta.id) }
+        if videoInfo.isDolbyVision || audioInfo.atmos != nil { DolbyMemory.markCapable(meta.id) }
         #if DEBUG
         // `-pipTest`: 10 s in, start Picture in Picture (device check; logs the outcome).
         if CommandLine.arguments.contains("-pipTest") {
@@ -1230,7 +1081,6 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                     guard let self else { return }
                     DebugLog.write("SEEKTEST after 6s time=\(self.currentTime) state=\(self.engineState) paused=\(self.isPaused) overlay=\(self.overlay)")
                     DebugLog.write("SEEKTEST audio now \(self.engine?.selectedAudio?.displayName ?? "-") · \(self.engine?.audioInfo.output ?? "-")")
-                    for line in (self.engine as? DVDirectEngine)?.probeLines ?? [] { DebugLog.write("SEEKTEST probe \(line)") }
                     for line in MediaCacheServer.shared.probeLines { DebugLog.write("SEEKTEST cache \(line)") }
                     DebugLog.write("SEEKTEST cacheSpans=\(self.cacheSpans.map { String(format: "%.2f-%.2f", $0.lowerBound, $0.upperBound) })")
                 }

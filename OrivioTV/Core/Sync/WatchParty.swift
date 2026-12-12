@@ -801,7 +801,7 @@ final class WatchPartyService: ObservableObject {
         var body: [String: Any] = [
             "p_device_id": deviceID,
             "p_display_name": profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "Orivio" : String(profile.name.prefix(40)),
+                ? "Glass" : String(profile.name.prefix(40)),
             "p_avatar_color": profile.avatarColorHex,
         ]
         if let url = profile.avatarURL, url.hasPrefix("https://"), url.count <= 512 {
@@ -812,7 +812,7 @@ final class WatchPartyService: ObservableObject {
 
     private func ready() async -> Bool {
         guard account.isSignedIn else {
-            errorText = "Sign in to Orivio to use Watch Party."
+            errorText = "Sign in to Glass to use Watch Party."
             return false
         }
         if !available { await refreshAvailability() }

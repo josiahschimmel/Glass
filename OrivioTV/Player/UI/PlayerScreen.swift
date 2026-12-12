@@ -1,5 +1,4 @@
 import SwiftUI
-import KSPlayer
 
 enum PlayerFocus: Hashable {
     case catcher
@@ -153,9 +152,6 @@ struct PlayerScreen: View {
             default: break
             }
             vm.requestedFocus = nil
-        }
-        .onChange(of: playerSettings.value) { _, s in
-            (vm.engine as? KSEngine)?.applyNativeTextStyle(s)
         }
     }
 

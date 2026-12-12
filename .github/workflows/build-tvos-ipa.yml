@@ -1,0 +1,27 @@
+name: Build tvOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unsigned-ipa:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Secrets stub
+        run: cp Secrets.example.swift OrivioTV/Secrets.swift
+
+      - name: Unsigned Release IPA
+        run: UNSIGNED=1 ./scripts/make-ipa.sh
+
+      - name: Upload Glass-tvOS-unsigned.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Glass-tvOS-unsigned.ipa
+          path: ipa_out/Glass-tvOS-unsigned.ipa
+          if-no-files-found: error

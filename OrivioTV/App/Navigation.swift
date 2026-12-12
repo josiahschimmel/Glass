@@ -42,8 +42,6 @@ enum StreamsMode: Hashable {
     case normal
     /// Always show the list, even with auto-select on.
     case manual
-    /// Auto-pick, then hand to Infuse.
-    case infuse
     case fromStart
     /// Continue Watching resume: re-scrape and auto-play the link matching what was last watched.
     case resume(fromStart: Bool)
@@ -117,37 +115,21 @@ struct PlaybackRequest: Identifiable {
 @MainActor
 final class PlayerPresenter: ObservableObject {
     static let shared = PlayerPresenter()
-    /// Live TV plays in this app's own player (channel up/down, the Channels
-    /// list, Start Over)…
+    /// VOD, Live TV, and sports all play here. AetherEngine is the only engine.
     @Published var request: PlaybackRequest?
-    /// …everything else in the Classic player (the old app's).
-    @Published var classicRequest: ClassicPlaybackRequest?
-    /// A Classic cover re-presented by Picture in Picture's restore (not a new start).
-    var classicRestoredID: UUID?
     /// The view model kept alive while Picture in Picture runs.
     var parkedModel: AnyObject?
 
-    /// Either player is on screen.
-    var isPresenting: Bool { request != nil || classicRequest != nil }
+    var isPresenting: Bool { request != nil }
 
     func present(_ r: PlaybackRequest) {
-        // Starting another playback stops Picture in Picture first.
         if let parked = parkedModel as? PlayerViewModel {
             parked.saveProgress(transient: false)
             parked.stopPiP()
             parked.teardown()
             parkedModel = nil
         }
-        if PiPHandoff.shared.isActive {
-            PiPHandoff.shared.viewModel?.pictureInPicture.stop()
-            PiPHandoff.shared.finish()
-            ClassicScrobbler.shared.stop()
-        }
-        if r.isLive || r.liveChannels != nil || r.meta.type == "tv" || r.meta.type == "channel" || r.meta.type == "recording" {
-            request = r
-        } else {
-            classicRequest = ClassicPlaybackRequest(r)
-        }
+        request = r
     }
 }
 

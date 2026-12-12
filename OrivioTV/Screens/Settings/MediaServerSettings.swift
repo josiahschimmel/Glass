@@ -112,7 +112,7 @@ private struct PlexServerPickerPage: View {
     @State private var status: [String: String] = [:]
 
     var body: some View {
-        SettingsGroup(footer: "Orivio tries the local address first, then remote, then Plex's relay.") {
+        SettingsGroup(footer: "Glass tries the local address first, then remote, then Plex's relay.") {
             ForEach(servers) { s in
                 SettingsRow(label: s.name, detail: "\(s.connections.count) address\(s.connections.count == 1 ? "" : "es")", value: status[s.id]) {
                     status[s.id] = "Connecting…"

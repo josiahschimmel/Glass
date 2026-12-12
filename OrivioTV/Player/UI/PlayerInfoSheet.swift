@@ -182,8 +182,8 @@ struct PlayerInfoSheet: View {
                 InfoRow(id: "speed", label: "Playback Speed", value: PlaybackSpeed.label(vm.speed), focus: focus) {
                     vm.openPicker(.speed, from: .info)
                 }
-                InfoRow(id: "pip", label: "Picture in Picture", value: vm.canPiP ? nil : "via Native engine", focus: focus) {
-                    if vm.canPiP { vm.startPiP() } else { vm.switchEngine(.native) }
+                InfoRow(id: "pip", label: "Picture in Picture", value: vm.canPiP ? nil : "Unavailable", focus: focus) {
+                    if vm.canPiP { vm.startPiP() }
                 }
             }
         }

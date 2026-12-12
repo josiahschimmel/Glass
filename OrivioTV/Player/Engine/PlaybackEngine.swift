@@ -1,18 +1,44 @@
 import UIKit
 import AVFoundation
-import KSPlayer
+import SwiftUI
 
+/// The only engine Glass builds. Older saved values are not this type; the
+/// settings enum (`EnginePreference`) still decodes them and playback ignores them.
 enum EngineKind: String, Codable, CaseIterable {
-    case native, ffmpeg, vlc, dvDirect
+    case aether
 
-    var label: String {
-        switch self {
-        case .native: return "Native"
-        case .ffmpeg: return "FFmpeg"
-        case .vlc: return "VLC"
-        case .dvDirect: return "Dolby Vision direct"
-        }
+    var label: String { "AetherEngine" }
+}
+
+/// A chapter on the title. Mapped from AetherEngine's `ChapterInfo`.
+struct Chapter: Equatable {
+    var start: TimeInterval
+    var end: TimeInterval
+    var title: String
+}
+
+/// One on-screen subtitle cue. The renderer reads these fields directly.
+final class SubtitlePart {
+    var start: TimeInterval
+    var end: TimeInterval
+    var origin: CGPoint = .zero
+    var canvasSize: CGSize = .zero
+    let text: NSAttributedString?
+    var image: UIImage?
+    var textPosition: TextPosition?
+
+    init(_ start: TimeInterval, _ end: TimeInterval, attributedString: NSAttributedString?) {
+        self.start = start
+        self.end = end
+        text = attributedString
     }
+}
+
+/// ASS-style placement. `verticalAlign` / `horizontalAlign` match the slots
+/// the subtitle layer already buckets cues into.
+struct TextPosition {
+    var verticalAlign: VerticalAlignment = .bottom
+    var horizontalAlign: HorizontalAlignment = .center
 }
 
 enum EngineState: Equatable {

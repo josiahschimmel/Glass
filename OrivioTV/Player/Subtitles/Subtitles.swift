@@ -1,6 +1,5 @@
 import UIKit
 import SwiftUI
-import KSPlayer
 
 enum SubtitleStyle {
     static let sizes: [Double] = [20, 24, 28, 32, 36, 42, 48, 56]
@@ -203,7 +202,7 @@ final class SubtitleController: ObservableObject {
     @Published private(set) var addonSubtitles: [AddonSubtitle] = []
     @Published private(set) var addonsLoaded = false
 
-    private var urlInfos: [String: URLSubtitleInfo] = [:]
+    private var urlInfos: [String: SidecarSubtitle] = [:]
     private var didAutoPick = false
     weak var engine: PlaybackEngine?
 
@@ -276,12 +275,8 @@ final class SubtitleController: ObservableObject {
         case .addon(let s):
             engine?.select(subtitle: nil)
             guard let url = URL(string: s.url) else { return }
-            if let vlc = engine as? VLCEngine, settings.fullStyledSubtitles {
-                vlc.addSubtitle(url: url, id: s.url, select: true)
-                return
-            }
             urlInfos.values.forEach { $0.isEnabled = false }
-            let info = urlInfos[s.url] ?? URLSubtitleInfo(subtitleID: s.url, name: s.lang, url: url, userAgent: HTTP.userAgent)
+            let info = urlInfos[s.url] ?? SidecarSubtitle(subtitleID: s.url, name: s.lang, url: url, userAgent: HTTP.userAgent)
             urlInfos[s.url] = info
             info.isEnabled = true
         }
@@ -310,5 +305,107 @@ final class SubtitleController: ObservableObject {
         AddonClient.subtitleCache.removeAll()
         await loadAddonSubtitles(meta: meta, video: video, filename: nil)
         if let again = choices.first(where: { $0.id == keep.id }) { select(again, settings: settings) }
+    }
+}
+
+/// OpenSubtitles / add-on sidecar (.srt, .vtt). Downloads once when enabled and
+/// answers `search(for:)` from the parsed cues. Embedded cues stay on AetherEngine.
+final class SidecarSubtitle {
+    var isEnabled: Bool = false {
+        didSet {
+            guard isEnabled, parts.isEmpty, !loading else { return }
+            loading = true
+            let url = downloadURL
+            let agent = userAgent
+            Task {
+                let parsed = await Self.load(url: url, userAgent: agent)
+                await MainActor.run {
+                    self.parts = parsed
+                    self.loading = false
+                }
+            }
+        }
+    }
+
+    private let downloadURL: URL
+    private let userAgent: String?
+    private var parts: [SubtitlePart] = []
+    private var loading = false
+
+    init(subtitleID: String, name: String, url: URL, userAgent: String?) {
+        self.downloadURL = url
+        self.userAgent = userAgent
+        _ = subtitleID
+        _ = name
+    }
+
+    func search(for time: TimeInterval) -> [SubtitlePart] {
+        parts.filter { $0.start <= time && time < $0.end }
+    }
+
+    private static func load(url: URL, userAgent: String?) async -> [SubtitlePart] {
+        var request = URLRequest(url: url)
+        if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+        guard let data = try? await URLSession.shared.data(for: request).0,
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return [] }
+        if text.contains("-->") { return parseTimed(text) }
+        return []
+    }
+
+    /// SRT and WebVTT. Times are `hh:mm:ss,mmm` or `hh:mm:ss.mmm`.
+    private static func parseTimed(_ text: String) -> [SubtitlePart] {
+        let body = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var parts: [SubtitlePart] = []
+        var start: TimeInterval?
+        var end: TimeInterval?
+        var lines: [String] = []
+        func flush() {
+            guard let start, let end, end > start else { lines = []; return }
+            let cue = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cue.isEmpty {
+                parts.append(SubtitlePart(start, end, attributedString: NSAttributedString(string: stripTags(cue))))
+            }
+            lines = []
+        }
+        for raw in body.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            if line.hasPrefix("WEBVTT") || line.hasPrefix("NOTE") || line.hasPrefix("STYLE") || line.hasPrefix("X-TIMESTAMP") { continue }
+            if let times = times(in: line) {
+                flush()
+                start = times.0
+                end = times.1
+                lines = []
+            } else if line.isEmpty {
+                flush()
+                start = nil
+                end = nil
+            } else if start != nil, Int(line) == nil {
+                lines.append(line)
+            }
+        }
+        flush()
+        return parts
+    }
+
+    private static func times(in line: String) -> (TimeInterval, TimeInterval)? {
+        let pieces = line.components(separatedBy: "-->")
+        guard pieces.count == 2, let a = stamp(pieces[0]), let b = stamp(pieces[1]) else { return nil }
+        return (a, b)
+    }
+
+    private static func stamp(_ raw: String) -> TimeInterval? {
+        let token = raw.trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
+        let clock = token.replacingOccurrences(of: ",", with: ".")
+        let bits = clock.split(separator: ":").map(String.init)
+        guard bits.count == 2 || bits.count == 3 else { return nil }
+        let seconds = Double(bits.last ?? "") ?? -1
+        let minutes = Double(bits[bits.count - 2]) ?? -1
+        let hours = bits.count == 3 ? (Double(bits[0]) ?? -1) : 0
+        guard hours >= 0, minutes >= 0, seconds >= 0 else { return nil }
+        return hours * 3600 + minutes * 60 + seconds
+    }
+
+    private static func stripTags(_ text: String) -> String {
+        text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
     }
 }

@@ -1,5 +1,7 @@
 # Orivio TV (Apple TV / tvOS) — Complete Engineering Handoff
 
+> Historical Orivio notes. The project is now Glass: `Glass.xcodeproj`, scheme `Glass`, bundle id `com.josiahschimmel.glass`. Live status is `HANDOFF.md`. Build commands below still say `OrivioTV`.
+
 > **Purpose of this file.** This is the full working context for the Orivio TV tvOS app,
 > written so a new assistant (or a new engineer) can pick the project up cold and be
 > productive without re-deriving anything. It covers the repository and GitHub setup, the

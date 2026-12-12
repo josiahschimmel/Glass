@@ -39,7 +39,7 @@ enum AccentChoice: String, Codable, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .systemWhite: return "System White"
-        case .orivioPurple: return "Orivio Purple"
+        case .orivioPurple: return "Glass"
         default: return rawValue.capitalized
         }
     }
@@ -177,20 +177,6 @@ enum VideoScaling: String, Codable, CaseIterable, Identifiable {
     var label: String { rawValue.capitalized }
 }
 
-enum ExternalPlayerApp: String, Codable, CaseIterable, Identifiable {
-    case infuse, vlc, nplayer, vidhub, senplayer
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .infuse: return "Infuse"
-        case .vlc: return "VLC"
-        case .nplayer: return "nPlayer"
-        case .vidhub: return "VidHub"
-        case .senplayer: return "SenPlayer"
-        }
-    }
-}
-
 struct PlayerSettings: SettingsModel {
     // Auto-play
     var autoPlayNextEpisode = true
@@ -228,9 +214,6 @@ struct PlayerSettings: SettingsModel {
     var hybridCache = true
     var atmosPassthrough = true
     var videoScaling: VideoScaling = .normal
-    var externalPlayer: ExternalPlayerApp = .infuse
-    var externalForwardSubtitles = true
-    var externalSendSeason = true
     // Content
     var parentalGuide = true
     // Trailers: -1 = off

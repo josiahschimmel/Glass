@@ -852,11 +852,6 @@ struct DetailPage: View, Equatable {
             model.rememberReturnFocus(video: target.video)
             router.push(.streams(StreamsRequest(meta: meta, video: target.video, mode: .manual)))
         })
-        if ExternalPlayers.infuseInstalled {
-            items.append(.init(title: "Play in Infuse", systemImage: "arrow.up.forward.app") {
-                router.push(.streams(StreamsRequest(meta: meta, video: target.video, mode: .infuse)))
-            })
-        }
         if let cid = model.enrichment?.collectionID, let name = model.enrichment?.collectionName {
             items.append(.init(title: "Go to Collection", systemImage: "square.stack") {
                 router.push(.tmdbCollection(cid, name))
@@ -935,7 +930,7 @@ struct DetailPage: View, Equatable {
     }
 }
 
-/// Hold on Play (only when auto-select is on): Play Manually · Play in Infuse.
+/// Hold on Play (only when auto-select is on): Play Manually.
 /// The capsule's ≥ 260 pt width keeps tvOS from silently refusing the menu.
 struct PlayHoldMenu: ViewModifier {
     let enabled: Bool
@@ -951,11 +946,6 @@ struct PlayHoldMenu: ViewModifier {
                     router.push(.streams(StreamsRequest(meta: meta, video: video, mode: .manual)))
                 } label: {
                     Label("Play Manually", systemImage: "list.bullet")
-                }
-                if ExternalPlayers.infuseInstalled {
-                    Button { router.push(.streams(StreamsRequest(meta: meta, video: video, mode: .infuse))) } label: {
-                        Label("Play in Infuse", systemImage: "arrow.up.forward.app")
-                    }
                 }
             }
         } else {

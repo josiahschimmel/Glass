@@ -41,12 +41,12 @@ private struct AccountSettings: View {
     }
 
     var body: some View {
-        SettingsGroup(header: "Orivio account",
+        SettingsGroup(header: "Glass account",
                       footer: hub.lastError.map { "Last error: \($0)" }
                         ?? (hub.isSignedIn ? "Profiles, add-ons, library, progress, watched, collections and settings sync with your other devices."
-                                           : "Sign in to sync with the Orivio app on your other devices.")) {
+                                           : "Sign in to sync profiles, add-ons, library, and progress across your devices.")) {
             if hub.isSignedIn {
-                SettingsRow(label: "Signed in", value: hub.accountEmail ?? "Orivio account") {}
+                SettingsRow(label: "Signed in", value: hub.accountEmail ?? "Glass account") {}
                 SettingsRow(label: "Sync Now", value: syncValue) { Task { await hub.syncNow() } }
             } else if account.isConfigured {
                 SettingsRow(label: "Sign In with QR Code", icon: "qrcode") {
@@ -57,7 +57,7 @@ private struct AccountSettings: View {
                     nav.push("Sign In") { EmailSignInPage() }
                 }
             } else {
-                SettingsRow(label: "Orivio account", value: "Not configured in this build") {}
+                SettingsRow(label: "Glass account", value: "Not configured in this build") {}
             }
         }
         SettingsGroup(header: "Profiles") {
@@ -82,7 +82,7 @@ private struct AccountSettings: View {
         if hub.isSignedIn {
             SettingsGroup {
                 SettingsRow(label: "Sign Out", destructive: true) {
-                    confirm = ConfirmAction(title: "Sign out of Orivio?", message: "This Apple TV stops syncing. Your data stays on the account.",
+                    confirm = ConfirmAction(title: "Sign out of Glass?", message: "This Apple TV stops syncing. Your data stays on the account.",
                                             button: "Sign Out") { hub.signOut() }
                 }
             }
@@ -96,7 +96,7 @@ private struct AccountSettings: View {
                     PhoneInputSheet(title: "Export Backup", prompt: "Download the file and keep it somewhere safe. It has no passwords or API keys.",
                                     exportFilename: LocalBackup.filename, exportText: LocalBackup.export()) { backup = nil }
                 case .restore:
-                    PhoneInputSheet(title: "Restore Backup", prompt: "Paste the contents of an Orivio backup file.", multiline: true) { text in
+                    PhoneInputSheet(title: "Restore Backup", prompt: "Paste the contents of a Glass backup file.", multiline: true) { text in
                         Task {
                             do {
                                 let r = try await LocalBackup.importBackup(text)
@@ -119,7 +119,7 @@ private struct QRSignInSheet: View {
     let onCancel: () -> Void
 
     var body: some View {
-        SignInSheet(title: "Sign In to Orivio", url: account.qrLogin?.webURL, code: account.qrLogin?.code,
+        SignInSheet(title: "Sign In to Glass", url: account.qrLogin?.webURL, code: account.qrLogin?.code,
                     status: account.errorMessage ?? account.qrLogin?.status ?? "Getting a code…", onCancel: onCancel)
     }
 }
@@ -239,7 +239,7 @@ private struct LinkBadgesGroup: View {
 
     var body: some View {
         SettingsGroup(header: "Link badges",
-                      footer: badges.lastStatus ?? "Badge packs come from Badger (nintle.github.io/Badger) — paste the pack's JSON link, or set one up in any Orivio app and sync it here.") {
+                      footer: badges.lastStatus ?? "Badge packs come from Badger (nintle.github.io/Badger) — paste the pack's JSON link, or set one up on another device and sync it here.") {
             SettingsRow(label: "Badge pack", value: badges.isConfigured ? "\(badges.filterCount) badges" : "None", action: {})
             TextEntryRow(label: badges.isConfigured ? "Replace from URL" : "Import from URL",
                          text: Binding(get: { badges.sourceURL }, set: { url in
@@ -250,7 +250,7 @@ private struct LinkBadgesGroup: View {
                          placeholder: "https://…/badges.json",
                          footer: "A Badger pack's JSON link. Pastebin and Gist page links work too.",
                          keyboard: .URL)
-            SettingsRow(label: working ? "Syncing…" : "Sync from Orivio account", icon: "arrow.triangle.2.circlepath") {
+            SettingsRow(label: working ? "Syncing…" : "Sync from Glass account", icon: "arrow.triangle.2.circlepath") {
                 guard !working else { return }
                 working = true
                 Task {
@@ -572,17 +572,11 @@ private struct PlaybackSettings: View {
                 }
             }
         }
-        SettingsGroup(header: "Player", footer: "Auto uses the Native engine for MP4/HLS and FFmpeg for everything else, falling back automatically.") {
-            PickerRow(label: "Playback engine", options: EnginePreference.allCases, selection: $player.value.engine, title: \.label)
+        SettingsGroup(header: "Player", footer: "Glass plays everything in AetherEngine: TrueHD Atmos as 5.1.2, Dolby Vision Profile 7 as 8.1.") {
             PickerRow(label: "Playback mode", options: PlaybackMode.allCases, selection: $player.value.playbackMode, title: \.label)
             ToggleRow(label: "Hybrid disk cache", isOn: $player.value.hybridCache)
             ToggleRow(label: "Dolby Atmos passthrough", isOn: $player.value.atmosPassthrough)
             PickerRow(label: "Video scaling", options: VideoScaling.allCases, selection: $player.value.videoScaling, title: \.label)
-        }
-        SettingsGroup(header: "External player", footer: "Used when the engine is External app, and from a source's hold menu.") {
-            PickerRow(label: "External player", options: ExternalPlayerApp.allCases, selection: $player.value.externalPlayer, title: \.label)
-            ToggleRow(label: "Forward subtitles", isOn: $player.value.externalForwardSubtitles)
-            ToggleRow(label: "Send the rest of the season", isOn: $player.value.externalSendSeason)
         }
         SettingsGroup(header: "Content & trailers") {
             ToggleRow(label: "Parental guide", isOn: $player.value.parentalGuide)
@@ -783,7 +777,7 @@ private struct AboutSettings: View {
                 .frame(width: 160, height: 160)
                 .background(RoundedRectangle(cornerRadius: 36, style: .continuous).fill(LinearGradient(
                     colors: [Color.hex("#7B5CFF"), Color.hex("#3E63DD")], startPoint: .topLeading, endPoint: .bottomTrailing)))
-            Text("Orivio TV").font(.system(size: 40, weight: .bold))
+            Text("Glass").font(.system(size: 40, weight: .bold))
             Text("Version \(version)").textStyle(.meta)
         }
         .frame(maxWidth: .infinity)
