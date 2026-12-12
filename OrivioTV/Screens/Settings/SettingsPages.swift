@@ -340,7 +340,10 @@ private struct StreamsSettings: View {
         SettingsGroup(header: "Manifest", footer: footer) {
             TextEntryRow(label: "Manifest URL",
                          detail: "One AIOStreams URL. Catalogs and streams come from this manifest.",
-                         text: Binding(get: { draft }, set: { draft = $0; Task { await save($0) } }),
+                         text: Binding(get: { draft }, set: { value in
+                             draft = value
+                             Task { await save(value) }
+                         }),
                          placeholder: AIOStreamsManifestURL.example,
                          footer: "Paste the manifest from aiostreams.fortheweak.cloud, or a LAN / Tailscale URL later. stremio:// links work.",
                          keyboard: .URL)
