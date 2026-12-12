@@ -9,13 +9,15 @@ enum DeepLinks {
         guard ["orivio", "stremio", bundleScheme].contains(scheme) else { return }
         let parts = ([url.host ?? ""] + url.pathComponents.filter { $0 != "/" }).map { $0.removingPercentEncoding ?? $0 }
 
-        // stremio://…/manifest.json → install add-on
+        // stremio://…/manifest.json → the one AIOStreams manifest.
         if url.absoluteString.contains("manifest.json") {
             Task {
-                let result = await AppStores.shared.addons.install(url.absoluteString)
+                let result = await AppStores.shared.addons.setSingleManifest(url.absoluteString)
                 switch result {
-                case .success(let a): ToastCenter.shared.show("Installed \(a.displayName)", systemImage: "puzzlepiece.extension.fill")
-                case .failure(let e): ToastCenter.shared.show("Couldn't install: \(e.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+                case .success(let saved):
+                    let host = URL(string: saved)?.host ?? "AIOStreams"
+                    ToastCenter.shared.show("AIOStreams set to \(host)", systemImage: "link")
+                case .failure(let e): ToastCenter.shared.show(e.localizedDescription, systemImage: "exclamationmark.triangle.fill")
                 }
             }
             return

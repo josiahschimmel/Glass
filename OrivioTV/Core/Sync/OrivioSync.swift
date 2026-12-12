@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 /// Orivio account sync (§9.1), wire-compatible with Android.
 ///
@@ -112,24 +113,41 @@ final class OrivioSync {
     /// Per-store chains run concurrently; each flushes its dirty flag before its pull.
     /// `light` (during playback): dirty flushes + progress/library/watched pulls only.
     func syncNow(light: Bool = false) async {
-        guard account.isSignedIn, !running else { return }
+        let plan = AccountSyncPlan.scopes(signedIn: account.isSignedIn, busy: running, light: light)
+        guard !plan.isEmpty else { return }
         running = true
         defer { running = false }
         let p = pid
         var errors: [Error] = []
         func run(_ body: @escaping () async throws -> Void) async { do { try await body() } catch { errors.append(error) } }
         await withTaskGroup(of: Void.self) { g in
-            if !light {
+            if plan.contains(.profiles) {
                 g.addTask { await run { try await self.chainProfiles() } }
+            }
+            if plan.contains(.addons) {
                 g.addTask { await run { try await self.chain(.addons, p, push: self.pushAddons, pull: self.pullAddons) } }
+            }
+            if plan.contains(.collections) {
                 g.addTask { await run { try await self.chain(.collections, p, push: self.pushCollections, pull: self.pullCollections) } }
+            }
+            if plan.contains(.homeCatalog) {
                 g.addTask { await run { try await self.chain(.homeCatalog, p, push: self.pushHomeCatalog, pull: self.pullHomeCatalog) } }
+            }
+            if plan.contains(.profileSettings) {
                 g.addTask { await run { try await self.chain(.profileSettings, p, push: self.pushSettingsBlob, pull: self.pullSettingsBlob) } }
+            }
+            if plan.contains(.providerCredentials) {
                 g.addTask { await run { try await self.chain(.providerCredentials, p, push: self.pushCredentials, pull: self.pullCredentials) } }
             }
-            g.addTask { await run { try await self.chain(.watchProgress, p, push: self.pushProgress, pull: self.pullProgress) } }
-            g.addTask { await run { try await self.chain(.watched, p, push: self.pushWatched, pull: self.pullWatched) } }
-            g.addTask { await run { try await self.chain(.library, p, push: self.pushLibrary, pull: self.pullLibrary) } }
+            if plan.contains(.watchProgress) {
+                g.addTask { await run { try await self.chain(.watchProgress, p, push: self.pushProgress, pull: self.pullProgress) } }
+            }
+            if plan.contains(.watched) {
+                g.addTask { await run { try await self.chain(.watched, p, push: self.pushWatched, pull: self.pullWatched) } }
+            }
+            if plan.contains(.library) {
+                g.addTask { await run { try await self.chain(.library, p, push: self.pushLibrary, pull: self.pullLibrary) } }
+            }
         }
         if let e = errors.first { report(e) } else { onError?(nil) }
     }

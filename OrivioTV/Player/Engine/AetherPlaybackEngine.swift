@@ -154,12 +154,16 @@ final class AetherPlaybackEngine: PlaybackEngine {
         if atmos { info.atmos = "Dolby Atmos" }
         switch core.audioDelivery {
         case .streamCopy:
+            info.delivery = "streamCopy"
             info.output = atmos ? "E-AC-3 JOC stream copy" : "Stream copy"
         case .bridged:
+            info.delivery = "bridged"
             info.output = atmos ? "5.1.2 PCM / Dolby MAT" : "PCM bridge"
         case .decoded:
+            info.delivery = "decoded"
             info.output = "PCM"
         case .playerManaged:
+            info.delivery = "playerManaged"
             info.output = "AVPlayer"
         case .none, .noAudioInSource, .droppedNoPipeline:
             info.output = nil

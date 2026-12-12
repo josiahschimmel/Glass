@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 // MARK: - Trakt (§9.2)
 
@@ -11,16 +12,28 @@ enum TraktSync {
 
     static func sync() async {
         let stores = AppStores.shared
-        guard stores.trakt.isSignedIn, !stores.trakt.needsReconnect, !running else { return }
+        let flags = stores.traktFlags.value
+        let jobs = TrackerSyncPlan.jobs(
+            signedIn: stores.trakt.isSignedIn,
+            needsReconnect: stores.trakt.needsReconnect,
+            busy: running,
+            flags: TrackerFlagsSnapshot(
+                history: flags.syncHistory,
+                continueWatching: flags.syncContinueWatching,
+                watchlist: flags.syncWatchlist,
+                ratings: flags.syncRatings,
+                scrobble: flags.scrobble
+            )
+        )
+        guard !jobs.isEmpty else { return }
         running = true
         defer { running = false }
-        let flags = stores.traktFlags.value
         do {
-            if flags.syncHistory { try await history() }
-            if flags.syncContinueWatching { try await playback() }
-            if flags.syncWatchlist { try await watchlist() }
-            if flags.syncRatings { try await ratings() }
-            try await dropped()
+            if jobs.contains(.history) { try await history() }
+            if jobs.contains(.continueWatching) { try await playback() }
+            if jobs.contains(.watchlist) { try await watchlist() }
+            if jobs.contains(.ratings) { try await ratings() }
+            if jobs.contains(.dropped) { try await dropped() }
             stores.trakt.lastSync = Date()
             stores.trakt.lastError = nil
         } catch {

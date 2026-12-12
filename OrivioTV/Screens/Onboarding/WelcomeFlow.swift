@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// §16.15 Onboarding: Welcome (slow poster mosaic) → Sign in (QR) → Add
-/// add-ons (from phone) → then the profile picker if needed (RootView).
+/// Welcome → Sign in (QR) → one AIOStreams manifest URL → profile picker.
 struct WelcomeFlow: View {
     let onDone: () -> Void
     @ObservedObject private var account = OrivioAccount.shared
@@ -10,10 +9,11 @@ struct WelcomeFlow: View {
     @State private var step: Step = .welcome
     @State private var posters: [String] = []
     @State private var fromPhone = false
-    @State private var installed = 0
+    @State private var manifest = ""
+    @State private var manifestStatus: String?
     @FocusState private var focus: String?
 
-    enum Step { case welcome, signIn, addons }
+    enum Step { case welcome, signIn, manifest }
 
     var body: some View {
         ZStack {
@@ -22,7 +22,7 @@ struct WelcomeFlow: View {
             switch step {
             case .welcome: welcome.transition(.opacity)
             case .signIn: signIn.transition(.opacity)
-            case .addons: addonsStep.transition(.opacity)
+            case .manifest: manifestStep.transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -30,11 +30,12 @@ struct WelcomeFlow: View {
         .animation(Motion.pageOpen, value: step)
         .task { await loadPosters() }
         .onChange(of: hub.isSignedIn) { _, signedIn in
-            if signedIn, step == .signIn { withAnimation { step = .addons } }
+            if signedIn, step == .signIn { withAnimation { step = .manifest } }
         }
         .fullScreenCover(isPresented: $fromPhone) {
-            PhoneInputSheet(title: "Add Add-ons", prompt: "Paste one or more add-on manifest URLs (one per line).", multiline: true) { text in
-                Task { installed += await addons.importURLs(text) }
+            PhoneInputSheet(title: "AIOStreams", prompt: "Paste your AIOStreams manifest URL.", multiline: false) { text in
+                manifest = text
+                Task { await saveManifest(text) }
             } onDone: { fromPhone = false }
         }
     }
@@ -55,7 +56,7 @@ struct WelcomeFlow: View {
                     .buttonStyle(PrimaryCapsuleStyle(minWidth: 320))
                     .focused($focus, equals: "signin")
                 }
-                Button("Continue Without Account") { step = .addons }
+                Button("Continue Without Account") { step = .manifest }
                     .buttonStyle(GlassCapsuleStyle(font: TypeStyle.button.font, horizontalPadding: 34, height: 64))
                     .focused($focus, equals: "skip")
             }
@@ -96,7 +97,7 @@ struct WelcomeFlow: View {
                 .frame(maxWidth: 760, alignment: .leading)
             }
             HStack(spacing: 24) {
-                Button("Skip for Now") { account.cancelQRLogin(); step = .addons }
+                Button("Skip for Now") { account.cancelQRLogin(); step = .manifest }
                     .buttonStyle(GlassCapsuleStyle(font: TypeStyle.button.font, horizontalPadding: 34, height: 64))
                 if account.errorMessage != nil {
                     Button("Get a New Code") { account.startQRLogin() }
@@ -107,30 +108,51 @@ struct WelcomeFlow: View {
         .onExitCommand { account.cancelQRLogin(); step = .welcome }
     }
 
-    private var addonsStep: some View {
+    private var manifestStep: some View {
         VStack(spacing: 26) {
-            Image(systemName: "puzzlepiece.extension.fill").font(.system(size: 60))
-            Text("Add add-ons?").font(.system(size: 52, weight: .bold))
-            Text("Add-ons bring catalogs and sources into Glass. Cinemeta and OpenSubtitles are already installed — add more from your phone, or later in Settings → Content.")
+            Image(systemName: "link").font(.system(size: 60))
+            Text("AIOStreams").font(.system(size: 52, weight: .bold))
+            Text("Paste one manifest URL. Glass uses it for catalogs and streams. OpenSubtitles stays on for English subtitles. You can point this at a LAN or Tailscale address later in Settings.")
                 .textStyle(.body, color: Palette.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 900)
-            if installed > 0 {
-                Text("Installed \(installed) add-on\(installed == 1 ? "" : "s") ✓").font(.system(size: 26, weight: .semibold)).foregroundStyle(Palette.positive)
+            TextField("https://aiostreams.fortheweak.cloud/…/manifest.json", text: $manifest)
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .font(.system(size: 28))
+                .frame(maxWidth: 860)
+            if let manifestStatus {
+                Text(manifestStatus).font(.system(size: 24, weight: .semibold))
             }
             HStack(spacing: 24) {
-                Button { fromPhone = true } label: { Label("Add from Phone", systemImage: "iphone") }
+                Button { fromPhone = true } label: { Label("Paste from Phone", systemImage: "iphone") }
                     .buttonStyle(PrimaryCapsuleStyle(minWidth: 320))
                     .focused($focus, equals: "phone")
-                Button(installed > 0 ? "Continue" : "Skip") { onDone() }
+                Button("Save") { Task { await saveManifest(manifest) } }
+                    .buttonStyle(GlassCapsuleStyle(font: TypeStyle.button.font, horizontalPadding: 40, height: 64))
+                Button("Skip") { onDone() }
                     .buttonStyle(GlassCapsuleStyle(font: TypeStyle.button.font, horizontalPadding: 40, height: 64))
             }
-            .padding(.top, 20)
+            .padding(.top, 12)
         }
         .padding(60)
         .frame(width: 1200)
         .background { GlassSurface(shape: RoundedRectangle(cornerRadius: 40, style: .continuous), dark: true) }
         .defaultFocus($focus, "phone")
+    }
+
+    private func saveManifest(_ raw: String) async {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { onDone(); return }
+        switch await addons.setSingleManifest(trimmed) {
+        case .success:
+            manifestStatus = "Saved"
+            fromPhone = false
+            onDone()
+        case .failure(let error):
+            manifestStatus = error.localizedDescription
+        }
     }
 
     private func loadPosters() async {

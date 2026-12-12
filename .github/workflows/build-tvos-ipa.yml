@@ -25,3 +25,50 @@ jobs:
           name: Glass-tvOS-unsigned.ipa
           path: ipa_out/Glass-tvOS-unsigned.ipa
           if-no-files-found: error
+
+  # Same runner as the IPA. The suite is GlassCore: no AetherEngine and no
+  # Apple TV hardware. xcodebuild runs it in an Apple TV simulator.
+  unit-tests:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: GlassCore tvOS unit tests
+        working-directory: Packages/GlassCore
+        run: |
+          set -euo pipefail
+          DEST=$(python3 - <<'PY'
+          import json, subprocess, sys
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          data = json.loads(raw)
+          picks = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "tvOS" not in runtime:
+                  continue
+              for device in devices:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if "Apple TV" not in name:
+                      continue
+                  picks.append((name, device["udid"], runtime))
+          if not picks:
+              sys.stderr.write(raw[:6000] + "\n")
+              sys.exit("no Apple TV simulator on this runner")
+          picks.sort(key=lambda item: (0 if "4K" in item[0] else 1, item[0]))
+          name, udid, runtime = picks[0]
+          print(f"platform=tvOS Simulator,id={udid}", file=sys.stderr)
+          print(f"platform=tvOS Simulator,id={udid}")
+          PY
+          )
+          echo "Using $DEST"
+          xcodebuild -list
+          xcodebuild test \
+            -scheme GlassCore \
+            -destination "$DEST" \
+            -derivedDataPath "${RUNNER_TEMP}/GlassCoreDerived" \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO

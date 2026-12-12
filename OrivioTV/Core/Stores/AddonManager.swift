@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 /// Installed add-ons per profile (order + enabled). Manifests are persisted
 /// zlib-compressed — one big catalog add-on is ~270 KB of JSON per profile.
@@ -43,6 +44,51 @@ final class AddonManager: ObservableObject, ProfileScoped {
     }
 
     var enabled: [InstalledAddon] { addons.filter(\.enabled) }
+
+    /// The catalog/stream manifest, when one is installed beside OpenSubtitles.
+    var streamManifestURL: String? {
+        addons.first { !DefaultAddons.isOpenSubtitles($0) }?.manifestURL
+    }
+
+    /// Saves the single AIOStreams URL. An empty string clears it. OpenSubtitles
+    /// stays installed either way. Other catalog and stream add-ons are removed
+    /// only after a URL parses and its manifest loads.
+    @discardableResult
+    func setSingleManifest(_ raw: String) async -> Result<String, Error> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            addons.removeAll { !DefaultAddons.isOpenSubtitles($0) }
+            ensureOpenSubtitles()
+            save()
+            lastError = nil
+            return .success("")
+        }
+        switch AIOStreamsManifestURL.parse(trimmed) {
+        case .failure(let error):
+            lastError = error.localizedDescription
+            return .failure(error)
+        case .success(let parsed):
+            let result = await install(parsed.normalized)
+            switch result {
+            case .failure(let error):
+                return .failure(error)
+            case .success(let installed):
+                let subs = addons.filter { DefaultAddons.isOpenSubtitles($0) && $0.manifestURL != installed.manifestURL }
+                addons = [installed] + subs
+                ensureOpenSubtitles()
+                save()
+                await refreshPlaceholders(force: false)
+                lastError = nil
+                return .success(parsed.normalized)
+            }
+        }
+    }
+
+    private func ensureOpenSubtitles() {
+        guard !addons.contains(where: DefaultAddons.isOpenSubtitles) else { return }
+        addons.append(InstalledAddon(manifestURL: DefaultAddons.openSubtitles,
+                                      manifest: .placeholder(name: "OpenSubtitles v3")))
+    }
 
     var streamAddons: [InstalledAddon] { enabled.filter { $0.manifest.provides("stream") } }
     var subtitleAddons: [InstalledAddon] { enabled.filter { $0.manifest.provides("subtitles") } }

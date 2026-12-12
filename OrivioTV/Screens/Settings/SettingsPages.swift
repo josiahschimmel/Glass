@@ -1,4 +1,5 @@
 import SwiftUI
+import GlassCore
 
 /// The root page of each category (§11).
 struct SettingsCategoryPage: View {
@@ -8,10 +9,8 @@ struct SettingsCategoryPage: View {
         VStack(alignment: .leading, spacing: 44) {
             switch category {
             case .account: AccountSettings()
+            case .streams: StreamsSettings()
             case .appearance: AppearanceSettingsPage()
-            case .home: HomeLayoutSettings()
-            case .content: ContentSettings()
-            case .integrations: IntegrationsSettings()
             case .playback: PlaybackSettings()
             case .subtitles: SubtitlesAudioSettings()
             case .trackers: TrackerSettings()
@@ -329,6 +328,66 @@ private struct HomeRowEditPage: View {
     }
 }
 
+// MARK: - AIOStreams
+
+private struct StreamsSettings: View {
+    @EnvironmentObject private var addons: AddonManager
+    @State private var draft = ""
+    @State private var saving = false
+    @State private var status: String?
+
+    var body: some View {
+        SettingsGroup(header: "Manifest", footer: footer) {
+            TextEntryRow(label: "Manifest URL",
+                         detail: "One AIOStreams URL. Catalogs and streams come from this manifest.",
+                         text: Binding(get: { draft }, set: { value in
+                             draft = value
+                             Task { await save(value) }
+                         }),
+                         placeholder: AIOStreamsManifestURL.example,
+                         footer: "Paste the manifest from aiostreams.fortheweak.cloud, or a LAN / Tailscale URL later. stremio:// links work.",
+                         keyboard: .URL)
+            SettingsRow(label: saving ? "Checking…" : "Use this manifest", value: status) {
+                guard !saving else { return }
+                Task { await save(draft) }
+            }
+        }
+        .onAppear {
+            if draft.isEmpty { draft = addons.streamManifestURL ?? "" }
+        }
+    }
+
+    private var footer: String {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "OpenSubtitles stays installed for English subtitles. Saving a URL replaces every other catalog and stream add-on."
+        }
+        switch AIOStreamsManifestURL.parse(trimmed) {
+        case .failure(let error):
+            return error.localizedDescription
+        case .success(let parsed):
+            switch parsed.kind {
+            case .fortheweak: return "AIOStreams on aiostreams.fortheweak.cloud. \(parsed.normalized)"
+            case .lan: return "LAN manifest. \(parsed.normalized)"
+            case .tailscale: return "Tailscale manifest. \(parsed.normalized)"
+            case .other: return "Custom host. \(parsed.normalized)"
+            }
+        }
+    }
+
+    private func save(_ raw: String) async {
+        saving = true
+        defer { saving = false }
+        switch await addons.setSingleManifest(raw) {
+        case .success(let saved):
+            status = saved.isEmpty ? "Cleared" : "Saved"
+            if !saved.isEmpty { draft = saved }
+        case .failure(let error):
+            status = error.localizedDescription
+        }
+    }
+}
+
 // MARK: - Content
 
 private struct ContentSettings: View {
@@ -366,9 +425,7 @@ private struct ContentSettings: View {
 private struct IntegrationsSettings: View {
     @EnvironmentObject private var tmdb: TMDBSettingsStore
     @EnvironmentObject private var mdblist: MDBListSettingsStore
-    @EnvironmentObject private var debrid: DebridStore
     @EnvironmentObject private var torrent: TorrentSettingsStore
-    @EnvironmentObject private var nav: SettingsNav
     @State private var torrentStatus: String?
 
     var body: some View {
@@ -384,12 +441,6 @@ private struct IntegrationsSettings: View {
             ToggleRow(label: "Use MDBList", isOn: $mdblist.value.enabled)
             TextEntryRow(label: "API key", text: $mdblist.value.apiKey, masked: true)
         }
-        SettingsGroup(header: "Debrid") {
-            SettingsRow(label: "Debrid services", value: debrid.value.hasAny ? debrid.value.configured.map(\.short).joined(separator: " · ") : "Not connected",
-                        chevron: true) {
-                nav.push("Debrid") { DebridSettingsPage() }
-            }
-        }
         MediaServerSettingsGroup()
         SettingsGroup(header: "P2P", footer: "Plays torrent sources through your TorrServer when no debrid service is connected.") {
             ToggleRow(label: "Use TorrServer", isOn: $torrent.value.enabled)
@@ -398,113 +449,6 @@ private struct IntegrationsSettings: View {
                 torrentStatus = "Testing…"
                 let url = torrent.value.serverURL
                 Task { torrentStatus = await TorrServerService.test(server: url) ? "Connected" : "Not responding" }
-            }
-        }
-    }
-}
-
-private struct DebridSettingsPage: View {
-    @EnvironmentObject private var debrid: DebridStore
-    @EnvironmentObject private var nav: SettingsNav
-    @State private var flow: DeviceFlow?
-    @State private var names: [DebridProvider: String] = [:]
-
-    var body: some View {
-        SettingsGroup(footer: "Sources from your preferred service are tried first.") {
-            ForEach(DebridProvider.allCases) { p in
-                SettingsRow(label: p.label, value: debrid.value.key(p) != nil ? (names[p] ?? "Connected") : "Not connected", chevron: true) {
-                    nav.push(p.label) { DebridProviderPage(provider: p, flow: $flow) }
-                }
-            }
-        }
-        if debrid.value.configured.count > 1 {
-            SettingsGroup {
-                PickerRow(label: "Preferred provider", options: debrid.value.configured, selection: $debrid.value.preferred, title: \.label)
-            }
-        }
-        Color.clear.frame(height: 1)
-            .task {
-                for p in debrid.value.configured {
-                    if let k = debrid.value.key(p), let n = await DebridService.validate(p, key: k) { names[p] = n }
-                }
-            }
-            .fullScreenCover(item: $flow) { f in
-                DeviceFlowSheet(flow: f) { f.cancel(); flow = nil }
-            }
-    }
-}
-
-private struct DebridProviderPage: View {
-    let provider: DebridProvider
-    @Binding var flow: DeviceFlow?
-    @EnvironmentObject private var debrid: DebridStore
-    @EnvironmentObject private var nav: SettingsNav
-    @State private var checking: String?
-
-    var body: some View {
-        let connected = debrid.value.key(provider) != nil
-        SettingsGroup(footer: footer) {
-            if provider == .realDebrid || provider == .allDebrid {
-                SettingsRow(label: connected ? "Reconnect with Code" : "Connect with Code", icon: "qrcode") { startDeviceFlow() }
-            }
-            TextEntryRow(label: "API key", text: Binding(get: { debrid.value.keys[provider.rawValue] ?? "" }, set: { v in
-                debrid.update { $0.keys[provider.rawValue] = v.isEmpty ? nil : v }
-                if !v.isEmpty { verify(v) }
-            }), masked: true)
-            if let checking { SettingsRow(label: "Status", value: checking) {} }
-        }
-        if connected {
-            SettingsGroup {
-                SettingsRow(label: "Disconnect", destructive: true) {
-                    debrid.update {
-                        $0.keys[provider.rawValue] = nil
-                        if provider == .realDebrid { $0.rdRefreshToken = nil; $0.rdClientID = nil; $0.rdClientSecret = nil }
-                    }
-                    nav.pop()
-                }
-            }
-        }
-    }
-
-    private var footer: String {
-        switch provider {
-        case .realDebrid: return "Sign in with a code at real-debrid.com/device, or paste your API token from real-debrid.com/apitoken."
-        case .premiumize: return "Paste your API key from premiumize.me/account."
-        case .torbox: return "Paste your API key from torbox.app/settings."
-        case .allDebrid: return "Sign in with a PIN at alldebrid.com/pin, or paste an API key."
-        }
-    }
-
-    private func verify(_ key: String) {
-        checking = "Checking…"
-        Task { checking = await DebridService.validate(provider, key: key).map { "Connected as \($0)" } ?? "Key not accepted" }
-    }
-
-    private func startDeviceFlow() {
-        let f = DeviceFlow(title: "Connect \(provider.label)")
-        flow = f
-        f.task = Task { @MainActor in
-            do {
-                if provider == .realDebrid {
-                    let code = try await DebridService.rdStartDeviceCode()
-                    f.url = code.verificationURL; f.code = code.userCode; f.status = "Waiting for you to approve…"
-                    let (access, refresh, cid, secret) = try await DebridService.rdPoll(code)
-                    debrid.update {
-                        $0.keys[DebridProvider.realDebrid.rawValue] = access
-                        $0.rdRefreshToken = refresh; $0.rdClientID = cid; $0.rdClientSecret = secret
-                    }
-                } else {
-                    let pin = try await DebridService.adStartPin()
-                    f.url = pin.userURL; f.code = pin.pin; f.status = "Waiting for you to approve…"
-                    let key = try await DebridService.adPoll(pin)
-                    debrid.update { $0.keys[DebridProvider.allDebrid.rawValue] = key }
-                }
-                flow = nil
-                ToastCenter.shared.show("\(provider.label) connected")
-                verify(debrid.value.key(provider) ?? "")
-            } catch is CancellationError {
-            } catch {
-                f.status = error.localizedDescription
             }
         }
     }
@@ -591,24 +535,19 @@ private struct PlaybackSettings: View {
 
 private struct SubtitlesAudioSettings: View {
     @EnvironmentObject private var player: PlayerSettingsStore
-    @State private var allLanguages = false
 
-    private var languages: [String] { allLanguages ? Languages.all : Languages.common }
+    private var languages: [String] { Languages.common }
 
     var body: some View {
         SettingsGroup(header: "Audio") {
             PickerRow(label: "Preferred language", options: languages, selection: $player.value.preferredAudioLanguage, title: Languages.name)
         }
-        SettingsGroup(header: "Subtitles") {
+        SettingsGroup(header: "Subtitles", footer: "Embedded tracks and OpenSubtitles are limited to English (en, eng, english).") {
+            SettingsRow(label: "Language", value: "English") {}
             ToggleRow(label: "On by default", isOn: $player.value.subtitlesOnByDefault)
-            PickerRow(label: "Preferred language", options: languages, selection: $player.value.subtitleLanguage, title: Languages.name)
-            PickerRow(label: "Secondary language", options: [nil] + languages.map { Optional($0) }, selection: $player.value.subtitleSecondaryLanguage) {
-                $0.map(Languages.name) ?? "None"
-            }
             ToggleRow(label: "Prefer forced subtitles", isOn: $player.value.preferForcedSubtitles)
-            ToggleRow(label: "Prefer add-on subtitles", isOn: $player.value.preferAddonSubtitles)
-            ToggleRow(label: "Full styled subtitles", detail: "ASS/SSA styling through the VLC engine", isOn: $player.value.fullStyledSubtitles)
-            ToggleRow(label: "Show all languages", isOn: $allLanguages)
+            ToggleRow(label: "Prefer add-on subtitles", detail: "OpenSubtitles when a file has no English embedded track", isOn: $player.value.preferAddonSubtitles)
+            ToggleRow(label: "Full styled subtitles", detail: "Keep ASS/SSA styling on screen", isOn: $player.value.fullStyledSubtitles)
         }
         SettingsGroup(header: "Style", footer: "Changes apply to captions right away, including during playback.") {
             PickerRow(label: "Size", options: SubtitleStyle.sizes, selection: $player.value.subtitleSize) { "\(Int($0)) pt" }

@@ -230,5 +230,13 @@ struct InstalledAddon: Codable, Hashable, Identifiable {
 enum DefaultAddons {
     static let cinemeta = "https://v3-cinemeta.strem.io/manifest.json"
     static let openSubtitles = "https://opensubtitles-v3.strem.io/manifest.json"
-    static let all = [cinemeta, openSubtitles]
+    /// New installs get OpenSubtitles only. Catalogs and streams come from the
+    /// one AIOStreams manifest in Settings.
+    static let all = [openSubtitles]
+
+    static func isOpenSubtitles(_ addon: InstalledAddon) -> Bool {
+        let url = addon.manifestURL.lowercased()
+        let id = addon.manifest.id.lowercased()
+        return url.contains("opensubtitles") || id.contains("opensubtitles")
+    }
 }

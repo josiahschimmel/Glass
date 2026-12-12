@@ -1,4 +1,5 @@
 import SwiftUI
+import GlassCore
 
 /// §7.10: scrim, "Swipe down for Info", title line + glyphs, the bar, times,
 /// the scrub HUD and the Subtitles/Audio popovers.
@@ -28,6 +29,7 @@ struct PlayerTransport: View {
             }
         }
         .frame(width: 1920, height: 1080, alignment: .topLeading)
+        .onAppear { vm.refreshInfo() }
     }
 
     // MARK: Scrim + hint
@@ -60,24 +62,51 @@ struct PlayerTransport: View {
 
     private var titleLine: some View {
         HStack(alignment: .bottom, spacing: 40) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(vm.meta.name)
                     .font(.system(size: 44, weight: .bold))
                     .foregroundStyle(.white)
-                    .lineLimit(2)
+                    .lineLimit(1)
                 if let v = vm.video {
                     Text(v.title.isEmpty ? v.seasonEpisodeCode : "\(v.seasonEpisodeCode) · \(v.title)")
                         .font(.system(size: 26, weight: .medium))
                         .foregroundStyle(.white.opacity(0.7))
                         .lineLimit(1)
                 }
+                if !formatBadges.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(formatBadges, id: \.self) { badge in
+                            Text(badge)
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background { Capsule().fill(.white.opacity(0.16)) }
+                                .overlay { Capsule().stroke(.white.opacity(0.35), lineWidth: 1) }
+                        }
+                    }
+                }
             }
             .shadow(color: .black.opacity(0.4), radius: 10)
             Spacer(minLength: 0)
             glyphs
         }
-        .frame(width: Self.barWidth, height: 160, alignment: .bottom)
-        .offset(x: Self.side, y: Self.barY - 30 - 160)
+        .frame(width: Self.barWidth, height: 210, alignment: .bottom)
+        .offset(x: Self.side, y: Self.barY - 24 - 210)
+    }
+
+    private var formatBadges: [String] {
+        let video = vm.videoInfo
+        let audio = vm.audioInfo
+        return PlaybackBadges.labels(PlaybackSignals(
+            dynamicRange: video.dynamicRange,
+            isDolbyVision: video.isDolbyVision,
+            dvProfile: video.dvProfile,
+            convertedToProfile81: video.output == "Dolby Vision Profile 8.1",
+            audioCodec: audio.codec,
+            atmos: audio.atmos != nil,
+            delivery: audio.delivery
+        ))
     }
 
     private var glyphs: some View {
@@ -88,6 +117,12 @@ struct PlayerTransport: View {
             GlyphButton(id: "audio", open: vm.overlay == .audio, focus: focus) {
                 SpectrumGlyph()
             } action: { toggle(.audio) }
+            GlyphButton(id: "speed", open: vm.overlay == .speed, focus: focus) {
+                Text(vm.speed == 1 ? "1×" : PlaybackSpeed.label(vm.speed))
+                    .font(.system(size: vm.speed == 1 ? 24 : 18, weight: .bold))
+            } action: {
+                vm.openPicker(.speed, from: vm.isPaused ? .pauseInfo : .controls)
+            }
             if vm.nextVideo != nil, !vm.isLive {
                 GlyphButton(id: "next", open: false, focus: focus) {
                     Image(systemName: "forward.end.fill").font(.system(size: 26, weight: .semibold))
@@ -354,10 +389,11 @@ struct TrackPopover: View {
         }
     }
 
-    /// The glyph's centre x (Subtitles is first of 2–3 glyphs at the right end).
+    /// The glyph's centre x. Subtitles, audio, then speed, then next when it is there.
     private var anchorX: CGFloat {
-        let count: CGFloat = vm.nextVideo != nil && !vm.isLive ? 3 : 2
-        let index: CGFloat = isAudio ? 1 : 0
+        let ids = ["subtitles", "audio", "speed"] + ((vm.nextVideo != nil && !vm.isLive) ? ["next"] : [])
+        let count = CGFloat(ids.count)
+        let index = CGFloat(ids.firstIndex(of: isAudio ? "audio" : "subtitles") ?? 0)
         let right = PlayerTransport.side + PlayerTransport.barWidth
         let firstCentre = right - (count * 62 + (count - 1) * 25) + 31
         return firstCentre + index * 87

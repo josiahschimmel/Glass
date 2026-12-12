@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 struct TraktTokens: Codable, Equatable {
     var accessToken: String
@@ -181,7 +182,7 @@ enum TraktService {
     }
 
     static func scrobbleBody(meta: MetaItem, video: MetaVideo?, progress: Double) -> [String: Any] {
-        var body: [String: Any] = ["progress": max(0, min(100, progress * 100))]
+        var body: [String: Any] = ["progress": ScrobblePolicy.clampedPercent(progress)]
         if let video, let s = video.season, let e = video.episode {
             body["show"] = ["ids": ids(for: meta)]
             body["episode"] = ["season": s, "number": e]
