@@ -98,6 +98,21 @@ struct ContinueWatchingItem: Identifiable, Hashable {
 
     var image: String? { meta.background ?? meta.poster }
 
+    // The resolved add-on metadata can have a different ID from the history row.
+    var storedShowID: String { id.split(separator: ":", maxSplits: 1).last.map(String.init) ?? meta.id }
+
+    @MainActor
+    func allowsActions(watched: WatchedStore, progress: ProgressStore) -> Bool {
+        !isNextUp || Self.eligible(video, showID: storedShowID, watched: watched, progress: progress)
+    }
+
+    @MainActor
+    static func eligible(_ video: MetaVideo?, showID: String, watched: WatchedStore, progress: ProgressStore) -> Bool {
+        NextUpEligibility.allowsActions(videoID: video?.id, showID: showID, season: video?.season,
+                                        episode: video?.episode, isWatched: { watched.isWatched($0) },
+                                        isFinished: { progress.progress(for: $0)?.isFinished == true })
+    }
+
     static func == (a: Self, b: Self) -> Bool {
         a.id == b.id && a.fraction == b.fraction && a.newEpisodes == b.newEpisodes &&
             a.video?.id == b.video?.id && a.meta == b.meta && a.caption == b.caption && a.upcoming == b.upcoming
@@ -193,7 +208,7 @@ enum ContinueWatchingBuilder {
                 for (show, meta) in fetched {
                     guard let meta else { failures.insert(show); continue }
                     guard let next = ContinueWatchingBuilder.nextEpisode(meta: meta, watched: stores.watched,
-                                                                         progress: stores.progress, home: home),
+                                                                         progress: stores.progress, home: home, nextUpShowID: show),
                           next.hasAired || home.showUnairedNextUp else { continue }
                     var m = meta.preview
                     if home.episodeThumbnails, let t = next.thumbnail { m.background = t }
@@ -207,12 +222,17 @@ enum ContinueWatchingBuilder {
             }
         }
 
-        // During a refresh keep focusable Next Up cards that are still eligible.
-        // Removed, dismissed and dropped shows leave immediately.
-        func provisional(retaining previous: [ContinueWatchingItem]) -> [ContinueWatchingItem] {
-            let kept = previous.filter { $0.isNextUp && candidates[$0.meta.id] != nil }
-            guard !kept.isEmpty else { return local }
-            return ContinueWatchingBuilder.merge(local, kept, dates: candidates, sort: revision.sort)
+        // Keep the focus target during a lookup, including a retryable failure.
+        // Only the on-screen row gets these cards. Removed or dismissed shows
+        // and successful lookups with no next episode leave the row.
+        func visible(retaining previous: [ContinueWatchingItem], merged: [ContinueWatchingItem]? = nil) -> [ContinueWatchingItem] {
+            let kept = previous.filter {
+                $0.isNextUp && candidates[$0.storedShowID] != nil
+                    && (merged == nil || retry.failedIDs.contains($0.storedShowID))
+            }
+            guard !kept.isEmpty else { return merged ?? local }
+            let confirmed = merged?.filter(\.isNextUp) ?? []
+            return ContinueWatchingBuilder.merge(local, confirmed + kept, dates: candidates, sort: revision.sort)
         }
     }
 
@@ -272,11 +292,12 @@ enum ContinueWatchingBuilder {
                               dates: [String: Date], sort: ContinueWatchingSort) -> [ContinueWatchingItem] {
         ContinueWatchingOrder.merge(local: local, nextUp: nextUp, streaming: sort == .streaming,
                                     titleID: { $0.meta.id },
-                                    date: { $0.progress?.updatedAt ?? dates[$0.meta.id] ?? .distantPast })
+                                    date: { $0.progress?.updatedAt ?? dates[$0.storedShowID] ?? .distantPast })
     }
 
     /// The next episode after the last finished one (or after the furthest, when enabled).
-    static func nextEpisode(meta: MetaItem, watched: WatchedStore, progress: ProgressStore, home: HomeSettings) -> MetaVideo? {
+    static func nextEpisode(meta: MetaItem, watched: WatchedStore, progress: ProgressStore, home: HomeSettings,
+                            nextUpShowID: String? = nil) -> MetaVideo? {
         let eps = meta.orderedEpisodes
         guard !eps.isEmpty else { return nil }
         var anchor: (Int, Int)?
@@ -292,7 +313,12 @@ enum ContinueWatchingBuilder {
             }
         }
         guard let (s, e) = anchor, let idx = eps.firstIndex(where: { $0.season == s && $0.episode == e }) else { return nil }
-        for v in eps[(idx + 1)...] where !watched.isWatched(v.id) { return v }
+        for v in eps[(idx + 1)...] where !watched.isWatched(v.id) {
+            if let nextUpShowID, !ContinueWatchingItem.eligible(v, showID: nextUpShowID, watched: watched, progress: progress) {
+                continue
+            }
+            return v
+        }
         return nil
     }
 

@@ -138,6 +138,13 @@ struct ContinueWatchingRow: View {
     let focus: HomeFocusModel
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var home: HomeSettingsStore
+    @EnvironmentObject private var watched: WatchedStore
+    @EnvironmentObject private var progress: ProgressStore
+
+    private func resumeIfEligible(_ item: ContinueWatchingItem) {
+        guard item.allowsActions(watched: watched, progress: progress) else { return }
+        PlayActions(router: router).resume(item)
+    }
 
     var body: some View {
         FocusRow(rowKey: "cw", title: "Continue Watching", items: items, spacing: 40,
@@ -148,11 +155,16 @@ struct ContinueWatchingRow: View {
                  }) { item, _ in
             let actions = PlayActions(router: router)
             let spoiler = home.value.hideSpoilers && item.isNextUp && item.fraction < 0.05
-            Button { actions.resume(item) } label: {
+            // Disabling the button itself would drop Siri Remote focus. Keep
+            // the same target and recheck the stores at the instant of input.
+            let enabled = item.allowsActions(watched: watched, progress: progress)
+            Button { resumeIfEligible(item) } label: {
                 ContinueWatchingCard(item: item, spoilerBlur: spoiler, showCountdown: home.value.upcomingCountdown)
+                    .opacity(enabled ? 1 : 0.55)
             }
             .buttonStyle(FlatCardStyle(lift: 1.06))
-            .onPlayPauseCommand { actions.resume(item) }
+            .accessibilityHint(enabled ? "" : "Updating next episode")
+            .onPlayPauseCommand { resumeIfEligible(item) }
             .modifier(ContinueWatchingHoldMenu(item: item,
                                                onPlayManually: { actions.playManually(item.meta, video: item.video) },
                                                onDetails: { actions.openDetail(item.meta) },

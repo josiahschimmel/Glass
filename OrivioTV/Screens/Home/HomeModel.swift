@@ -315,13 +315,13 @@ final class HomeModel: ObservableObject {
             recommendationCache.removeAll()
             if !recommendationRows.isEmpty { recommendationRows = [] }
         }
-        publishContinueWatching(build.provisional(retaining: sameProfile ? continueWatching : []))
+        publishContinueWatching(build.visible(retaining: sameProfile ? continueWatching : []))
 
         // The build only publishes on the main actor. A retry from any tab
         // updates every scope already observing this revision.
         cwSubscription = build.$merged.sink { [weak self, weak build] merged in
             guard let merged, let self, let build, self.cwBuild === build, build.isCurrent(stores) else { return }
-            self.publishContinueWatching(merged)
+            self.publishContinueWatching(build.visible(retaining: self.continueWatching, merged: merged))
             guard !build.retry.isRunning else { return }
             if self.scope == .all { TopShelfExporter.export(items: merged, stores: stores) }
             self.refreshAfterMerge(merged, stores: stores, build: build)
@@ -332,7 +332,7 @@ final class HomeModel: ObservableObject {
         let attempt = build.retry.retryCount
         Task { [weak self] in
             guard let self, build.isCurrent(stores, attempt: attempt) else { return }
-            await self.refreshRecommendations(stores: stores, build: build, attempt: attempt)
+            await self.refreshRecommendations(stores: stores, build: build, attempt: attempt, merged: merged)
 
             // Enrichment writes to the shared progress store. Let Home alone do
             // this once and apply the batch together after validating the inputs.
@@ -349,8 +349,12 @@ final class HomeModel: ObservableObject {
         }
     }
 
+    private func scoped(_ all: [ContinueWatchingItem]) -> [ContinueWatchingItem] {
+        all.filter { scope == .all || (scope == .shows) == ($0.meta.isSeries || $0.video != nil) }
+    }
+
     private func publishContinueWatching(_ all: [ContinueWatchingItem]) {
-        let items = all.filter { scope == .all || (scope == .shows) == ($0.meta.isSeries || $0.video != nil) }
+        let items = scoped(all)
         if items != continueWatching { continueWatching = items }
         if state == .failed, !items.isEmpty { state = .loaded }
     }
@@ -361,7 +365,8 @@ final class HomeModel: ObservableObject {
     private var recommendationCache: [String: (title: String, items: [MetaItem])] = [:]
 
     /// Up to two rows built from the most recently finished titles.
-    private func refreshRecommendations(stores: AppStores, build: ContinueWatchingBuilder.Build, attempt: Int) async {
+    private func refreshRecommendations(stores: AppStores, build: ContinueWatchingBuilder.Build, attempt: Int,
+                                        merged: [ContinueWatchingItem]) async {
         // Settings → Layout can switch these off ("… to Watch After …"); the
         // lookup below is a TMDB round-trip per finished title, so it is not
         // worth starting when the rows would not be shown.
@@ -379,7 +384,7 @@ final class HomeModel: ObservableObject {
         let recent = finished.sorted { $0.value.date > $1.value.date }
             .filter { scope.includes(type: $0.value.type) }
             .prefix(2)
-        let seen = Set(finished.keys).union(continueWatching.map(\.meta.id))
+        let seen = Set(finished.keys).union(scoped(merged).map(\.meta.id))
         var rows: [HomeRow] = []
         for (id, info) in recent {
             if recommendationCache[id] == nil {
