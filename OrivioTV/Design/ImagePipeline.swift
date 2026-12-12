@@ -10,13 +10,19 @@ final class ImagePipeline: @unchecked Sendable {
 
     private let cache = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private struct Request {
+        let target: URL
+        let maxPixel: CGFloat
+        let key: String
+    }
+    private var pending: [Request] = []
     private let lock = NSLock()
 
     init() {
         cache.totalCostLimit = PerformanceProfile.imageCacheBytes
         cache.countLimit = PerformanceProfile.imageCacheItems
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { [weak self] _ in
-            self?.cache.removeAllObjects()
+            self?.purge()
         }
     }
 
@@ -54,27 +60,54 @@ final class ImagePipeline: @unchecked Sendable {
         return nil
     }
 
-    func image(_ url: URL, maxPixel: CGFloat) async -> UIImage? {
+    private func request(_ url: URL, maxPixel: CGFloat) -> Request {
         let target = downloadURL(url, maxPixel: maxPixel)
-        let k = key(target, maxPixel)
-        if let hit = cache.object(forKey: k as NSString) { return hit }
-        // Look up and register in one critical section, so two cards asking for
-        // the same image at once share one download (they used to race).
-        let task: Task<UIImage?, Never> = lock.withLock {
-            if let existing = inFlight[k] { return existing }
-            let t = Task<UIImage?, Never>.detached(priority: .userInitiated) { [weak self] in
-                guard let data = try? await HTTP.data(target, timeout: 20) else { return nil }
-                guard let img = Self.downsample(data, maxPixel: maxPixel, trimBars: maxPixel >= 1900) else { return nil }
-                let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
-                self?.cache.setObject(img, forKey: k as NSString, cost: cost)
-                return img
-            }
-            inFlight[k] = t
-            return t
+        return Request(target: target, maxPixel: maxPixel, key: key(target, maxPixel))
+    }
+
+    func image(_ url: URL, maxPixel: CGFloat) async -> UIImage? {
+        let item = request(url, maxPixel: maxPixel)
+        // Visible work bypasses the queue. Awaiting an existing task also lets
+        // Swift escalate its priority without starting another download.
+        let (hit, task): (UIImage?, Task<UIImage?, Never>?) = lock.withLock {
+            if let cached = cache.object(forKey: item.key as NSString) { return (cached, nil) }
+            if let existing = inFlight[item.key] { return (nil, existing) }
+            pending.removeAll { $0.key == item.key }
+            return (nil, startLocked(item, priority: .userInitiated))
         }
-        let result = await task.value
-        lock.withLock { inFlight[k] = nil }
-        return result
+        if let task { return await task.value }
+        return hit
+    }
+
+    private func startLocked(_ item: Request, priority: TaskPriority) -> Task<UIImage?, Never> {
+        let task = Task<UIImage?, Never>.detached(priority: priority) { [weak self] in
+            defer { self?.finished(item.key) }
+            guard let data = try? await HTTP.data(item.target, timeout: 20),
+                  let img = Self.downsample(data, maxPixel: item.maxPixel, trimBars: item.maxPixel >= 1900) else { return nil }
+            let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
+            self?.cache.setObject(img, forKey: item.key as NSString, cost: cost)
+            return img
+        }
+        inFlight[item.key] = task
+        return task
+    }
+
+    private func finished(_ key: String) {
+        lock.withLock {
+            inFlight[key] = nil
+            startPrefetchIfIdleLocked()
+        }
+    }
+
+    /// Only one speculative transfer can compete with newly visible images.
+    private func startPrefetchIfIdleLocked() {
+        guard inFlight.isEmpty else { return }
+        while !pending.isEmpty {
+            let next = pending.removeFirst()
+            if cache.object(forKey: next.key as NSString) != nil { continue }
+            _ = startLocked(next, priority: .utility)
+            break
+        }
     }
 
     static func downsample(_ data: Data, maxPixel: CGFloat, trimBars: Bool = false) -> UIImage? {
@@ -139,10 +172,22 @@ final class ImagePipeline: @unchecked Sendable {
         return cg.cropping(to: CGRect(x: 0, y: top, width: w, height: h - top - bottom)) ?? cg
     }
 
-    func purge() { cache.removeAllObjects() }
+    func purge() {
+        lock.withLock { pending.removeAll() }
+        cache.removeAllObjects()
+    }
 
     func prefetch(_ urls: [URL], maxPixel: CGFloat) {
-        for u in urls.prefix(12) { Task.detached(priority: .utility) { _ = await self.image(u, maxPixel: maxPixel) } }
+        let requests = urls.prefix(12).map { request($0, maxPixel: maxPixel) }
+        lock.withLock {
+            // Recent screens take precedence. Bound the backlog across all callers.
+            for item in requests.reversed() where inFlight[item.key] == nil {
+                pending.removeAll { $0.key == item.key }
+                if cache.object(forKey: item.key as NSString) == nil { pending.insert(item, at: 0) }
+            }
+            if pending.count > 12 { pending.removeSubrange(12...) }
+            startPrefetchIfIdleLocked()
+        }
     }
 }
 
