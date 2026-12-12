@@ -27,9 +27,15 @@ struct TopShelfSnapshot: Codable {
         return try? JSONDecoder().decode(TopShelfSnapshot.self, from: data)
     }
 
-    func save() {
-        guard let url = Self.fileURL else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(self) { try? data.write(to: url, options: .atomic) }
+    func save() -> Bool {
+        guard let url = Self.fileURL else { return false }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(self)
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 }

@@ -49,12 +49,36 @@ final class StreamTraitsTests: XCTestCase {
     func testWrappedResolutionAndFilenameSizeOverride() {
         let t = StreamTraits(allText: "Atmosphere.72-\n0p.x264.WEBRip.DTS-HD 50 GB 👤5", name: nil,
                              videoSize: 1_342_177_280)
+        XCTAssertEqual(t.sizeBytes, 1_342_177_280)
         XCTAssertFalse(t.hasAtmos)
         XCTAssertTrue(t.hasDTS)
         XCTAssertEqual(t.resolution, "720p")
         XCTAssertEqual(t.resolutionTag, "720p")
         XCTAssertEqual(t.sourceScore(isLowPower: false), 153)
         XCTAssertEqual(t.sourceScore(isLowPower: true), 178)
+    }
+
+    func testFractionalBytesTruncateBeforeExactConversion() {
+        XCTAssertEqual(StreamTraits.byteCount(42.99), 42)
+        XCTAssertEqual(StreamTraits(allText: "1.1 MB", name: nil).sizeBytes, 1_153_433)
+        XCTAssertEqual(StreamTraits(allText: "Movie-2GB", name: nil).sizeBytes, 2_147_483_648)
+        XCTAssertEqual(StreamTraits(allText: "0 GB", name: nil).sizeBytes, 0)
+    }
+
+    func testOverflowingAndHugeSizesAreUnknown() {
+        // 2^23 TiB is 2^63 bytes, the first value beyond the signed range.
+        XCTAssertEqual(StreamTraits(allText: "8388607 TiB", name: nil).sizeBytes, 8_388_607 * Int64(1_099_511_627_776))
+        XCTAssertNil(StreamTraits(allText: "8388608 TiB", name: nil).sizeBytes)
+        XCTAssertNil(StreamTraits(allText: String(repeating: "9", count: 400) + " TB", name: nil).sizeBytes)
+        XCTAssertNil(StreamTraits.byteCount(.greatestFiniteMagnitude))
+    }
+
+    func testNonfiniteAndNegativeSizesAreUnknown() {
+        for bytes in [Double.infinity, -Double.infinity, Double.nan, -0.1] {
+            XCTAssertNil(StreamTraits.byteCount(bytes))
+        }
+        XCTAssertNil(StreamTraits(allText: "Size: -1 GB", name: nil).sizeBytes)
+        XCTAssertNil(StreamTraits(allText: "", name: nil, videoSize: -1).sizeBytes)
     }
 
     func testUncachedZeroSeedBluRay() {

@@ -45,7 +45,8 @@ public struct StreamTraits: Hashable, Sendable {
         static let lowResolution = compile(#"(480p|576p|\bsd\b)"#)
         static let dvd = compile(#"\b(dvd ?rip|dvd5|dvd9|dvd)\b"#)
         static let sd = compile(#"\bsd\b"#)
-        static let size = compile(#"(\d+(?:[.,]\d+)?)\s*(TB|GB|MB|GiB|MiB|TiB)"#, options: .caseInsensitive)
+        // Keep a leading minus for validation, but allow filename separators like "Movie-2GB".
+        static let size = compile(#"((?:(?<!\w)-)?\d+(?:[.,]\d+)?)\s*(TB|GB|MB|GiB|MiB|TiB)"#, options: .caseInsensitive)
         static let seeders = compile(#"👤\s*(\d+)"#)
 
         // The first matching rule wins even when it occurs later in the text.
@@ -118,7 +119,11 @@ public struct StreamTraits: Hashable, Sendable {
         hasDDP = matches(Pattern.ddp)
         hasTrueHD = lower.contains("truehd")
         hasDTS = matches(Pattern.dts)
-        sizeBytes = videoSize ?? Self.size(in: text, range: originalRange)
+        if let videoSize {
+            sizeBytes = videoSize >= 0 ? videoSize : nil
+        } else {
+            sizeBytes = Self.size(in: text, range: originalRange)
+        }
         if let match = Pattern.seeders.firstMatch(in: text, range: originalRange),
            let digits = Range(match.range(at: 1), in: text) {
             seeders = Int(text[digits])
@@ -143,7 +148,14 @@ public struct StreamTraits: Hashable, Sendable {
         guard let n = scanner.scanDouble() else { return nil }
         let unit = match.uppercased()
         let mult: Double = unit.contains("T") ? 1_099_511_627_776 : unit.contains("G") ? 1_073_741_824 : 1_048_576
-        return Int64(n * mult)
+        return byteCount(n * mult)
+    }
+
+    /// Provider hints and scaled size labels both arrive as doubles. Preserve
+    /// the original truncation of fractional bytes before checking the range.
+    public static func byteCount(_ bytes: Double) -> Int64? {
+        guard bytes.isFinite, bytes >= 0 else { return nil }
+        return Int64(exactly: bytes.rounded(.towardZero))
     }
 
     public func sourceScore(isLowPower: Bool) -> Int {

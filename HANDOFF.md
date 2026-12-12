@@ -1,13 +1,22 @@
 # Glass v1 handoff
 
-## Follow-up PR 1 — Next Up recovery and stale cards
+## Follow-up PR 2 — Top Shelf refreshes and stream sizes
+
+Branch `codex/shelf-and-stream-size` from `main` at `720a8f1`. See the [architect brief](https://github.com/josiahschimmel/Glass/pull/10#issuecomment-7661484316) and [clearance after #11](https://github.com/josiahschimmel/Glass/pull/10#issuecomment-7661733188).
+
+- `209de74` (F03) — `OrivioTV/Core/Shared/TopShelfSnapshot.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `Packages/GlassCore/Sources/GlassCore/TopShelfExportState.swift` and `Packages/GlassCore/Tests/GlassCoreTests/TopShelfExportStateTests.swift`. Compare full ordered items, profile and PIN status. The first empty snapshot clears the prior session. Successful writes, including PIN clears, update the stored comparison and notify tvOS. Only merged Continue Watching results are exported.
+- `f21aef3` (F04) — `OrivioTV/Core/Models/StreamModels.swift`, `Packages/GlassCore/Sources/GlassCore/StreamTraits.swift` and `Packages/GlassCore/Tests/GlassCoreTests/StreamTraitsTests.swift`. Validate both scaled text labels and numeric provider hints. Truncate fractional bytes before exact conversion to Int64.
+
+Wait for both CI checks and architect review. Leave draft #10 open until this follow-up merges. On a physical Apple TV with a working App Group, check an empty cold launch after a populated session, consecutive episodes at zero progress, artwork changes and PIN lock/unlock. S05, S09 and Wave 2 remain on hold.
+
+## Follow-up PR 1 — merged in `720a8f1`
 
 Branch `codex/next-up-recovery` from `main` at `7086fdb`. [Architect instructions](https://github.com/josiahschimmel/Glass/pull/10#issuecomment-7661484316). Keep draft #10 open as the planning record.
 
 - `95a873f` (F01) — `OrivioTV/Core/Services/MetaService.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `OrivioTV/Screens/Home/HomeView.swift`, `Packages/GlassCore/Sources/GlassCore/NextUpRetry.swift` and `Packages/GlassCore/Tests/GlassCoreTests/NextUpRetryTests.swift`. The three scopes share the initial build and up to two retries of missing metadata. Try Again bypasses the 45-second backoff. Normal refreshes respect it. Successful lookups with no next episode are complete.
 - `20259c9` (F02) — `OrivioTV/Core/Services/MetaService.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `OrivioTV/Screens/Home/HomeRows.swift`, `OrivioTV/Design/Components/HoldMenus.swift`, `Packages/GlassCore/Sources/GlassCore/NextUpEligibility.swift` and `Packages/GlassCore/Tests/GlassCoreTests/NextUpEligibilityTests.swift`. Retain a focusable card during refresh and check watched marks and finished progress before each action. Only confirmed merged items feed Top Shelf and recommendations.
 
-On Apple TV, simulate a failed lookup and recovery across tabs. Sync a watched episode with the card focused or the menu open. Check Select, Play/Pause, the hold menu and focus as the next episode arrives. Wait for both CI jobs and leave the merge for review. Only after this PR merges, branch from updated main for F03 and F04 in separate commits. S05, S09 and Wave 2 remain on hold.
+[PR #11](https://github.com/josiahschimmel/Glass/pull/11) passed [both CI checks](https://github.com/josiahschimmel/Glass/actions/runs/49037708535) and merged. On Apple TV, simulate a failed lookup and recovery across tabs. Sync a watched episode with the card focused or the menu open. Check Select, Play/Pause, the hold menu and focus as the next episode arrives.
 
 ## Speed audit PR C — merged in `7086fdb`
 

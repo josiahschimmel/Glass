@@ -20,7 +20,7 @@ struct StreamBehaviorHints: Codable, Hashable {
         let c = try decoder.container(keyedBy: AnyKey.self)
         bingeGroup = c.string(AnyKey("bingeGroup"))
         notWebReady = c.bool(AnyKey("notWebReady"))
-        if let n = c.double(AnyKey("videoSize")) { videoSize = Int64(n) }
+        videoSize = c.double(AnyKey("videoSize")).flatMap(StreamTraits.byteCount)
         filename = c.string(AnyKey("filename"))
         proxyHeaders = try? c.decodeIfPresent(StreamProxyHeaders.self, forKey: AnyKey("proxyHeaders"))
         videoHash = c.string(AnyKey("videoHash"))
