@@ -1,6 +1,6 @@
 # Glass v1 handoff
 
-Status: **Milestone 1 in progress** (steps 1–2 landed; steps 3–5 remain).
+Status: **Milestone 1 in progress** (steps 1–3 landed; steps 4–5 remain).
 
 Branch: `feat/glass-m1`  
 Base: `main` (`04f26d0697d80a2f1ef8ec4afce218ace9306c1f`)  
@@ -26,17 +26,19 @@ Update this file at the end of every step, including the new commit SHA.
 - `scripts/build.sh` and `scripts/make-ipa.sh` build `Glass.xcodeproj` / scheme `Glass` / `Glass.app`.
 - Commit: `25bd1efde1af9c4ff48ffa87201014db56968f62` (`rebrand: name the app Glass for Josiah's Apple TV`).
 
+### Step 3 — AetherEngine only
+
+- Local package `Packages/GlassPlayback` pins AetherEngine **exact `7.82.0`** with traits `.defaults`, `TrueHDObjectAudio`, and `DolbyVisionFelCurves`. It `@_exported import`s `AetherEngine`. The app does not link the `TrueHD` product.
+- `OrivioTV/Player/Engine/AetherPlaybackEngine.swift` is the only `PlaybackEngine`. Every `PlaybackRequest` (VOD movies and episodes, Live TV, sports, recordings) is presented on `PlayerScreen`. `isLive` is `request.isLive` or `meta.type == "channel"` — a series (`type == "tv"`) stays seekable. Live channels already set `isLive`.
+- Load options actually passed: `objectAudioRendering = .render(.l512)`, `foldsDolbyVisionFEL = true`, `dolbyVisionHandling = .automatic`, `panelPresentsDolbyVision = true`, `preferDualLayerDolbyVision = false`, `isLive`, `httpHeaders`.
+- Removed: `OrivioTV/ClassicPlayer/`, `OrivioTV/Player/Engine/KSEngine.swift`, `VLCEngine.swift`, `OrivioTV/Player/Engine/DV/`, `OrivioTV/Core/Services/ExternalPlayers.swift`, `Vendor/KSPlayer`, `Vendor/libdovi.xcframework`. Infuse / external-player settings and hold-menu actions are gone. `EnginePreference` cases stay so saved settings still decode; playback ignores them.
+- Local types that used to come from KSPlayer: `Chapter`, `SubtitlePart`, `TextPosition` in `PlaybackEngine.swift`. Add-on sidecars are `SidecarSubtitle` in `Subtitles.swift` (SRT/VTT). Scrub stills no longer decode with KSPlayer's FFmpeg; cached sets under `OrivioCache/scrub` still load.
+- tvOS deployment target is **17.4** in `project.yml` and `Glass.xcodeproj/project.pbxproj`.
+- This VM cannot compile Swift. `xcode-27` (step 4) is the first real build.
+- Commit: `37b653958e5a40005fc1e89be205b9a1712dfc1a` (`playback: play every title with AetherEngine 7.82.0`).
+
 ## Remaining — Milestone 1
 
-- [ ] **Step 3 — AetherEngine only.** Remove KSPlayer, VLCKit, `DVSampleEngine`
-  / `ClassicDVSampleEngine`, and external-player handoff. Depend on
-  AetherEngine `7.82.0` with traits `TrueHDObjectAudio` and
-  `DolbyVisionFelCurves` (LibTrueHD `3.2.1` comes in through that trait).
-  Load with `objectAudioRendering: .render(.l512)`, Profile 7 → 8.1 via
-  `foldsDolbyVisionFEL` (default true) and `panelPresentsDolbyVision = true`,
-  and E-AC-3 JOC on the AVPlayer HLS stream-copy path. Send VOD, Live TV, and
-  sports through that one engine. Update `project.yml` and the checked-in
-  `pbxproj` together.
 - [ ] **Step 4 — `xcode-27` unsigned `.ipa`.** Add
   `.github/workflows/build-tvos-ipa.yml` (`workflow_dispatch`, push to `main`,
   pull requests). `runs-on: xcode-27`, `UNSIGNED=1` /
@@ -118,9 +120,9 @@ FFmpeg stream index; `TrackInfo.isAtmos` is E-AC-3 JOC; TrueHD Atmos shows up on
 `videoRoute`, `nativePlayerLayer`, `currentAVPlayer`, `mediaChapters`
 (`ChapterInfo.startSeconds`).
 
-`TrackInfo` is not `KSPlayer`'s `Chapter`. The app's `Chapter` type today lives
-in KSPlayer (`start` / `end` / `title`). When KSPlayer is removed, define a
-Glass `Chapter` and map `ChapterInfo` into it.
+`Chapter` now lives in `OrivioTV/Player/Engine/PlaybackEngine.swift`
+(`start`, `end`, `title`) and is filled from `ChapterInfo.startSeconds` /
+`durationSeconds` / `name`.
 
 ### LibTrueHD `3.2.1`
 
@@ -131,22 +133,14 @@ Glass `Chapter` and map `ChapterInfo` into it.
   only when `TrueHDObjectAudio` is enabled. Do not add a second direct link to
   the `TrueHD` product (the binary would be linked twice).
 
-## How the app plays today (before step 3)
+## How the app plays today (after step 3)
 
-- `PlayerPresenter.present` sends live / channel / recording to `PlayerScreen`
-  (`PlayerViewModel` + `KSEngine` / `VLCEngine` / `DVDirectEngine`) and
-  everything else to `ClassicPlayer` (`ClassicPlayerViewModel`,
-  `ClassicDVSampleEngine`, `ClassicVLCEngine`, `ClassicAtmosHLS`).
-- KSPlayer is the local package `Vendor/KSPlayer`. VLCKit is the remote package
-  `vlckit-spm` product `VLCKitSPM`. `Vendor/libdovi.xcframework` feeds the
-  sample engines.
-- External handoff: `OrivioTV/Core/Services/ExternalPlayers.swift`,
-  `SettingsModels.externalPlayer`, Infuse rows in `DetailView.swift`.
-- `scripts/make-ipa.sh` already understands `UNSIGNED=1`
-  (`CODE_SIGNING_ALLOWED=NO`). After step 2 it packages `Glass.app` with
-  `com.josiahschimmel.glass`. Step 4 adds the Actions workflow and the
-  `Glass-tvOS-unsigned.ipa` artifact name.
-- There is no `.github/workflows` at the repo root yet (only vendor copies).
+- `PlayerPresenter.present` always sets `request`. `RootView` shows `PlayerScreen`. There is no Classic player.
+- `PlayerViewModel.openEngine` builds `AetherPlaybackEngine(isLive:)`. Failure moves to the next source link. There is no second engine.
+- `Packages/GlassPlayback` is the only playback package, next to vendored `YouTubeKit` (trailers).
+- Symbols the adapter calls, all confirmed on tag `7.82.0`: `AetherEngine()`, `bind(view:)`, `AetherPlayerView(frame:)`, `load(url:startPosition:options:)`, `play()`, `pause()`, `seek(to:)`, `setRate(_:)`, `stop()`, `selectAudioTrack(index:)`, `selectSubtitleTrack(index:)`, `clearSubtitle()`, `setAudioDelay(_:)`, `audioDelaySeconds`, `videoGravity`, `nativePlayerLayer`, `currentTime`, `duration`, `bufferedPosition`, `state`, `isBuffering`, `audioTracks`, `subtitleTracks`, `activeAudioTrackIndex`, `subtitleCues`, `mediaChapters`, `videoFormat`, `sourceDVProfile`, `sourceVideoCodecName`, `sourceVideoWidth`, `sourceVideoHeight`, `dolbyVisionConversion`, `audioDelivery`, `LoadOptions`, `ObjectAudioRendering.render`, `SpatialSpeakerLayout.l512`, `DolbyVisionHandling.automatic`, `DolbyVisionConversion.profile7ToProfile81`, `AudioDelivery.streamCopy` / `.bridged`, `TrackInfo.isAtmos` / `profile` / `trueHDAtmos`, `ChapterInfo`, `SubtitleCue`, `ExternalSubtitleTrack` (available; add-on files currently parse locally).
+- `scripts/make-ipa.sh` already understands `UNSIGNED=1` (`CODE_SIGNING_ALLOWED=NO`) and packages `Glass.app` / `com.josiahschimmel.glass`. Step 4 adds the Actions workflow and the artifact name `Glass-tvOS-unsigned.ipa`.
+- There is no `.github/workflows` at the repo root yet.
 
 ## Resume handoff prompt
 
@@ -157,12 +151,11 @@ Continue Glass v1 Milestone 1 on https://github.com/josiahschimmel/Glass, branch
 
 Read AGENTS.md and HANDOFF.md first. Stay inside Milestone 1. This machine is Linux with no Xcode; GitHub Actions runs-on: xcode-27 is the compile check. Do not guess AetherEngine or LibTrueHD APIs — the verified symbols are in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 
-Done: Step 1 (AGENTS.md, HANDOFF.md, 023160be7b2a028136100a8ef225fb758c7830ab) and Step 2 (rebrand, 25bd1efde1af9c4ff48ffa87201014db56968f62: Glass.xcodeproj, scheme Glass, bundle id com.josiahschimmel.glass).
+Done: Step 1 (023160be7b2a028136100a8ef225fb758c7830ab), Step 2 rebrand (25bd1efde1af9c4ff48ffa87201014db56968f62), Step 3 AetherEngine (37b653958e5a40005fc1e89be205b9a1712dfc1a). Playback is Packages/GlassPlayback (exact 7.82.0, traits TrueHDObjectAudio and DolbyVisionFelCurves) and OrivioTV/Player/Engine/AetherPlaybackEngine.swift. KSPlayer, VLCKit, ClassicPlayer, DVSampleEngine, and external-player handoff are removed. tvOS deployment target is 17.4.
 
 Next, in order, commit and push to feat/glass-m1 after each step, and update HANDOFF.md with files and SHAs:
 
-3. Remove KSPlayer, VLCKit, DVSampleEngine / ClassicDVSampleEngine, and external-player handoff. Integrate AetherEngine 7.82.0 with traits TrueHDObjectAudio and DolbyVisionFelCurves (LibTrueHD 3.2.1 via that trait, not a second product link). Load options: objectAudioRendering .render(.l512), foldsDolbyVisionFEL true, dolbyVisionHandling .automatic, panelPresentsDolbyVision true, isLive for Live TV and sports. Route VOD, Live TV, and sports through that one engine. Update project.yml and the checked-in pbxproj. Raise the tvOS deployment target to 17.4.
-4. Add .github/workflows/build-tvos-ipa.yml (workflow_dispatch, push to main, pull requests) on runs-on: xcode-27. Unsigned Release ipa via UNSIGNED=1 / CODE_SIGNING_ALLOWED=NO. Artifact Glass-tvOS-unsigned.ipa. Mark Milestone 1 complete in HANDOFF.md and refresh this prompt for Milestone 2 and for fixing CI compiler errors.
+4. Add .github/workflows/build-tvos-ipa.yml (workflow_dispatch, push to main, pull requests) on runs-on: xcode-27. Unsigned Release ipa via UNSIGNED=1 / CODE_SIGNING_ALLOWED=NO. Artifact Glass-tvOS-unsigned.ipa. Copy Secrets.example.swift to OrivioTV/Secrets.swift before the build (that file is gitignored and the target compiles it). Mark Milestone 1 complete in HANDOFF.md and refresh this prompt for Milestone 2 and for fixing CI compiler errors.
 5. Open a PR into main titled "Glass v1 — Milestone 1: Rebrand, AetherEngine 5.1.2, xcode-27 IPA CI, & Handoff Docs". Stop after the PR is open.
 
 Do not start Milestone 2 (AIOStreams URL, Settings trims, English-only OpenSubtitles, Stremio/Trakt verification, grid keyboard, Vortex HUD).
