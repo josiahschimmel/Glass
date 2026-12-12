@@ -6,6 +6,7 @@ Branch `codex/wave-1b` from `main` at `6d4328d`. Scope follows [the architect br
 
 - `eac4d73` (P2-01/05/06) — `PlayerViewModel.swift`, `AddonModels.swift` and `Languages.swift` remove obsolete preflight and scrobble state and unused helpers. The info sheet reports the current cache route.
 - `d9fbdf7` (P1-01/03) — GlassCore `AudioTrackRank.swift` and `AudioTrackRankTests.swift`, `PlayerViewModel.swift` and `AetherPlaybackEngine.swift` rank the available language candidates and refresh track information without an extra probe.
+- `18aebab` (P0-01/02) — `AetherPlaybackEngine.swift`, `PlayerViewModel.swift` and `PlayerViewModel+Flow.swift` handle rebuffer recovery and reopen completed titles at zero.
 
 ## PR 1a — merged in `6d4328d`
 
