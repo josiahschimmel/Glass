@@ -1,16 +1,14 @@
 import SwiftUI
 
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case account, appearance, home, content, integrations, playback, subtitles, trackers, about
+    case account, streams, appearance, playback, subtitles, trackers, about
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .account: return "Account"
+        case .streams: return "AIOStreams"
         case .appearance: return "Appearance"
-        case .home: return "Home & Layout"
-        case .content: return "Content"
-        case .integrations: return "Integrations"
         case .playback: return "Playback"
         case .subtitles: return "Subtitles & Audio"
         case .trackers: return "Trakt & SIMKL"
@@ -21,10 +19,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .account: return "person.crop.circle"
+        case .streams: return "link"
         case .appearance: return "circle.lefthalf.filled"
-        case .home: return "square.grid.2x2"
-        case .content: return "square.on.square"
-        case .integrations: return "arrow.left.arrow.right"
         case .playback: return "play.fill"
         case .subtitles: return "captions.bubble"
         case .trackers: return "checkmark.circle"

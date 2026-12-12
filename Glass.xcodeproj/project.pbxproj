@@ -30,6 +30,7 @@
 		32AF19C4C6357556EEC17091 /* CastService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F9BA917B20CC514DFDC28EB /* CastService.swift */; };
 		34F43A0B68157219C92569BA /* TopShelfSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57915924DC3840A757CD7EE3 /* TopShelfSnapshot.swift */; };
 		353F4BD65084C884A72125F3 /* GlassPlayback in Frameworks */ = {isa = PBXBuildFile; productRef = 4C595A0AAA5873BDB7D3A0FA /* GlassPlayback */; };
+		A1C0E0000000000000000003 /* GlassCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1C0E0000000000000000004 /* GlassCore */; };
 		3894DC495E23309B25253793 /* SettingsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8545E4DDA913FC87E62C910F /* SettingsModels.swift */; };
 		3AE0DA6B02A26B2D4CD72A30 /* PlayerViewModel+Flow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3591C2BCF8189D614DECE1A8 /* PlayerViewModel+Flow.swift */; };
 		3F3C91F02BD836E445790BE7 /* DeepLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A4ACC9F64D994CCF5754F6E /* DeepLinks.swift */; };
@@ -220,6 +221,7 @@
 		9BA1FA33DBEE5B1F8E474AAB /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		9C3D34D1DC8CE4D519E5D5F0 /* PhoneInputServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInputServer.swift; sourceTree = "<group>"; };
 		CFA2037D6C200F8E219BD175 /* GlassPlayback */ = {isa = PBXFileReference; lastKnownFileType = folder; name = GlassPlayback; path = Packages/GlassPlayback; sourceTree = SOURCE_ROOT; };
+		A1C0E0000000000000000002 /* GlassCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = GlassCore; path = Packages/GlassCore; sourceTree = SOURCE_ROOT; };
 		9CA01E5B5F2B455310635A9A /* YouTubeKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = YouTubeKit; path = Vendor/YouTubeKit; sourceTree = SOURCE_ROOT; };
 		9CA2E1DC6623EFAE372FDE28 /* OrivioTopShelf-Debug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "OrivioTopShelf-Debug.entitlements"; sourceTree = "<group>"; };
 		9E2DC49EA6B5B64599DED7A1 /* ProgressStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressStore.swift; sourceTree = "<group>"; };
@@ -282,6 +284,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				353F4BD65084C884A72125F3 /* GlassPlayback in Frameworks */,
+				A1C0E0000000000000000003 /* GlassCore in Frameworks */,
 				7BD75B51403B5DB50C8F014D /* YouTubeKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -424,6 +427,7 @@
 			isa = PBXGroup;
 			children = (
 				CFA2037D6C200F8E219BD175 /* GlassPlayback */,
+				A1C0E0000000000000000002 /* GlassCore */,
 				9CA01E5B5F2B455310635A9A /* YouTubeKit */,
 			);
 			name = Packages;
@@ -758,6 +762,7 @@
 			name = Glass;
 			packageProductDependencies = (
 				4C595A0AAA5873BDB7D3A0FA /* GlassPlayback */,
+				A1C0E0000000000000000004 /* GlassCore */,
 				AF80AB66BCDB4575470C9126 /* YouTubeKit */,
 			);
 			productName = Glass;
@@ -799,6 +804,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				DD7B508344E6068A42E32630 /* XCLocalSwiftPackageReference "Packages/GlassPlayback" */,
+				A1C0E0000000000000000001 /* XCLocalSwiftPackageReference "Packages/GlassCore" */,
 				4F81B6EDEB289261CCECC51B /* XCLocalSwiftPackageReference "Vendor/YouTubeKit" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -1448,6 +1454,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/GlassPlayback;
 		};
+		A1C0E0000000000000000001 /* XCLocalSwiftPackageReference "Packages/GlassCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/GlassCore;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 
@@ -1455,6 +1465,10 @@
 		4C595A0AAA5873BDB7D3A0FA /* GlassPlayback */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = GlassPlayback;
+		};
+		A1C0E0000000000000000004 /* GlassCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GlassCore;
 		};
 		AF80AB66BCDB4575470C9126 /* YouTubeKit */ = {
 			isa = XCSwiftPackageProductDependency;
