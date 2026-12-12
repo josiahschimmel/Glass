@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 /// Fans out to every enabled stream-capable add-on concurrently,
 /// each bounded by **Source search patience**. Results stream in as add-ons answer.
@@ -29,6 +30,34 @@ final class StreamSearch: ObservableObject {
     var onEntries: (([StreamEntry]) -> Void)?
     private var task: Task<Void, Never>?
     private var revision: UInt64 = 0
+
+    typealias Key = StreamSearchKey<InstalledAddon>
+    typealias Handoff = StreamSearchHandoff<Key, StreamSearch>
+    private var startedKey: Key?
+    var activeKey: Key? { task != nil && !isComplete ? startedKey : nil }
+
+    static func key(meta: MetaItem, video: MetaVideo?) -> Key {
+        let stores = AppStores.shared
+        return Key(titleID: meta.id, type: meta.isSeries ? "series" : meta.type, imdbID: meta.imdbID,
+                   videoID: video?.id, season: video?.season, episode: video?.episode,
+                   profile: ProfileScope.current, providers: stores.addons.streamAddons,
+                   patience: stores.player.value.sourceSearchPatience)
+    }
+
+    /// Called lazily by the destination's StateObject, once per presentation.
+    static func forSources(_ request: StreamsRequest) -> StreamSearch {
+        if let handoff = request.handoff,
+           let search = handoff.take(matching: key(meta: request.meta, video: request.video),
+                                     activeKey: { $0.activeKey }) {
+            return search
+        }
+        return StreamSearch(meta: request.meta, video: request.video)
+    }
+
+    /// A search adopted while running can finish between init and onAppear.
+    func alreadyStarted(for request: StreamsRequest) -> Bool {
+        task != nil && startedKey == Self.key(meta: request.meta, video: request.video)
+    }
 
     // Owned by one search. Include every input to the filtered list and avoid
     // publishing the memoized result back into the view that requested it.
@@ -65,12 +94,14 @@ final class StreamSearch: ObservableObject {
         skipped = []
         isComplete = false
         cachedList = nil
-        let stores = AppStores.shared
-        let patience = TimeInterval(stores.player.value.sourceSearchPatience)
+        let key = Self.key(meta: meta, video: video)
+        startedKey = key
+        let patience = TimeInterval(key.patience)
         task = Task { [weak self] in
             guard let self else { return }
             var meta = self.meta
             if meta.id.hasPrefix("tmdb:") { meta = await TMDBService.canonicalize(meta) }
+            guard !Task.isCancelled else { return }
             let type = meta.isSeries ? "series" : (meta.type == "tv" || meta.type == "channel" ? meta.type : "movie")
             let id: String
             if let v = self.video {
@@ -80,7 +111,7 @@ final class StreamSearch: ObservableObject {
                 id = meta.id
             }
             var targets: [InstalledAddon] = []
-            for addon in stores.addons.streamAddons {
+            for addon in key.providers {
                 if addon.manifest.handles("stream", type: type, id: id) { targets.append(addon) } else { self.skipped.append(addon.displayName) }
             }
             self.states = targets.map { AddonState(id: $0.manifestURL, name: $0.displayName, status: .searching) }

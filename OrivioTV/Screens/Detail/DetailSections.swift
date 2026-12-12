@@ -112,7 +112,7 @@ struct DetailSections: View {
                 .buttonStyle(BareFocusStyle())
                 .onPlayPauseCommand {
                     model.rememberReturnFocus(video: v)
-                    router.push(.streams(StreamsRequest(meta: meta, video: v, mode: .manual)))
+                    router.push(.streams(model.streamsRequest(video: v, mode: .manual)))
                 }
                 .modifier(EpisodeHoldMenu(meta: meta, video: v, autoSelectOn: autoSelectOn, isWatched: isWatched))
             }
@@ -135,7 +135,7 @@ struct DetailSections: View {
         let p = progress.progress(for: v.id)
         let mode: StreamsMode = (p?.isResumable ?? false) ? .resume(fromStart: false) : .normal
         model.rememberReturnFocus(video: v)
-        router.push(.streams(StreamsRequest(meta: meta, video: v, mode: mode)))
+        router.push(.streams(model.streamsRequest(video: v, mode: mode)))
     }
 
     // MARK: Trailers
@@ -209,7 +209,7 @@ struct DetailSections: View {
             let cards: [SourcePreviewItem] = model.previewSources.map { .init(id: $0.id, entry: $0) } + [.init(id: "all", entry: nil)]
             FocusRow(rowKey: "sources", title: "Sources", items: cards, spacing: 30) { item, _ in
                 Button {
-                    router.push(.streams(StreamsRequest(meta: meta, video: target, mode: .manual)))
+                    router.push(.streams(model.streamsRequest(video: target, mode: .manual)))
                 } label: {
                     Group {
                         if let e = item.entry {
@@ -462,8 +462,9 @@ struct EpisodeHoldMenu: ViewModifier {
         StableContextMenu(content: content, key: "\(video.id)|\(isWatched)|\(autoSelectOn)") {
             if autoSelectOn {
                 Button {
-                    DetailModelCache.shared.model(for: meta).rememberReturnFocus(video: video)
-                    router.push(.streams(StreamsRequest(meta: meta, video: video, mode: .manual)))
+                    let model = DetailModelCache.shared.model(for: meta)
+                    model.rememberReturnFocus(video: video)
+                    router.push(.streams(model.streamsRequest(video: video, mode: .manual)))
                 } label: {
                     Label("Play Manually", systemImage: "list.bullet")
                 }

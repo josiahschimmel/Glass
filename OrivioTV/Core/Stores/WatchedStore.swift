@@ -15,7 +15,10 @@ struct WatchedItem: Codable, Identifiable, Equatable {
 /// Watched marks (movies + episodes), per profile.
 @MainActor
 final class WatchedStore: ObservableObject, ProfileScoped {
-    @Published private(set) var items: [String: WatchedItem] = [:]
+    private(set) var itemsRevision: UInt64 = 0
+    @Published private(set) var items: [String: WatchedItem] = [:] {
+        didSet { itemsRevision &+= 1 }
+    }
     private(set) var removed = Tombstones()
     /// Shows considered "dropped" (Trakt) — excluded from Next Up.
     @Published var droppedShows: Set<String> = []

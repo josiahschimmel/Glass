@@ -184,7 +184,20 @@ final class DetailModel: ObservableObject {
         search.start()
     }
 
+    func streamsRequest(video: MetaVideo?, mode: StreamsMode) -> StreamsRequest {
+        var request = StreamsRequest(meta: meta, video: video, mode: mode)
+        guard let search = previewSearch, let key = search.activeKey,
+              key == StreamSearch.key(meta: meta, video: video) else { return request }
+        // Detach before the push. Detail's disappearance must not cancel the
+        // transferred work or keep receiving its batches.
+        search.onEntries = nil
+        previewSearch = nil
+        request.handoff = StreamSearch.Handoff(key: key, search: search)
+        return request
+    }
+
     func stopPreview() {
+        previewSearch?.onEntries = nil
         previewSearch?.cancel()
         // A search cut short may run again when the page is current again.
         previewSearch = nil

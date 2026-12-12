@@ -110,7 +110,7 @@ final class HomeModel: ObservableObject {
 
     private var fingerprint = ""
     private var loadTask: Task<Void, Never>?
-    private var cwTask: Task<Void, Never>?
+    private var cwBuild: ContinueWatchingBuilder.Build?
     private var refreshTimer: Timer?
 
     private var cacheURL: URL {
@@ -181,7 +181,10 @@ final class HomeModel: ObservableObject {
 
     func loadIfNeeded(stores: AppStores, force: Bool = false) {
         let fp = makeFingerprint(stores: stores)
-        if !force, fp == fingerprint, state == .loaded || isLoading { return }
+        if !force, fp == fingerprint, state == .loaded || isLoading {
+            refreshContinueWatching(stores: stores)
+            return
+        }
         fingerprint = fp
         load(stores: stores, force: force)
     }
@@ -302,25 +305,42 @@ final class HomeModel: ObservableObject {
     }
 
     func refreshContinueWatching(stores: AppStores) {
-        cwTask?.cancel()
-        cwTask = Task { [weak self] in
-            guard let scope = self?.scope else { return }
-            let all = await ContinueWatchingBuilder.build(progress: stores.progress, watched: stores.watched, home: stores.home.value)
-            let items = all.filter { scope == .all || (scope == .shows) == ($0.meta.isSeries || $0.video != nil) }
-            guard !Task.isCancelled, let self else { return }
-            if items != self.continueWatching { self.continueWatching = items }
-            if self.state == .failed, !items.isEmpty { self.state = .loaded }
-            // Enrich rows synced from other devices with missing art.
-            if stores.tmdb.value.enrichContinueWatching {
-                for item in items where item.meta.poster == nil && item.meta.background == nil {
-                    if let full = await MetaService.cachedShow(item.meta.id, type: item.meta.type), let p = item.progress {
-                        stores.progress.enrich(id: p.id, with: full)
-                    }
-                }
-            }
-            if scope == .all { TopShelfExporter.export(items: items, stores: stores) }
-            await self.refreshRecommendations(stores: stores)
+        let build = ContinueWatchingBuilder.build(stores: stores)
+        guard cwBuild !== build else { return }
+        let sameProfile = cwBuild?.revision.profile == build.revision.profile
+        cwBuild = build
+        if !sameProfile {
+            recommendationCache.removeAll()
+            if !recommendationRows.isEmpty { recommendationRows = [] }
         }
+        publishContinueWatching(build.provisional(retaining: sameProfile ? continueWatching : []))
+
+        Task { [weak self] in
+            let merged = await build.result.value
+            guard let self, self.cwBuild === build, build.isCurrent(stores) else { return }
+            self.publishContinueWatching(merged)
+            if self.scope == .all { TopShelfExporter.export(items: merged, stores: stores) }
+            await self.refreshRecommendations(stores: stores, build: build)
+
+            // Enrichment writes to the shared progress store. Let Home alone do
+            // this once and apply the batch together after validating the inputs.
+            guard self.scope == .all, build.isCurrent(stores), build.revision.tmdb.enrichContinueWatching else { return }
+            var updates: [(String, MetaItem)] = []
+            for item in merged where item.meta.poster == nil && item.meta.background == nil {
+                guard let progress = item.progress else { continue }
+                if let full = await MetaService.cachedShow(item.meta.id, type: item.meta.type) {
+                    updates.append((progress.id, full))
+                }
+                guard build.isCurrent(stores) else { return }
+            }
+            for (id, meta) in updates { stores.progress.enrich(id: id, with: meta) }
+        }
+    }
+
+    private func publishContinueWatching(_ all: [ContinueWatchingItem]) {
+        let items = all.filter { scope == .all || (scope == .shows) == ($0.meta.isSeries || $0.video != nil) }
+        if items != continueWatching { continueWatching = items }
+        if state == .failed, !items.isEmpty { state = .loaded }
     }
 
     // MARK: Picks after a finished title
@@ -329,7 +349,7 @@ final class HomeModel: ObservableObject {
     private var recommendationCache: [String: (title: String, items: [MetaItem])] = [:]
 
     /// Up to two rows built from the most recently finished titles.
-    func refreshRecommendations(stores: AppStores) async {
+    private func refreshRecommendations(stores: AppStores, build: ContinueWatchingBuilder.Build) async {
         // Settings → Layout can switch these off ("… to Watch After …"); the
         // lookup below is a TMDB round-trip per finished title, so it is not
         // worth starting when the rows would not be shown.
@@ -352,7 +372,9 @@ final class HomeModel: ObservableObject {
         for (id, info) in recent {
             if recommendationCache[id] == nil {
                 guard let meta = await MetaService.cachedShow(id, type: info.type) else { continue }
+                guard build.isCurrent(stores) else { return }
                 let items = await Self.picks(after: meta, stores: stores)
+                guard build.isCurrent(stores) else { return }
                 recommendationCache[id] = (Self.rowTitle(after: meta), items)
             }
             guard let (title, items) = recommendationCache[id] else { continue }
@@ -362,6 +384,7 @@ final class HomeModel: ObservableObject {
                                       numbered: false, supportsSkip: false)
             rows.append(HomeRow(descriptor: d, items: Array(fresh).map { $0.withPoster(banners: stores.home.value.posterBanners) }))
         }
+        guard build.isCurrent(stores) else { return }
         if rows.map(\.id) != recommendationRows.map(\.id) || rows.map(\.items.count) != recommendationRows.map(\.items.count) {
             recommendationRows = rows
         }

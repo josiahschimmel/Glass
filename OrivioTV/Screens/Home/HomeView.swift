@@ -309,6 +309,8 @@ struct HomeDataLifecycle: ViewModifier {
     @EnvironmentObject private var home: HomeSettingsStore
     @EnvironmentObject private var progress: ProgressStore
     @EnvironmentObject private var watched: WatchedStore
+    @EnvironmentObject private var tmdb: TMDBSettingsStore
+    @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var collections: CollectionsStore
     private var stores: AppStores { AppStores.shared }
 
@@ -324,11 +326,9 @@ struct HomeDataLifecycle: ViewModifier {
         .onReceive(NotificationCenter.default.publisher(for: .orivioProfileChanged)) { _ in model.retry(stores: stores) }
         .onChange(of: home.value) { _, _ in model.loadIfNeeded(stores: stores) }
         .onChange(of: collections.library) { _, _ in model.loadIfNeeded(stores: stores) }
-        // Live from Settings → Layout: the "… to Watch After …" rows appear or
-        // disappear without a relaunch (Home stays mounted behind Settings).
-        .onChange(of: home.value.afterWatchingRows) { _, _ in
-            Task { await model.refreshRecommendations(stores: stores) }
-        }
+        .onChange(of: watched.droppedShows) { _, _ in model.refreshContinueWatching(stores: stores) }
+        .onChange(of: tmdb.value) { _, _ in model.refreshContinueWatching(stores: stores) }
+        .onChange(of: profiles.active.pinEnabled) { _, _ in model.refreshContinueWatching(stores: stores) }
         .onChange(of: progress.entries.count) { _, _ in model.refreshContinueWatching(stores: stores) }
         .onChange(of: progress.removalRevision) { _, _ in model.refreshContinueWatching(stores: stores) }
         .onReceive(progress.$entries.debounce(for: .seconds(1.5), scheduler: RunLoop.main)) { _ in model.refreshContinueWatching(stores: stores) }

@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 /// Resolves full metadata for a title: add-on meta first (in the user's add-on
 /// order), then TMDB when a key is set.
@@ -36,14 +37,40 @@ enum MetaService {
     }
 
     /// Lightweight cached fetch used for Next Up / CW enrichment.
-    private static var showCache: [String: (MetaItem, Date)] = [:]
+    private struct ShowKey: Hashable {
+        let profile: Int
+        let type: String
+        let id: String
+        let manifests: [String]
+    }
+
+    private static var showCache: [ShowKey: (MetaItem, Date)] = [:]
+    private static var loading: [ShowKey: Task<MetaItem, Never>] = [:]
 
     static func cachedShow(_ id: String, type: String = "series") async -> MetaItem? {
-        if let (m, at) = showCache[id], Date().timeIntervalSince(at) < 3600 { return m }
-        let m = await fetch(MetaItem(id: id, type: type, name: ""))
-        guard !m.name.isEmpty else { return nil }
-        showCache[id] = (m, Date())
-        if showCache.count > 120 { showCache.removeAll() }
+        guard !Task.isCancelled else { return nil }
+        let key = ShowKey(profile: ProfileScope.current, type: type, id: id,
+                          manifests: AppStores.shared.addons.enabled.map(\.manifestURL))
+        if let (m, at) = showCache[key], Date().timeIntervalSince(at) < 3600 { return m }
+        // A new history revision may still need the exact same metadata. The
+        // producer owns cleanup so a cancelled waiter cannot discard its result.
+        let task: Task<MetaItem, Never>
+        if let existing = loading[key] {
+            task = existing
+        } else {
+            task = Task {
+                let m = await fetch(MetaItem(id: id, type: type, name: ""))
+                loading[key] = nil
+                if !m.name.isEmpty, key.profile == ProfileScope.current {
+                    if showCache.count >= 120 { showCache.removeAll() }
+                    showCache[key] = (m, Date())
+                }
+                return m
+            }
+            loading[key] = task
+        }
+        let m = await task.value
+        guard !Task.isCancelled, key.profile == ProfileScope.current, !m.name.isEmpty else { return nil }
         return m
     }
 }
@@ -70,13 +97,92 @@ struct ContinueWatchingItem: Identifiable, Hashable {
 
     var image: String? { meta.background ?? meta.poster }
 
-    static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.fraction == b.fraction && a.newEpisodes == b.newEpisodes && a.video?.id == b.video?.id }
+    static func == (a: Self, b: Self) -> Bool {
+        a.id == b.id && a.fraction == b.fraction && a.newEpisodes == b.newEpisodes &&
+            a.video?.id == b.video?.id && a.meta == b.meta && a.caption == b.caption && a.upcoming == b.upcoming
+    }
     func hash(into h: inout Hasher) { h.combine(id) }
 }
 
 @MainActor
 enum ContinueWatchingBuilder {
-    static func build(progress: ProgressStore, watched: WatchedStore, home: HomeSettings) async -> [ContinueWatchingItem] {
+    // Home, Movies and Shows project the same build. Replayed publisher values
+    // and separate debounce deadlines must not start another set of lookups.
+    struct Revision: Equatable {
+        let profile: Int
+        let progress: UInt64
+        let removals: Int
+        let watched: UInt64
+        let dropped: Set<String>
+        let sort: ContinueWatchingSort
+        let thumbnails: Bool
+        let furthest: Bool
+        let unaired: Bool
+        let recommendations: Bool
+        let banners: Bool
+        let pinned: Bool
+        let addons: [InstalledAddon]
+        let tmdb: TMDBSettings
+
+        @MainActor init(_ stores: AppStores) {
+            profile = ProfileScope.current
+            progress = stores.progress.entriesRevision
+            removals = stores.progress.removalRevision
+            watched = stores.watched.itemsRevision
+            dropped = stores.watched.droppedShows
+            let home = stores.home.value
+            sort = home.cwSort
+            thumbnails = home.episodeThumbnails
+            furthest = home.nextUpFromFurthest
+            unaired = home.showUnairedNextUp
+            recommendations = home.afterWatchingRows
+            banners = home.posterBanners
+            pinned = stores.profiles.active.pinEnabled
+            addons = stores.addons.enabled
+            tmdb = stores.tmdb.value
+        }
+    }
+
+    @MainActor
+    final class Build {
+        let revision: Revision
+        let local: [ContinueWatchingItem]
+        let candidates: [String: Date]
+        let created = Date()
+        let result: Task<[ContinueWatchingItem], Never>
+
+        init(revision: Revision, local: [ContinueWatchingItem], candidates: [String: Date],
+             result: Task<[ContinueWatchingItem], Never>) {
+            self.revision = revision
+            self.local = local
+            self.candidates = candidates
+            self.result = result
+        }
+
+        func isCurrent(_ stores: AppStores) -> Bool {
+            ContinueWatchingBuilder.current === self && revision == Revision(stores)
+        }
+
+        // During a refresh keep focusable Next Up cards that are still eligible.
+        // Removed, dismissed and dropped shows leave immediately.
+        func provisional(retaining previous: [ContinueWatchingItem]) -> [ContinueWatchingItem] {
+            let kept = previous.filter { $0.isNextUp && candidates[$0.meta.id] != nil }
+            guard !kept.isEmpty else { return local }
+            return ContinueWatchingBuilder.merge(local, kept, dates: candidates, sort: revision.sort)
+        }
+    }
+
+    private static var current: Build?
+
+    static func build(stores: AppStores) -> Build {
+        let revision = Revision(stores)
+        if let current, current.revision == revision, Date().timeIntervalSince(current.created) < 3600 {
+            return current
+        }
+        current?.result.cancel()
+        let progress = stores.progress
+        let watched = stores.watched
+        let home = stores.home.value
         var items: [ContinueWatchingItem] = []
         var seenShows = Set<String>()
         // 1. In-progress rows.
@@ -93,7 +199,7 @@ enum ContinueWatchingBuilder {
                                               isNextUp: false, newEpisodes: 0, upcoming: nil))
         }
         // 2. Next Up for shows whose last episode was finished.
-        var candidates: [(String, Date, String)] = []
+        var candidates: [(String, Date)] = []
         var byShow: [String: Date] = [:]
         for w in watched.items.values where w.season != nil {
             if let cur = byShow[w.metaID], cur >= w.watchedAt { continue }
@@ -106,45 +212,41 @@ enum ContinueWatchingBuilder {
         for (show, date) in byShow where !seenShows.contains(show) && !watched.droppedShows.contains(show) {
             if let dismissed = progress.dismissedNextUp[show], dismissed >= date { continue }
             if let at = progress.removed.ids[show], at >= date { continue }
-            candidates.append((show, date, "series"))
+            candidates.append((show, date))
         }
         candidates.sort { $0.1 > $1.1 }
         let limited = Array(candidates.prefix(32))
-        let metas = await withTaskGroup(of: (String, MetaItem?).self) { group -> [String: MetaItem] in
-            for (show, _, type) in limited { group.addTask { (show, await MetaService.cachedShow(show, type: type)) } }
-            var out: [String: MetaItem] = [:]
-            for await (id, m) in group { if let m { out[id] = m } }
-            return out
-        }
-        for (show, date, _) in limited {
-            guard let meta = metas[show], let next = nextEpisode(meta: meta, watched: watched, progress: progress, home: home) else { continue }
-            if !next.hasAired && !home.showUnairedNextUp { continue }
-            var m = meta.preview
-            if home.episodeThumbnails, let t = next.thumbnail { m.background = t }
-            let newCount = newEpisodeCount(meta: meta, watched: watched)
-            items.append(ContinueWatchingItem(id: "nu:\(show)", meta: m, video: next, progress: nil, isNextUp: true,
-                                              newEpisodes: newCount, upcoming: next.hasAired ? nil : next.countdownPill))
-            _ = date
-        }
-        // 3. Fill "+N" on in-progress shows we already have metas for.
-        for i in items.indices where !items[i].isNextUp && items[i].meta.isSeries {
-            if let m = metas[items[i].meta.id] { items[i].newEpisodes = newEpisodeCount(meta: m, watched: watched) }
-        }
-        // Sort.
-        let dateOf: (ContinueWatchingItem) -> Date = { item in
-            item.progress?.updatedAt ?? byShow[item.meta.id] ?? .distantPast
-        }
-        switch home.cwSort {
-        case .recent:
-            items.sort { dateOf($0) > dateOf($1) }
-        case .streaming:
-            items.sort { a, b in
-                let am = a.progress != nil, bm = b.progress != nil
-                if am != bm { return am }
-                return dateOf(a) > dateOf(b)
+        let dates = Dictionary(uniqueKeysWithValues: limited)
+        let local = items
+        let result = Task { @MainActor in
+            let fetched = await boundedConcurrentMap(limited, limit: 6) { candidate -> (String, MetaItem?) in
+                guard !Task.isCancelled else { return (candidate.0, nil) }
+                return (candidate.0, await MetaService.cachedShow(candidate.0))
             }
+            guard !Task.isCancelled, revision == Revision(stores) else { return local }
+            var suggestions: [ContinueWatchingItem] = []
+            for (show, meta) in fetched {
+                guard let meta, let next = nextEpisode(meta: meta, watched: watched, progress: progress, home: home) else { continue }
+                if !next.hasAired && !home.showUnairedNextUp { continue }
+                var m = meta.preview
+                if home.episodeThumbnails, let t = next.thumbnail { m.background = t }
+                let newCount = newEpisodeCount(meta: meta, watched: watched)
+                suggestions.append(ContinueWatchingItem(id: "nu:\(show)", meta: m, video: next, progress: nil,
+                                                       isNextUp: true, newEpisodes: newCount,
+                                                       upcoming: next.hasAired ? nil : next.countdownPill))
+            }
+            return merge(local, suggestions, dates: dates, sort: home.cwSort)
         }
-        return items
+        let build = Build(revision: revision, local: local, candidates: dates, result: result)
+        current = build
+        return build
+    }
+
+    private static func merge(_ local: [ContinueWatchingItem], _ nextUp: [ContinueWatchingItem],
+                              dates: [String: Date], sort: ContinueWatchingSort) -> [ContinueWatchingItem] {
+        ContinueWatchingOrder.merge(local: local, nextUp: nextUp, streaming: sort == .streaming,
+                                    titleID: { $0.meta.id },
+                                    date: { $0.progress?.updatedAt ?? dates[$0.meta.id] ?? .distantPast })
     }
 
     /// The next episode after the last finished one (or after the furthest, when enabled).

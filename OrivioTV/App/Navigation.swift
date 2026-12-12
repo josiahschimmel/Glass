@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import GlassCore
 
 enum AppTab: String, CaseIterable, Identifiable, Hashable {
     case search, home, discover, movies, shows, liveTV, library, settings
@@ -52,6 +53,7 @@ struct StreamsRequest: Hashable {
     var meta: MetaItem
     var video: MetaVideo?
     var mode: StreamsMode = .normal
+    var handoff: StreamSearch.Handoff? = nil
 }
 
 enum Route: Hashable {
