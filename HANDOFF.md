@@ -1,6 +1,6 @@
 # Glass v1 handoff
 
-Status: **Milestone 2 is on `feat/glass-m2`.** Milestone 1 stays on `feat/glass-m1` (pull request: https://github.com/josiahschimmel/Glass/pull/1). The unsigned IPA job is unchanged. A sibling job runs the new unit tests.
+Status: **Milestone 2 is in review.** Pull request: https://github.com/josiahschimmel/Glass/pull/2 (`feat/glass-m2` → `feat/glass-m1`). Milestone 1 stays on `feat/glass-m1` (https://github.com/josiahschimmel/Glass/pull/1). The unsigned IPA job is unchanged. A sibling job runs the new unit tests.
 
 Branch: `feat/glass-m2` (stacked on `feat/glass-m1`)  
 Base for this branch: `feat/glass-m1`  
