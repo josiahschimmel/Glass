@@ -107,6 +107,8 @@ struct AudioFormatInfo: Equatable {
     var channels: Int?
     var atmos: String?
     var output: String?
+    /// `streamCopy`, `bridged`, `decoded`, or `playerManaged`. The HUD turns this into a badge.
+    var delivery: String?
 }
 
 @MainActor
