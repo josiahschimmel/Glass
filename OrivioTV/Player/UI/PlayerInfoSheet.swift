@@ -214,9 +214,7 @@ struct PlayerInfoSheet: View {
             let range = v.isDolbyVision ? " DV" : (v.isHDR ? " HDR" : "")
             c.append("(\(label)\(range))")
         }
-        if let a = vm.audioInfo.codec {
-            c.append(a + (vm.audioInfo.channels.map { " " + EngineTrack.channelLabel($0) } ?? ""))
-        }
+        if let badge = vm.audioInfo.badge { c.append(badge.text) }
         if let b = v.bitrate, b > 0 { c.append(String(format: "%.1f Mbps", Double(b) / 1_000_000)) }
         if let f = v.frameRate, f > 0 { c.append(String(format: "%.3g fps", f)) }
         return c
@@ -297,8 +295,8 @@ struct PlayerInfoSheet: View {
             column("Format", width: 520) {
                 let a = vm.audioInfo
                 ReadRow(label: "Codec", value: a.codec.map(AudioRoute.codecName))
-                ReadRow(label: "Channels", value: a.channels.map(EngineTrack.channelLabel))
-                ReadRow(label: "Atmos", value: a.atmos ?? "Not tagged")
+                ReadRow(label: "Source layout", value: a.layout)
+                ReadRow(label: "Atmos", value: a.atmos ?? "Unconfirmed")
                 ReadRow(label: "Output", value: a.output ?? AudioRoute.outputDescription)
                 ReadRow(label: "Route", value: AudioRoute.name)
                 if let ch = a.channels, ch > 2, AudioRoute.maxChannels <= 2 {

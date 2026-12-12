@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import UIKit
 import GlassPlayback
+import GlassCore
 
 /// The only playback engine. VOD, Live TV, and sports (including NFL and NBA
 /// channels, which arrive as live requests) all load through AetherEngine.
@@ -26,6 +27,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private var ready = false
     private var announcedFirstFrame = false
     private var audio: [EngineTrack] = []
+    private var objectLayout: String?
     private var subtitles: [EngineTrack] = []
     private let bootError: String?
 
@@ -65,11 +67,39 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 Task { @MainActor in self?.publishAudio(tracks) }
             }
             .store(in: &bag)
+        // Telemetry is sampled at 1 Hz. Never reuse the previous track's
+        // renderer while waiting for the new track's first sample.
+        core.$activeAudioTrackIndex.removeDuplicates()
+            .sink { [weak self] _ in
+                self?.objectLayout = nil
+                self?.formatChanged()
+            }
+            .store(in: &bag)
+        core.diagnostics.$liveTelemetry
+            .sink { [weak self] sample in
+                let layout = sample?.objectAudio?.layout.rawValue
+                guard let self, self.objectLayout != layout else { return }
+                self.objectLayout = layout
+                self.formatChanged()
+            }
+            .store(in: &bag)
+        core.$audioDelivery.map { _ in () }
+            .merge(with: core.$videoFormat.map { _ in () }, core.$dolbyVisionConversion.map { _ in () })
+            .sink { [weak self] in self?.formatChanged() }
+            .store(in: &bag)
         core.$subtitleTracks
             .sink { [weak self] tracks in
                 Task { @MainActor in self?.publishSubtitles(tracks) }
             }
             .store(in: &bag)
+    }
+
+    // @Published sends before the property is set. Read the committed values.
+    private func formatChanged() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.delegate?.engineFormatChanged(self)
+        }
     }
 
     // MARK: PlaybackEngine
@@ -122,7 +152,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
             info.resolution = CGSize(width: CGFloat(core.sourceVideoWidth), height: CGFloat(core.sourceVideoHeight))
         }
         info.dvProfile = core.sourceDVProfile
-        info.isDolbyVision = core.videoFormat == .dolbyVision || core.sourceDVProfile != nil
+        info.isDolbyVision = core.videoFormat == .dolbyVision
         info.isHDR = core.videoFormat == .hdr10 || core.videoFormat == .hdr10Plus || core.videoFormat == .hlg || info.isDolbyVision
         switch core.videoFormat {
         case .sdr: info.dynamicRange = "SDR"
@@ -131,42 +161,34 @@ final class AetherPlaybackEngine: PlaybackEngine {
         case .dolbyVision: info.dynamicRange = "Dolby Vision"
         case .hlg: info.dynamicRange = "HLG"
         }
-        if core.dolbyVisionConversion == .profile7ToProfile81 {
-            info.output = "Dolby Vision Profile 8.1"
-            info.isDolbyVision = true
-        } else if info.isDolbyVision {
-            info.output = "Dolby Vision"
-        } else {
-            info.output = info.dynamicRange
-        }
+        let converted = core.dolbyVisionConversion == .profile7ToProfile81
+        info.badge = PlaybackBadges.picture(dynamicRange: info.dynamicRange, profile: info.dvProfile,
+                                             compatibilityID: core.sourceDVBLCompatID, convertedTo81: converted)
+        info.output = info.isDolbyVision && converted ? "Dolby Vision Profile 8.1" : info.dynamicRange
         return info
     }
 
     var audioInfo: AudioFormatInfo {
-        guard let core else { return AudioFormatInfo() }
-        let track = selectedAudioTrack
+        guard let core, let id = core.activeAudioTrackIndex,
+              let track = core.audioTracks.first(where: { $0.id == id }),
+              let badge = PlaybackBadges.audio(codec: track.codec, layout: track.channelLayout,
+                                               channels: track.channels, delivery: core.audioDelivery.rawValue,
+                                               joc: track.isAtmos, objectLayout: objectLayout) else {
+            return AudioFormatInfo()
+        }
         var info = AudioFormatInfo()
-        info.codec = track?.codec
-        info.channels = track?.channels
-        let atmos = track?.isAtmos == true
-            || track?.trueHDAtmos == .atmos
-            || track?.profile?.localizedCaseInsensitiveContains("Atmos") == true
-        if atmos { info.atmos = "Dolby Atmos" }
+        info.trackID = id
+        info.badge = badge
+        info.codec = track.codec
+        info.channels = track.channels > 0 ? track.channels : nil
+        info.layout = PlaybackBadges.channelLayout(track.channelLayout, channels: track.channels)
+        if badge.isAtmos { info.atmos = "Dolby Atmos" }
         switch core.audioDelivery {
-        case .streamCopy:
-            info.delivery = "streamCopy"
-            info.output = atmos ? "E-AC-3 JOC stream copy" : "Stream copy"
-        case .bridged:
-            info.delivery = "bridged"
-            info.output = atmos ? "5.1.2 PCM / Dolby MAT" : "PCM bridge"
-        case .decoded:
-            info.delivery = "decoded"
-            info.output = "PCM"
-        case .playerManaged:
-            info.delivery = "playerManaged"
-            info.output = "AVPlayer"
-        case .none, .noAudioInSource, .droppedNoPipeline:
-            info.output = nil
+        case .streamCopy: info.output = badge.isAtmos ? "E-AC-3 JOC stream copy" : "Stream copy"
+        case .bridged: info.output = badge.isTrueHDAtmos ? "5.1.2 object render" : "Channel bridge"
+        case .decoded: info.output = "PCM"
+        case .playerManaged: info.output = "AVPlayer"
+        case .none, .noAudioInSource, .droppedNoPipeline: break
         }
         return info
     }
@@ -252,11 +274,6 @@ final class AetherPlaybackEngine: PlaybackEngine {
 
     // MARK: Mapping
 
-    private var selectedAudioTrack: TrackInfo? {
-        guard let core, let id = core.activeAudioTrackIndex else { return core?.audioTracks.first }
-        return core.audioTracks.first { $0.id == id }
-    }
-
     private func publishAudio(_ tracks: [TrackInfo]) {
         audio = tracks.map { track in
             EngineTrack(id: "a\(track.id)", index: track.id, name: track.name,
@@ -267,6 +284,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
                             || track.profile?.localizedCaseInsensitiveContains("Atmos") == true)
         }
         delegate?.engineTracksChanged(self)
+        delegate?.engineFormatChanged(self)
     }
 
     private func publishSubtitles(_ tracks: [TrackInfo]) {

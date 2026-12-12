@@ -96,17 +96,7 @@ struct PlayerTransport: View {
     }
 
     private var formatBadges: [String] {
-        let video = vm.videoInfo
-        let audio = vm.audioInfo
-        return PlaybackBadges.labels(PlaybackSignals(
-            dynamicRange: video.dynamicRange,
-            isDolbyVision: video.isDolbyVision,
-            dvProfile: video.dvProfile,
-            convertedToProfile81: video.output == "Dolby Vision Profile 8.1",
-            audioCodec: audio.codec,
-            atmos: audio.atmos != nil,
-            delivery: audio.delivery
-        ))
+        [vm.videoInfo.badge, vm.audioInfo.badge?.text].compactMap { $0 }
     }
 
     private var glyphs: some View {

@@ -1,4 +1,5 @@
 import UIKit
+import GlassCore
 import AVFoundation
 import SwiftUI
 
@@ -87,6 +88,7 @@ struct EngineTrack: Identifiable, Hashable {
 
 /// What the Video tab's Format column shows.
 struct VideoFormatInfo: Equatable {
+    var badge: String?
     var dynamicRange: String?
     var output: String?
     var codec: String?
@@ -103,12 +105,13 @@ struct VideoFormatInfo: Equatable {
 }
 
 struct AudioFormatInfo: Equatable {
+    var trackID: Int?
+    var badge: PlaybackBadges.Audio?
+    var layout: String?
     var codec: String?
     var channels: Int?
     var atmos: String?
     var output: String?
-    /// `streamCopy`, `bridged`, `decoded`, or `playerManaged`. The HUD turns this into a badge.
-    var delivery: String?
 }
 
 @MainActor
@@ -116,6 +119,7 @@ protocol PlaybackEngineDelegate: AnyObject {
     func engine(_ e: PlaybackEngine, state: EngineState)
     func engineDidRenderFirstFrame(_ e: PlaybackEngine)
     func engineTracksChanged(_ e: PlaybackEngine)
+    func engineFormatChanged(_ e: PlaybackEngine)
 }
 
 /// The common surface every engine offers the view model.

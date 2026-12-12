@@ -256,6 +256,8 @@ final class PlayerViewModel: ObservableObject {
         subtitles.reset()
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
+        audioInfo = AudioFormatInfo()
+        videoInfo = VideoFormatInfo()
         engineState = .preparing
         openedAt = nil
         cacheDurationNoted = false
@@ -314,8 +316,7 @@ final class PlayerViewModel: ObservableObject {
 
     func refreshInfo() {
         guard let e = engine else { return }
-        videoInfo = e.videoInfo
-        audioInfo = e.audioInfo
+        engineFormatChanged(e)
         audioTracks = e.audioTracks
         selectedAudioID = e.selectedAudio?.id
         var status: [String] = []
@@ -1073,6 +1074,14 @@ extension PlayerViewModel: PlaybackEngineDelegate {
             }
         }
         #endif
+    }
+
+    func engineFormatChanged(_ e: PlaybackEngine) {
+        guard e === engine else { return }
+        let audio = e.audioInfo
+        let video = e.videoInfo
+        if audioInfo != audio { audioInfo = audio }
+        if videoInfo != video { videoInfo = video }
     }
 
     func engineTracksChanged(_ e: PlaybackEngine) {
