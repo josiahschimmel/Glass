@@ -66,7 +66,10 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
                 guard let self, self.bridge === bridge else { return }
                 self.sourcePlayer?.seek(to: t, keepPaused: nil)
             }
-            bridge.onSetMuted = { [weak self] muted in self?.sourcePlayer?.pipSetMuted(muted) }
+            bridge.onSetMuted = { [weak self, weak bridge] muted in
+                guard let self, self.bridge === bridge else { return }
+                self.sourcePlayer?.pipSetMuted(muted)
+            }
             guard let source = GenericPictureInPicture.makeContentSource(sourceView: view, contentViewController: contentVC,
                                                                          playerController: bridge) else {
                 vm?.showToast("Picture in Picture isn't available here")

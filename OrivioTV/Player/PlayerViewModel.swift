@@ -114,7 +114,7 @@ final class PlayerViewModel: ObservableObject {
     private enum CacheRoute { case disabled, direct, proxy }
     private var cacheRoute: CacheRoute = .direct
     private let cacheOwner = UUID()
-    private var audioPolicyApplied = false
+    private var audioSelection = AudioTrackSelection()
     private var triedLinks: Set<String> = []
     private var sessionStart: Date = Date()
     private var sessionFloor: Double = 0
@@ -281,8 +281,12 @@ final class PlayerViewModel: ObservableObject {
         upNextRemaining = nil
         episodeListTask?.cancel()
         introTask?.cancel()
-        alternativesSearch?.cancel()
-        alternativesSearch = nil
+        // Alternatives belong to the title, so a same-title failover keeps collecting links.
+        if let search = alternativesSearch,
+           !isActive || search.meta.id != meta.id || search.video?.id != video?.id {
+            search.cancel()
+            alternativesSearch = nil
+        }
         nextSourceSearch?.cancel()
         nextSourceSearch = nil
         pickingNextSource = false
@@ -302,7 +306,7 @@ final class PlayerViewModel: ObservableObject {
         subtitles.reset()
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
-        audioPolicyApplied = false
+        audioSelection = AudioTrackSelection()
         audioInfo = AudioFormatInfo()
         videoInfo = VideoFormatInfo()
         engineState = .preparing
@@ -657,7 +661,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func selectAudio(_ t: EngineTrack) {
-        audioPolicyApplied = true
+        audioSelection.didSelectManually()
         engine?.select(audio: t)
         selectedAudioID = t.id
         PlaybackMemory.update(titleKey) { $0.audioLanguage = Languages.normalize(t.language) }
@@ -670,10 +674,9 @@ final class PlayerViewModel: ObservableObject {
 
     /// Settings language always wins; a per-title remembered pick is only a fallback.
     private func applyAudioLanguagePolicy() {
-        guard !audioPolicyApplied, let e = engine, e.isReady else { return }
+        guard let e = engine, e.isReady else { return }
         let tracks = e.audioTracks
         guard tracks.count > 1 else { return }
-        audioPolicyApplied = true
         let pref = settings.value.preferredAudioLanguage
         let inPref = tracks.filter { Languages.matches($0.language, pref) }
         let remembered = PlaybackMemory.get(titleKey).audioLanguage
@@ -682,7 +685,7 @@ final class PlayerViewModel: ObservableObject {
             AudioTrackRank(codec: track.codec, isAtmos: track.isAtmos,
                            channels: track.channels, isDefault: track.isDefault)
         }
-        guard let best = pool.max(by: { rank($0) < rank($1) }) else { return }
+        guard let best = audioSelection.pick(from: pool, rank: rank) else { return }
         if best.id != e.selectedAudio?.id {
             decisions.log("audio", best.displayName, !inPref.isEmpty ? "Settings language" : "remembered for this title")
             e.select(audio: best)

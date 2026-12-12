@@ -2,6 +2,32 @@ import XCTest
 @testable import GlassCore
 
 final class AudioTrackRankTests: XCTestCase {
+    private let plain = AudioTrackRank(codec: "truehd", isAtmos: false, channels: 8, isDefault: false)
+    private let confirmed = AudioTrackRank(codec: "truehd", isAtmos: true, channels: 8, isDefault: false)
+    private let joc = AudioTrackRank(codec: "eac3", isAtmos: true, channels: 6, isDefault: true)
+
+    func testLateTrueHDAtmosOvertakesDDPlusAtmosOnlyOnce() {
+        var selection = AudioTrackSelection()
+        XCTAssertEqual(selection.pick(from: [plain, joc]) { $0 }, joc)
+        XCTAssertNil(selection.pick(from: [plain, joc]) { $0 })
+        XCTAssertEqual(selection.pick(from: [confirmed, joc]) { $0 }, confirmed)
+        XCTAssertNil(selection.pick(from: [plain, joc]) { $0 })
+        XCTAssertNil(selection.pick(from: [confirmed, joc]) { $0 })
+    }
+
+    func testManualChoiceBlocksLateUpgrade() {
+        var selection = AudioTrackSelection()
+        XCTAssertEqual(selection.pick(from: [plain, joc]) { $0 }, joc)
+        selection.didSelectManually()
+        XCTAssertNil(selection.pick(from: [confirmed, joc]) { $0 })
+    }
+
+    func testInitiallyConfirmedTrackNeverTriggersAnotherPick() {
+        var selection = AudioTrackSelection()
+        XCTAssertEqual(selection.pick(from: [joc, confirmed]) { $0 }, confirmed)
+        XCTAssertNil(selection.pick(from: [joc, confirmed]) { $0 })
+    }
+
     func testCodecOrderOutweighsChannelCountAndDefaultFlag() {
         let order = [("truehd", true), ("eac3", true), ("truehd", false), ("eac3", false), ("ac3", false)]
         for (higher, lower) in zip(order, order.dropFirst()) {
