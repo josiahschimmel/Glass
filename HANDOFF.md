@@ -1,6 +1,6 @@
 # Glass v1 handoff
 
-Status: **Milestone 2 is in review.** Pull request: https://github.com/josiahschimmel/Glass/pull/2 (`feat/glass-m2` → `feat/glass-m1`). Milestone 1 stays on `feat/glass-m1` (https://github.com/josiahschimmel/Glass/pull/1). The unsigned IPA job is unchanged. A sibling job runs the new unit tests.
+Status: **Milestone 2 CI is green.** Pull request: https://github.com/josiahschimmel/Glass/pull/2 (`feat/glass-m2` → `feat/glass-m1`). Milestone 1 stays on `feat/glass-m1` (https://github.com/josiahschimmel/Glass/pull/1). Run 48935423422 on `2ef6cf6d801be4958dfe7990a794a0e7a14ecc80` passed `unsigned-ipa` and `unit-tests`. Artifact `Glass-tvOS-unsigned.ipa` is 25208656 bytes.
 
 Branch: `feat/glass-m2` (stacked on `feat/glass-m1`)  
 Base for this branch: `feat/glass-m1`  
@@ -112,7 +112,7 @@ Logic that the simulator can run lives in `Packages/GlassCore` (no AetherEngine,
 
 ### v1 readiness
 
-Ready for a sideload build once this branch's Actions run is green: `unsigned-ipa` still uploads `Glass-tvOS-unsigned.ipa`, and `unit-tests` does not need a television. This Linux checkout cannot compile Swift. The first proof is that Actions run.
+Run 48935423422 is green on `2ef6cf6d801be4958dfe7990a794a0e7a14ecc80`. `unsigned-ipa` uploaded `Glass-tvOS-unsigned.ipa` (25208656 bytes). `unit-tests` passed on an Apple TV simulator. This Linux checkout cannot compile Swift. That Actions run is the proof.
 
 Still a device check, not a CI check: TrueHD Atmos as Dolby MAT into the Sonos Arc, Dolby Vision Profile 7 folded to 8.1, and BeamIPA install of the unsigned IPA. Paste the real AIOStreams manifest (fortheweak, or a LAN / Tailscale URL) before expecting catalogs. OpenSubtitles, the Glass account, and Trakt are still the paths for subtitles, Continue Watching, watched history, scrobble, and the watchlist.
 
@@ -124,7 +124,7 @@ Still a device check, not a CI check: TrueHD Atmos as Dolby MAT into the Sonos A
 - [x] Stremio account sync and Trakt sync still run through the same stores.
 - [x] Box-style grid keyboard, live Movie/TV results, 300 ms debounce, minimum 2 characters, cancel in-flight work, session cache.
 - [x] HUD badges and playback speed.
-- [x] Unit tests on `xcode-27` next to the unsigned IPA. Confirm the Actions run for this branch is green.
+- [x] Unit tests on `xcode-27` next to the unsigned IPA. Run 48935423422 passed both jobs.
 
 ## Verified engine API (read from the tags, not from memory)
 
@@ -212,14 +212,14 @@ FFmpeg stream index; `TrackInfo.isAtmos` is E-AC-3 JOC; TrueHD Atmos shows up on
 
 ## Resume handoff prompt
 
-Paste this into a new coding session after Milestone 2's Actions run is green. Do not reopen Milestone 2 unless that run failed.
+Paste this into a new coding session. Milestone 2's Actions run is green. Do not reopen Milestone 2 unless a later run fails.
 
 ```
 Continue Glass v1 on https://github.com/josiahschimmel/Glass, branch feat/glass-m2, based on feat/glass-m1. Read AGENTS.md and HANDOFF.md first.
 
 Milestone 1 is on feat/glass-m1 (PR https://github.com/josiahschimmel/Glass/pull/1). unsigned-ipa succeeded on run 48930827716, head df335d2af57d7d4f85218476c5060987bdda5bfb, artifact Glass-tvOS-unsigned.ipa (25409532 bytes).
 
-Milestone 2 commits on feat/glass-m2: settings 1985d1c1b21738d6ea2ea7c2183d5739312d76dd, subtitles 8252821eb60e3e2aa83c40dec5978a7029a11bd4, search e0bbf1f11bf323fd8d67ae94c462c59ac9014fd8, sync 6af7af397ff51e6f4762b3f483305ae299fc65f1, player edc2910d9e0f5fd2809fd14661aceca464f9883d, ci 5ec56f11cb63dc237b58bd60b99a4b75953c043c, search isolation ead2b3883c7b7a9cf686cb467c54daf9cc78afe9, manifest save ea74f076549f9186f0672454166cfcfa94c7a7a7. Run 48934065779 failed both jobs on a main-actor default argument. Run 48934569385 passed unit-tests and failed unsigned-ipa on Task { await save($0) }. GlassCore holds the tested logic. The workflow's unit-tests job runs that suite on an Apple TV simulator. The unsigned IPA job is unchanged.
+Milestone 2 commits on feat/glass-m2: settings 1985d1c1b21738d6ea2ea7c2183d5739312d76dd, subtitles 8252821eb60e3e2aa83c40dec5978a7029a11bd4, search e0bbf1f11bf323fd8d67ae94c462c59ac9014fd8, sync 6af7af397ff51e6f4762b3f483305ae299fc65f1, player edc2910d9e0f5fd2809fd14661aceca464f9883d, ci 5ec56f11cb63dc237b58bd60b99a4b75953c043c, search isolation ead2b3883c7b7a9cf686cb467c54daf9cc78afe9, manifest save ea74f076549f9186f0672454166cfcfa94c7a7a7. Run 48935423422 passed unsigned-ipa and unit-tests on 2ef6cf6d801be4958dfe7990a794a0e7a14ecc80. Artifact Glass-tvOS-unsigned.ipa is 25208656 bytes. GlassCore holds the tested logic. The workflow's unit-tests job runs that suite on an Apple TV simulator.
 
 This machine is Linux with no Xcode. Do not guess AetherEngine or LibTrueHD APIs. Verified symbols stay in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 ```
