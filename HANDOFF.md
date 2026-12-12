@@ -1,9 +1,9 @@
 # Glass v1 handoff
 
-Status: **Milestone 1 complete. The unsigned IPA built.** Pull request: https://github.com/josiahschimmel/Glass/pull/1
+Status: **Milestone 2 is on `feat/glass-m2`.** Milestone 1 stays on `feat/glass-m1` (pull request: https://github.com/josiahschimmel/Glass/pull/1). The unsigned IPA job is unchanged. A sibling job runs the new unit tests.
 
-Branch: `feat/glass-m1`  
-Base: `main` (`04f26d0697d80a2f1ef8ec4afce218ace9306c1f`)  
+Branch: `feat/glass-m2` (stacked on `feat/glass-m1`)  
+Base for this branch: `feat/glass-m1`  
 Repo: https://github.com/josiahschimmel/Glass
 
 This file is the status board. `AGENTS.md` is the permanent architecture.
@@ -62,17 +62,67 @@ The first `unsigned-ipa` run (https://github.com/josiahschimmel/Glass/actions/ru
 
 - [x] `unsigned-ipa` succeeded on https://github.com/josiahschimmel/Glass/actions/runs/48930827716 (head `df335d2af57d7d4f85218476c5060987bdda5bfb`). Artifact `Glass-tvOS-unsigned.ipa` is 25,409,532 bytes. Download it from that run and sideload with BeamIPA.
 
-## Remaining — Milestone 2 (do not start)
+## Milestone 2
 
-- [ ] Single editable AIOStreams manifest URL in a minimal Settings screen.
-- [ ] Remove add-on store, debrid, and external-player menus (handoff code
-  itself is Milestone 1; the menu trim is Milestone 2 if any chrome remains).
-- [ ] English-only OpenSubtitles filter.
-- [ ] Verify native Stremio sync and Trakt sync.
-- [ ] Custom SwiftUI box-style grid keyboard on the left, live predictive
-  Movie/TV results on the right: 250–350 ms debounce, minimum 2 characters,
-  cancel in-flight work, session cache.
-- [ ] Vortex-inspired glass HUD and visual polish.
+Logic that the simulator can run lives in `Packages/GlassCore` (no AetherEngine, no UIKit). The app calls it. Tests are `Packages/GlassCore/Tests/GlassCoreTests`. `.github/workflows/build-tvos-ipa.yml` runs them on `xcode-27` in an Apple TV simulator, in the `unit-tests` job next to `unsigned-ipa`.
+
+### Settings — one AIOStreams URL
+
+- `AIOStreamsManifestURL` parses, rejects non-http schemes, and normalizes to a `/manifest.json` URL. `aiostreams.fortheweak.cloud` is tagged `.fortheweak`. Private IPv4, `.local`, and `100.64.0.0/10` / `.ts.net` are tagged LAN or Tailscale and default to `http` when the paste has no scheme. Any other https host still saves, so a later hostname is not blocked.
+- Settings keeps Account, AIOStreams, Appearance, Playback, Subtitles & Audio, Trakt & SIMKL, and About. The add-on list, debrid sign-in, and the old Content / Integrations / Home layout pages are not in the sidebar.
+- Saving the URL replaces every other catalog and stream add-on. OpenSubtitles v3 stays. A manifest deep link sets that same single URL. New installs no longer seed Cinemeta.
+- Commit: `1985d1c1b21738d6ea2ea7c2183d5739312d76dd` (`settings: keep one editable AIOStreams manifest URL`).
+
+### English subtitles
+
+- Embedded tracks and OpenSubtitles results both go through `EnglishSubtitles`. Accepted tags are `en`, `eng`, and `english`, including regional forms (`en-US`, `eng_GB`, `English (SDH)`). Anything else, including `und`, is dropped. The default pick looks for English.
+- Commit: `8252821eb60e3e2aa83c40dec5978a7029a11bd4` (`subtitles: keep English tracks only`).
+
+### Search
+
+- Search is a box-style grid keyboard on the left and Movie / TV posters on the right. `PredictiveSearchSession` waits **300 ms** (inside 250–350), ignores queries under **2** characters, cancels the in-flight task, ignores a response whose generation lost, and caches normalized queries for the screen session.
+- Commit: `e0bbf1f11bf323fd8d67ae94c462c59ac9014fd8` (`search: box keyboard with live movie and TV results`).
+
+### Stremio account sync and Trakt
+
+- Account sync still runs. A full pass includes profiles, add-ons, collections, home, settings, credentials, Continue Watching, watched history, and the library. Light sync during playback is still Continue Watching, watched, and library. `AccountSyncPlan` is what `OrivioSync.syncNow` consults.
+- Trakt scrobble, history, Continue Watching, watchlist, ratings, and dropped shows still run. `TrackerSyncPlan` gates them. Continue Watching, watched marks, and the watchlist use the same adopt/skip rules as before (newer row wins, equal timestamp keeps local, tombstones block a stale merge).
+- Debrid keys are no longer entered in Settings. Sync of credentials that are already stored is unchanged. AIOStreams is expected to resolve debrid on the server.
+- Commit: `6af7af397ff51e6f4762b3f483305ae299fc65f1` (`sync: lock Stremio and Trakt state transitions`).
+
+### Player HUD
+
+- Transport shows badges from `PlaybackBadges`: TrueHD Atmos and Dolby MAT 5.1.2 on the bridged bed, DD+ Atmos on an E-AC-3 JOC stream copy, DV Profile 8.1 when Profile 7 was converted or the source is Profile 8, HDR10 / HDR10+ when the picture is not Dolby Vision.
+- A speed control on the HUD opens the existing 0.5×–2× picker.
+- Commit: `edc2910d9e0f5fd2809fd14661aceca464f9883d` (`player: show format badges and a speed control`).
+
+### Tests
+
+| Suite | What it locks |
+|---|---|
+| `AIOStreamsManifestURLTests` | empty, non-http schemes, fortheweak normalization, `stremio://`, LAN `http`, Tailscale CGNAT and `.ts.net`, idempotent manifest path |
+| `EnglishSubtitlesTests` | `en` / `eng` / `english` and regional tags pass; other languages and `und` do not; filter keeps only English rows |
+| `PredictiveSearchTests` | debounce is 300 ms, minimum 2 characters, in-flight cancel, stale response ignored, session cache skips a second fetch |
+| `SyncStateTests` | account full vs light plan, Continue Watching adopt/tombstone, watched and watchlist merges, Trakt job list, scrobble allow/deny and percent clamp |
+| `PlaybackBadgesTests` | TrueHD Atmos / Dolby MAT 5.1.2, DD+ Atmos, DV Profile 8.1, HDR10 |
+
+- CI: `5ec56f11cb63dc237b58bd60b99a4b75953c043c` (`ci: run GlassCore unit tests on the Apple TV simulator`).
+
+### v1 readiness
+
+Ready for a sideload build once this branch's Actions run is green: `unsigned-ipa` still uploads `Glass-tvOS-unsigned.ipa`, and `unit-tests` does not need a television. This Linux checkout cannot compile Swift. The first proof is that Actions run.
+
+Still a device check, not a CI check: TrueHD Atmos as Dolby MAT into the Sonos Arc, Dolby Vision Profile 7 folded to 8.1, and BeamIPA install of the unsigned IPA. Paste the real AIOStreams manifest (fortheweak, or a LAN / Tailscale URL) before expecting catalogs. OpenSubtitles, the Glass account, and Trakt are still the paths for subtitles, Continue Watching, watched history, scrobble, and the watchlist.
+
+## Remaining — Milestone 2
+
+- [x] Single editable AIOStreams manifest URL in a minimal Settings screen.
+- [x] Add-on management and debrid sign-in are not in Settings.
+- [x] English-only embedded and OpenSubtitles tracks.
+- [x] Stremio account sync and Trakt sync still run through the same stores.
+- [x] Box-style grid keyboard, live Movie/TV results, 300 ms debounce, minimum 2 characters, cancel in-flight work, session cache.
+- [x] HUD badges and playback speed.
+- [x] Unit tests on `xcode-27` next to the unsigned IPA. Confirm the Actions run for this branch is green.
 
 ## Verified engine API (read from the tags, not from memory)
 
@@ -153,25 +203,21 @@ FFmpeg stream index; `TrackInfo.isAtmos` is E-AC-3 JOC; TrueHD Atmos shows up on
 
 - `PlayerPresenter.present` always sets `request`. `RootView` shows `PlayerScreen`. There is no Classic player.
 - `PlayerViewModel.openEngine` builds `AetherPlaybackEngine(isLive:)`. Failure moves to the next source link. There is no second engine.
-- `Packages/GlassPlayback` is the only playback package, next to vendored `YouTubeKit` (trailers).
+- `Packages/GlassPlayback` is the only playback package. `Packages/GlassCore` is the tested logic (manifest URL, English subtitles, search, sync, HUD badges), next to vendored `YouTubeKit` (trailers).
 - Symbols the adapter calls, all confirmed on tag `7.82.0`: `AetherEngine()`, `bind(view:)`, `AetherPlayerView(frame:)`, `load(url:startPosition:options:)`, `play()`, `pause()`, `seek(to:)`, `setRate(_:)`, `stop()`, `selectAudioTrack(index:)`, `selectSubtitleTrack(index:)`, `clearSubtitle()`, `setAudioDelay(_:)`, `audioDelaySeconds`, `videoGravity`, `nativePlayerLayer`, `currentTime`, `duration`, `bufferedPosition`, `state`, `isBuffering`, `audioTracks`, `subtitleTracks`, `activeAudioTrackIndex`, `subtitleCues`, `mediaChapters`, `videoFormat`, `sourceDVProfile`, `sourceVideoCodecName`, `sourceVideoWidth`, `sourceVideoHeight`, `dolbyVisionConversion`, `audioDelivery`, `LoadOptions`, `ObjectAudioRendering.render`, `SpatialSpeakerLayout.l512`, `DolbyVisionHandling.automatic`, `DolbyVisionConversion.profile7ToProfile81`, `AudioDelivery.streamCopy` / `.bridged`, `TrackInfo.isAtmos` / `profile` / `trueHDAtmos`, `ChapterInfo`, `SubtitleCue`, `ExternalSubtitleTrack` (available; add-on files currently parse locally).
 - `scripts/make-ipa.sh` with `UNSIGNED=1` passes `CODE_SIGNING_ALLOWED=NO` `CODE_SIGNING_REQUIRED=NO`, packages `Glass.app` / `com.josiahschimmel.glass`, and writes `ipa_out/Glass-tvOS-unsigned.ipa`.
-- `.github/workflows/build-tvos-ipa.yml` builds that file on `xcode-27` and uploads it.
+- `.github/workflows/build-tvos-ipa.yml` builds that file on `xcode-27` and uploads it. The same workflow's `unit-tests` job runs `GlassCore` on an Apple TV simulator.
 
 ## Resume handoff prompt
 
-Paste this into a new coding session to start Milestone 2. Milestone 1's IPA has already built.
+Paste this into a new coding session after Milestone 2's Actions run is green. Do not reopen Milestone 2 unless that run failed.
 
 ```
-Continue Glass v1 on https://github.com/josiahschimmel/Glass, branch feat/glass-m1. Milestone 1's pull request is https://github.com/josiahschimmel/Glass/pull/1.
+Continue Glass v1 on https://github.com/josiahschimmel/Glass, branch feat/glass-m2, based on feat/glass-m1. Read AGENTS.md and HANDOFF.md first.
 
-Read AGENTS.md and HANDOFF.md first. Milestone 1 is complete. Start Milestone 2 only. This machine is Linux with no Xcode; GitHub Actions runs-on: xcode-27 is the compile check. Do not guess AetherEngine or LibTrueHD APIs — the verified symbols are in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
+Milestone 1 is on feat/glass-m1 (PR https://github.com/josiahschimmel/Glass/pull/1). unsigned-ipa succeeded on run 48930827716, head df335d2af57d7d4f85218476c5060987bdda5bfb, artifact Glass-tvOS-unsigned.ipa (25409532 bytes).
 
-Milestone 1 code is on branch feat/glass-m1. Step 1 docs 023160be7b2a028136100a8ef225fb758c7830ab. Step 2 rebrand 25bd1efde1af9c4ff48ffa87201014db56968f62. Step 3 AetherEngine 37b653958e5a40005fc1e89be205b9a1712dfc1a (Packages/GlassPlayback exact 7.82.0, traits TrueHDObjectAudio and DolbyVisionFelCurves, AetherPlaybackEngine, tvOS 17.4). Step 4 IPA workflow eb091595f3b6fcb673f5b5c8a853975abe9eac4e (.github/workflows/build-tvos-ipa.yml on runs-on xcode-27). UNSIGNED=1 sets CODE_SIGNING_ALLOWED=NO. The artifact is Glass-tvOS-unsigned.ipa. The job copies Secrets.example.swift to OrivioTV/Secrets.swift before building.
+Milestone 2 commits on feat/glass-m2: settings 1985d1c1b21738d6ea2ea7c2183d5739312d76dd, subtitles 8252821eb60e3e2aa83c40dec5978a7029a11bd4, search e0bbf1f11bf323fd8d67ae94c462c59ac9014fd8, sync 6af7af397ff51e6f4762b3f483305ae299fc65f1, player edc2910d9e0f5fd2809fd14661aceca464f9883d, ci 5ec56f11cb63dc237b58bd60b99a4b75953c043c. GlassCore holds the tested logic. The workflow's unit-tests job runs that suite on an Apple TV simulator. The unsigned IPA job is unchanged.
 
-The first unsigned-ipa run (48929429189, head b76ddb95) failed because deleting ClassicPlayer and DVSupport dropped types the rest of the app still calls. Those types are back in OrivioTV/Player/Diagnostics.swift (Atomic, PlayerProbe, colorTrail, PlayerTempSweep, ProbeGate, ColorProbeServer), commit 0431d145ceae387bde6bf361116a85cc6321707d. DeepLinks no longer calls ExternalPlayback.
-
-unsigned-ipa then succeeded: run 48930827716, head df335d2af57d7d4f85218476c5060987bdda5bfb, artifact Glass-tvOS-unsigned.ipa (25409532 bytes). Download it from that Actions run. Milestone 1 is complete. Do not guess AetherEngine APIs; the symbols Glass calls are listed in HANDOFF.md.
-
-Milestone 2, start here: one editable AIOStreams manifest URL in a minimal Settings screen; strip add-on store, debrid, and leftover external-player menus; English-only OpenSubtitles; verify native Stremio and Trakt sync; custom SwiftUI box-style grid keyboard on the left with live predictive Movie/TV results on the right (250–350 ms debounce, minimum 2 characters, cancel in-flight work, session cache); Vortex-inspired glass HUD.
+This machine is Linux with no Xcode. Do not guess AetherEngine or LibTrueHD APIs. Verified symbols stay in HANDOFF.md (AetherEngine 7.82.0 commit 422784f7f1309129537f307decddb29acb093062, LibTrueHD 3.2.1 commit 75d2090039f09a52ac7bcc81e78fb2dafb1371af, tags with no v prefix).
 ```

@@ -88,16 +88,17 @@ Milestone 1 — core engine, rebrand, and the unsigned `.ipa` workflow:
 - GitHub Actions `runs-on: xcode-27` builds an unsigned Release tvOS `.ipa`
   (`CODE_SIGNING_ALLOWED=NO`) and uploads `Glass-tvOS-unsigned.ipa`.
 
-Milestone 2 — do not start this while Milestone 1 is open:
+Milestone 2 — on `feat/glass-m2` (see `HANDOFF.md` for the commits):
 
 - One editable AIOStreams manifest URL, in a minimal Settings screen.
-- Remove the add-on store, debrid, and external-player menus.
-- OpenSubtitles results limited to English.
-- Confirm native Stremio and Trakt sync still work.
+- Add-on store, debrid sign-in, and the extra settings sections are not reachable.
+- OpenSubtitles and embedded subtitle tracks are English only.
+- Native Stremio account sync and Trakt stay wired.
 - Custom SwiftUI box-style grid keyboard on the left, live predictive
-  Movie/TV results on the right (250–350 ms debounce, minimum 2 characters,
+  Movie/TV results on the right (300 ms debounce, minimum 2 characters,
   cancel in-flight requests, session cache).
-- Vortex-inspired glass HUD and the rest of the visual polish.
+- Player HUD badges (TrueHD Atmos / Dolby MAT 5.1.2, DD+ Atmos, DV Profile 8.1, HDR10) and a playback-speed control.
+- `GlassCore` unit tests run on `xcode-27` in an Apple TV simulator, beside the unsigned IPA job.
 
 ## Build and sideload
 
@@ -121,8 +122,8 @@ sources still live in the `OrivioTV/` directory.
 ## Rules for every change
 
 - Stay inside the milestone that `HANDOFF.md` says is in progress.
-- After each milestone step, commit and push to `feat/glass-m1`, then update
-  `HANDOFF.md` with the files and the commit SHA.
+- After each milestone step, commit and push to the branch `HANDOFF.md` names,
+  then update `HANDOFF.md` with the files and the commit SHA.
 - Inspect the real AetherEngine / LibTrueHD tag before writing a new call.
   SwiftPM trait and symbol names in this file were read from tag `7.82.0`
   and tag `3.2.1`, not from memory.
