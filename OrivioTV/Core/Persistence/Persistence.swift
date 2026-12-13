@@ -252,6 +252,12 @@ enum Persistence {
         primitive(forKey: key) as? Data
     }
 
+    /// Remove both preference copies even on a recovery launch that redirects writes.
+    static func removePreference(forKey key: String) {
+        defaults.removeObject(forKey: key)
+        overflowRemove(key)
+    }
+
     static func set(_ value: Any?, forKey key: String) {
         if let data = value as? Data, data.count > maxDefaultsBytes,
            (try? data.write(to: blobURL(for: key), options: .atomic)) != nil {

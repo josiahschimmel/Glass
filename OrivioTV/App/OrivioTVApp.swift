@@ -53,6 +53,35 @@ struct OrivioTVApp: App {
 
 enum Migrations {
     static func run() {
+        removeRetiredProviderData()
+        renameFromNuvio()
+    }
+
+    private static func removeRetiredProviderData() {
+        let done = Persistence.key("migration.removeChannelProvider.v1")
+        guard !Persistence.bool(forKey: done) else { return }
+
+        // Purge both prefixes before the older rename migration can copy credentials.
+        let settings = "livetv.settings.v1"
+        let keys = [Persistence.key(settings), "nuvio." + settings]
+        for key in keys { Persistence.removePreference(forKey: key) }
+
+        // Channel URLs and the provider fingerprint also contained credentials.
+        let files = keys.map { Persistence.blobURL(for: $0) } + [
+            Persistence.fileURL("epg-guide.json"),
+            Persistence.fileURL("livetv-channels.json"),
+            Persistence.fileURL("livetv-channels-fingerprint.txt")
+        ]
+        var complete = true
+        for url in files {
+            do { try FileManager.default.removeItem(at: url) }
+            catch CocoaError.fileNoSuchFile { continue }
+            catch { complete = false } // Retry on the next launch.
+        }
+        if complete { Persistence.set(true, forKey: done) }
+    }
+
+    private static func renameFromNuvio() {
         let d = Persistence.defaults
         let doneKey = Persistence.key("migration.renameFromNuvio.v1")
         guard !Persistence.bool(forKey: doneKey) else { return }
