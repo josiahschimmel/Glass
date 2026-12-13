@@ -219,7 +219,7 @@ final class PlayerViewModel: ObservableObject {
         DisplayModeManager.shared.beginPlayback()
         sessionStart = Date()
         loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
-        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0)
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0, trace: request.trace)
         startTick()
         computeNextEpisode()
         onNowPlayingChanged?(meta, video)
@@ -297,7 +297,8 @@ final class PlayerViewModel: ObservableObject {
         engine?.delegate = nil
     }
 
-    private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double) {
+    private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double,
+                            trace: PlaybackTrace? = nil) {
         guard isActive else { return }
         cancelPlaybackWork()
         engine?.stop()
@@ -316,7 +317,13 @@ final class PlayerViewModel: ObservableObject {
         engineState = .preparing
         openedAt = nil
         cacheDurationNoted = false
-        e.start(url: cachedPlaybackURL(url, headers: headers), headers: headers, startAt: startAt)
+        let playbackURL = cachedPlaybackURL(url, headers: headers)
+        let startup = trace ?? PlaybackTrace("reopen")
+        request.trace = startup
+        startup?.mark("hybrid disk cache \(settings.value.hybridCache ? "on" : "off"), route \(cacheRoute)")
+        e.prepareStartup(trace: startup, secrets: [entry.stream.url, url.absoluteString,
+                                                   playbackURL.absoluteString].compactMap { $0 })
+        e.start(url: playbackURL, headers: headers, startAt: startAt)
         e.audioDelay = audioSync
         armWatchdog()
         objectWillChange.send()
@@ -489,13 +496,16 @@ final class PlayerViewModel: ObservableObject {
         cancelNextSearch()
         let resumeAt = position ?? max(currentTime, 0)
         loadingStatus = label
+        let trace = PlaybackTrace("source switch")
         transition { [self] token in
             do {
+                trace?.mark("resolve started")
                 let resolved = try await StreamResolver.resolve(e, video: video, timeout: 30) { [weak self] status in
                     guard let self, self.transitions.isCurrent(token) else { return }
                     self.loadingStatus = status
                 }
                 guard transitions.isCurrent(token) else { return }
+                trace?.mark("resolve complete")
                 applyVerdict()
                 entry = e
                 request.url = resolved.url
@@ -503,11 +513,12 @@ final class PlayerViewModel: ObservableObject {
                 pendingResume = resumeAt
                 overlay = .none
                 sessionStart = Date()
-                openEngine(chooseEngine(), url: resolved.url, headers: resolved.headers, startAt: resumeAt)
+                openEngine(chooseEngine(), url: resolved.url, headers: resolved.headers, startAt: resumeAt, trace: trace)
                 stores.progress.rememberLink(LastLink(stream: e.stream, addonName: e.addonName, rejectionKey: e.rejectionKey, savedAt: Date()),
                                              signature: e.signature, for: titleKey)
             } catch {
                 guard transitions.isCurrent(token) else { return }
+                trace?.mark("resolve failed")
                 cancelTransition()
                 triedLinks.insert(e.rejectionKey)
                 handleFailure(error.localizedDescription)
@@ -538,11 +549,11 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// Reopens the engine for the current request (episode advance keeps the display pin).
-    func reopen(startAt: Double) {
+    func reopen(startAt: Double, trace: PlaybackTrace? = nil) {
         pendingResume = startAt > 1 ? startAt : nil
         sessionFloor = startAt
         loadingStatus = startAt > 1 ? "Resuming…" : "Loading…"
-        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: startAt)
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: startAt, trace: trace)
     }
 
     func replay() {

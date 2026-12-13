@@ -120,6 +120,8 @@ struct StreamsView: View {
     private func start() {
         guard !didAutoStart else { return }
         didAutoStart = true
+        search.trace = request.trace
+        if search.isComplete { search.trace?.mark("search complete (prefetched)") }
         if autoMode {
             autoActive = true
             // 2. Reuse last link (no scrape needed).
@@ -127,6 +129,7 @@ struct StreamsView: View {
                 let entry = StreamEntry(stream: last.stream, addonName: last.addonName, addonID: last.addonName, index: 0)
                 autoTried.insert(entry.rejectionKey)
                 autoStatus = "Reusing your last link…"
+                search.trace?.mark("last link available without search")
                 play(entry, auto: true, fallback: { runFinalPickIfReady(force: true) })
             }
             search.onEntries = { _ in tryAutoLinkEarly() }
@@ -178,6 +181,10 @@ struct StreamsView: View {
 
     private func play(_ entry: StreamEntry, auto: Bool, fallback: (() -> Void)? = nil) {
         guard !launched else { return }
+        let trace = search.trace ?? PlaybackTrace("Play pressed (source)")
+        if !search.isComplete { trace?.mark("early selection before search complete") }
+        else if search.trace == nil { trace?.mark("search complete (existing results)") }
+        trace?.mark("resolve started")
         resolving = entry
         resolvingStatus = entry.stream.isTorrent ? "Resolving…" : "Opening…"
         if auto { autoAttempts += 1; autoStatus = "Finding the best source…" }
@@ -190,12 +197,14 @@ struct StreamsView: View {
                 }
                 guard !Task.isCancelled else { return }
                 resolving = nil
-                launch(entry, resolved: resolved)
+                trace?.mark("resolve complete")
+                launch(entry, resolved: resolved, trace: trace)
             } catch is CancellationError {
                 resolving = nil
             } catch {
                 resolving = nil
                 guard !Task.isCancelled else { return }
+                trace?.mark("resolve failed")
                 if auto {
                     // Try the next candidate instead of alerting.
                     if let fallback { fallback() } else { runFinalPickIfReady(force: true) }
@@ -216,7 +225,7 @@ struct StreamsView: View {
         return current.id == request.id
     }
 
-    private func launch(_ entry: StreamEntry, resolved: ResolvedStream) {
+    private func launch(_ entry: StreamEntry, resolved: ResolvedStream, trace: PlaybackTrace?) {
         guard isCurrentRoute else { return }
         let stores = AppStores.shared
         // Remember the link (Reuse last link) and its "look" (resume format match).
@@ -232,7 +241,7 @@ struct StreamsView: View {
         launched = true
         presenter.present(PlaybackRequest(meta: meta, video: request.video, entry: entry, allEntries: search.entries,
                                           resumePosition: resume, shuffle: request.mode == .shuffle,
-                                          url: resolved.url, headers: resolved.headers))
+                                          url: resolved.url, headers: resolved.headers, trace: trace))
         // Back from the player returns to the page before Sources when auto-launched.
         if autoActive {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -240,7 +249,10 @@ struct StreamsView: View {
                 if isCurrentRoute { router.pop() }
             }
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { launched = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                launched = false
+                search.trace = nil
+            }
         }
     }
 

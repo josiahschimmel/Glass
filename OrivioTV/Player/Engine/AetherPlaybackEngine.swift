@@ -22,6 +22,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private let live: Bool
     private var bag = Set<AnyCancellable>()
     private var loadTask: Task<Void, Never>?
+    private var trace: PlaybackTrace?
+    private var registeredSecrets: [String] = []
     private var rateValue: Float = 1
     private var delayValue: Double = 0
     private var ready = false
@@ -197,6 +199,19 @@ final class AetherPlaybackEngine: PlaybackEngine {
         return info
     }
 
+    /// Called once for each new adapter, before its first load.
+    func prepareStartup(trace: PlaybackTrace?, secrets: [String]) {
+        guard let core else { return }
+        self.trace = trace
+        registeredSecrets = Array(Set(secrets).filter(EngineLog.registerSecret))
+        core.$startupProgress.compactMap { $0 }.removeDuplicates()
+            .sink { @Sendable progress in
+                trace?.mark("checkpoint \(progress.checkpoint) \(progress.completed)/\(progress.total)")
+                if progress.isComplete { trace?.mark("first frame") }
+            }
+            .store(in: &bag)
+    }
+
     func start(url: URL, headers: [String: String], startAt: Double) {
         guard let core else {
             delegate?.engine(self, state: .failed(bootError ?? "AetherEngine failed to start."))
@@ -218,13 +233,16 @@ final class AetherPlaybackEngine: PlaybackEngine {
         let resume = startAt > 0.5 ? startAt : nil
         loadTask = Task { [weak self] in
             do {
+                self?.trace?.mark("engine load started")
                 _ = try await core.load(url: url, startPosition: resume, options: options)
                 guard let self, !Task.isCancelled else { return }
+                self.trace?.mark("engine load returned")
                 core.play()
                 if self.rateValue != 1 { core.setRate(self.rateValue) }
                 if self.delayValue != 0 { core.setAudioDelay(self.delayValue) }
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                self.trace?.mark("engine load failed")
                 self.delegate?.engine(self, state: .failed(error.localizedDescription))
             }
         }
@@ -274,6 +292,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
         loadTask = nil
         bag.removeAll()
         core?.stop()
+        registeredSecrets.forEach { EngineLog.unregisterSecret($0) }
+        registeredSecrets.removeAll()
     }
 
     // MARK: Mapping

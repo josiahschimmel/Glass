@@ -28,6 +28,7 @@ final class StreamSearch: ObservableObject {
     let meta: MetaItem
     let video: MetaVideo?
     var onEntries: (([StreamEntry]) -> Void)?
+    var trace: PlaybackTrace?
     var onProgress: (() -> Void)?
     private var task: Task<Void, Never>?
     private var revision: UInt64 = 0
@@ -147,6 +148,7 @@ final class StreamSearch: ObservableObject {
                 }
             }
             guard !Task.isCancelled else { return }
+            self.trace?.mark("search complete")
             self.isComplete = true
             self.onProgress?()
         }
