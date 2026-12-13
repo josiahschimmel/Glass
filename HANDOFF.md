@@ -1,5 +1,22 @@
 # Glass v1 handoff
 
+## Player PR 1 — [#17](https://github.com/josiahschimmel/Glass/pull/17)
+
+Branch `codex/player-diagnostics-up-next` from `main` at `898a18c`. Six commits, one per item. Leave unmerged for review. Paths below are under `OrivioTV/` unless marked GlassCore (source and matching tests).
+
+- `64ad4ba` (3, L4) — `Player/PlaybackMemory.swift`, `Player/PlayerViewModel.swift`, `Player/Subtitles/Subtitles.swift`, GlassCore `EnglishSubtitles.swift`. Remember manual on/off by profile and series. Off still permits the forced English fallback.
+- `f4dcd70` (2, M3) — `Core/Sources/StreamSearch.swift`, `Player/PlayerViewModel{,+Flow}.swift`. Share the alternatives search, switch on the first usable batch, stop waiting at 15 seconds, and keep the six-link limit.
+- `aa79441` (4) — Same app files plus GlassCore `StreamSearchHandoff.swift`. Search before either Up Next prompt. Advance and the picker reuse matching results under 30 minutes old. Refresh exhausted results.
+- `f160f9e` (1) — `App/{Navigation,OrivioTVApp}.swift`, `Player/Diagnostics.swift`, both player view model and engine files, `Core/Sources/StreamSearch.swift`, `Screens/Sources/StreamsView.swift`, `Screens/Settings/SettingsPages.swift`, GlassCore `PlaybackDiagnostics.swift`. A request ID links search, resolve, cache route and startup timings.
+- `105decb` (5) — `Player/Engine/{AetherPlaybackEngine,PlaybackEngine}.swift` and `Player/PlayerViewModel.swift`. Only the current engine updates loading labels.
+- PR #17 head (13) — `Player/Engine/AetherPlaybackEngine.swift`, `Player/PlayerViewModel.swift`, GlassCore `NowPlayingTitle.swift`. Set native and software ownership before load. Publish the title, then title with decoded artwork. Glass handles transport. Keep the skip buttons and clear metadata on stop.
+
+Diagnostics default off. Enable Settings → About → Advanced only on a trusted network. Anyone on the LAN can read the last 768 events at `http://<Apple TV IP>:8123/`. Caches retains the current and previous snapshots. Errors and decisions flush immediately, other writes batch for about one second. Background clears the active marker. An unclean exit indicates a foreground interruption, which may include a system kill. Disabling deletes both files.
+
+Checked AetherEngine `7.82.0` (`422784f`) in `Diagnostics/EngineLog.swift`, `StartupProgress.swift`, `AetherEngine.swift` and `Native/SoftwareNowPlaying.swift`. The presenting checkpoint measures first frame. Load options are unchanged. All 92 GlassCore tests passed locally with Swift 6.1.2.
+
+On Apple TV, check LAN access, foreground kill versus normal background, failed single-link resume, Up Next and Still watching, subtitle overrides across shows, loading stages and remote commands during episode changes.
+
 ## Settings and dead-code cleanup
 
 Branch `codex/settings-cleanup` from `main` at `c182954` (#15). Leave the merge for architect review.

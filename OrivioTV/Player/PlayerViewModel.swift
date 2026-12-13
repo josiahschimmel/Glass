@@ -323,6 +323,29 @@ final class PlayerViewModel: ObservableObject {
         startup?.mark("hybrid disk cache \(settings.value.hybridCache ? "on" : "off"), route \(cacheRoute)")
         e.prepareStartup(trace: startup, secrets: [entry.stream.url, url.absoluteString,
                                                    playbackURL.absoluteString].compactMap { $0 })
+        e.configureNowPlaying(meta: meta, video: video) { [weak self, weak e] command in
+            guard let self, let e, self.isActive, self.engine === e, !self.isSwitchingSource else {
+                // Consume delayed transport events without restarting a retired session.
+                return command != .nextTrack && command != .previousTrack
+            }
+            switch command {
+            case .play:
+                if self.isPaused || self.isFinished { self.togglePlayPause() }
+            case .pause:
+                if !self.isPaused && !self.isFinished { self.togglePlayPause() }
+            case .togglePlayPause:
+                self.togglePlayPause()
+            case .skip(let seconds):
+                if seconds.isFinite { self.seek(to: self.currentTime + seconds) }
+            case .changePosition(let target):
+                if target.isFinite { self.seek(to: target) }
+            case .nextTrack, .previousTrack:
+                return false
+            @unknown default:
+                return false
+            }
+            return true
+        }
         e.start(url: playbackURL, headers: headers, startAt: startAt)
         e.audioDelay = audioSync
         armWatchdog()

@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import MediaPlayer
 import UIKit
 import GlassPlayback
 import GlassCore
@@ -22,6 +23,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private let live: Bool
     private var bag = Set<AnyCancellable>()
     private var loadTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
     private var trace: PlaybackTrace?
     private var registeredSecrets: [String] = []
     private var rateValue: Float = 1
@@ -199,6 +201,36 @@ final class AetherPlaybackEngine: PlaybackEngine {
         return info
     }
 
+    /// Glass uses a custom video surface. Native and software hosts each need
+    /// their own opt-in before load to publish the identity staged here.
+    func configureNowPlaying(meta: MetaItem, video: MetaVideo?,
+                             transport: @escaping @MainActor (NowPlayingRemoteCommand) -> Bool) {
+        guard let core else { return }
+        core.ownsVideoNowPlayingSession = true
+        core.ownsVideoNowPlayingCommands = true
+        core.nowPlayingCommandInterceptor = transport
+        core.ownsSoftwareNowPlaying = true
+        let episode = meta.isSeries ? video : nil
+        let title = NowPlayingTitle.format(meta.name, season: episode?.season, episode: episode?.episode,
+                                          episodeTitle: episode?.title)
+        core.setNowPlayingInfo([MPMediaItemPropertyTitle: title])
+
+        let candidates = [meta.poster, meta.posterFallback, episode?.thumbnail, meta.background].compactMap { $0 }
+        artworkTask = Task { [weak self] in
+            for value in candidates {
+                guard !Task.isCancelled else { return }
+                guard let url = URL(string: value.hasPrefix("//") ? "https:" + value : value),
+                      let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) else { continue }
+                // ImagePipeline decodes with kCGImageSourceShouldCacheImmediately off-main.
+                guard let image = await ImagePipeline.shared.image(url, maxPixel: ImageSize.poster) else { continue }
+                guard !Task.isCancelled, let core = self?.core else { return }
+                let artwork = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+                core.setNowPlayingInfo([MPMediaItemPropertyTitle: title, MPMediaItemPropertyArtwork: artwork])
+                return
+            }
+        }
+    }
+
     /// Called once for each new adapter, before its first load.
     func prepareStartup(trace: PlaybackTrace?, secrets: [String]) {
         guard let core else { return }
@@ -300,6 +332,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
     }
 
     func stop() {
+        artworkTask?.cancel()
+        artworkTask = nil
+        core?.nowPlayingCommandInterceptor = nil
+        core?.setNowPlayingInfo([:])
         loadTask?.cancel()
         loadTask = nil
         bag.removeAll()
