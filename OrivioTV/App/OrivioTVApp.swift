@@ -61,10 +61,28 @@ enum Migrations {
         let done = Persistence.key("migration.removeChannelProvider.v1")
         guard !Persistence.bool(forKey: done) else { return }
 
-        // Purge both prefixes before the older rename migration can copy credentials.
-        let settings = "livetv.settings.v1"
-        let keys = [Persistence.key(settings), "nuvio." + settings]
-        for key in keys { Persistence.removePreference(forKey: key) }
+        // Favorites and reminders used channel IDs containing the entire stream URL.
+        // Include every profile, even those no longer in the profile list.
+        func retired(_ key: String) -> Bool {
+            key.hasPrefix("orivio.livetv.") || key.hasPrefix("nuvio.livetv.")
+        }
+        var complete = true
+        var keys = Set(Persistence.defaults.dictionaryRepresentation().keys.filter(retired))
+        do {
+            keys.formUnion(try Persistence.overflowKeys().filter(retired))
+        } catch { complete = false }
+
+        // Oversized blobs can be the only remaining copy, including on a retry.
+        do {
+            let names = try FileManager.default.contentsOfDirectory(atPath: Persistence.dataURL.path)
+            for name in names {
+                if let key = name.removingPercentEncoding, retired(key) { keys.insert(key) }
+            }
+        } catch { complete = false }
+        for key in keys {
+            do { try Persistence.removePreference(forKey: key) }
+            catch { complete = false }
+        }
 
         // Channel URLs and the provider fingerprint also contained credentials.
         let files = keys.map { Persistence.blobURL(for: $0) } + [
@@ -72,7 +90,6 @@ enum Migrations {
             Persistence.fileURL("livetv-channels.json"),
             Persistence.fileURL("livetv-channels-fingerprint.txt")
         ]
-        var complete = true
         for url in files {
             do { try FileManager.default.removeItem(at: url) }
             catch CocoaError.fileNoSuchFile { continue }

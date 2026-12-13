@@ -165,15 +165,30 @@ enum Persistence {
 
     private static var overflowURL: URL { dataURL.appendingPathComponent("prefs-overflow.plist") }
 
+    /// Caller holds overflowLock. A failed read must leave the migration retryable.
+    private static func loadOverflowIfNeeded() throws {
+        guard overflowCache == nil else { return }
+        do {
+            let data = try Data(contentsOf: overflowURL)
+            let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+            guard let values = plist as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
+            overflowCache = values
+        } catch CocoaError.fileReadNoSuchFile {
+            overflowCache = [:]
+        }
+    }
+
+    static func overflowKeys() throws -> [String] {
+        overflowLock.lock()
+        defer { overflowLock.unlock() }
+        try loadOverflowIfNeeded()
+        return Array((overflowCache ?? [:]).keys)
+    }
+
     private static func overflowLookup(_ key: String) -> (found: Bool, value: Any?) {
         overflowLock.lock()
         defer { overflowLock.unlock() }
-        if overflowCache == nil {
-            let data = try? Data(contentsOf: overflowURL)
-            overflowCache = data.flatMap {
-                try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any]
-            } ?? [:]
-        }
+        try? loadOverflowIfNeeded()
         guard let raw = overflowCache?[key] else { return (false, nil) }
         return (true, raw is NSNull ? nil : raw)
     }
@@ -181,12 +196,7 @@ enum Persistence {
     private static func overflowSet(_ value: Any?, forKey key: String) {
         overflowLock.lock()
         defer { overflowLock.unlock() }
-        if overflowCache == nil {
-            let data = try? Data(contentsOf: overflowURL)
-            overflowCache = data.flatMap {
-                try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any]
-            } ?? [:]
-        }
+        do { try loadOverflowIfNeeded() } catch { return }
         overflowCache?[key] = value ?? NSNull()
         if let data = try? PropertyListSerialization.data(fromPropertyList: overflowCache ?? [:],
                                                           format: .binary, options: 0) {
@@ -209,23 +219,19 @@ enum Persistence {
         try? FileManager.default.removeItem(at: overflowURL)
     }
 
-    private static func overflowRemove(_ key: String) {
+    private static func overflowRemove(_ key: String) throws {
         overflowLock.lock()
         defer { overflowLock.unlock() }
-        if overflowCache == nil {
-            let data = try? Data(contentsOf: overflowURL)
-            overflowCache = data.flatMap {
-                try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any]
-            } ?? [:]
-        }
-        guard overflowCache?[key] != nil else { return }
-        overflowCache?.removeValue(forKey: key)
-        if let cache = overflowCache, !cache.isEmpty,
-           let data = try? PropertyListSerialization.data(fromPropertyList: cache, format: .binary, options: 0) {
-            try? data.write(to: overflowURL, options: .atomic)
+        try loadOverflowIfNeeded()
+        guard var remaining = overflowCache, remaining.removeValue(forKey: key) != nil else { return }
+        if remaining.isEmpty {
+            do { try FileManager.default.removeItem(at: overflowURL) }
+            catch CocoaError.fileNoSuchFile { }
         } else {
-            try? FileManager.default.removeItem(at: overflowURL)
+            let data = try PropertyListSerialization.data(fromPropertyList: remaining, format: .binary, options: 0)
+            try data.write(to: overflowURL, options: .atomic)
         }
+        overflowCache = remaining
     }
 
     private static func primitive(forKey key: String) -> Any? {
@@ -253,9 +259,9 @@ enum Persistence {
     }
 
     /// Remove both preference copies even on a recovery launch that redirects writes.
-    static func removePreference(forKey key: String) {
+    static func removePreference(forKey key: String) throws {
         defaults.removeObject(forKey: key)
-        overflowRemove(key)
+        try overflowRemove(key)
     }
 
     static func set(_ value: Any?, forKey key: String) {
@@ -269,7 +275,7 @@ enum Persistence {
         } else {
             if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
             // A value left in the overflow file would shadow this write.
-            overflowRemove(key)
+            try? overflowRemove(key)
         }
     }
 
