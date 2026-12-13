@@ -3,7 +3,7 @@ import AVFoundation
 import GlassCore
 
 enum PlayerOverlay: Equatable {
-    case none, controls, pauseInfo, audio, subtitles, episodes, sources, speed, engine, info
+    case none, controls, pauseInfo, audio, subtitles, episodes, sources, speed, info
     /// Live TV: the channel list (mini guide).
     case channels
     case upNext, stillWatching, postPlay
@@ -11,7 +11,7 @@ enum PlayerOverlay: Equatable {
 
     /// "Transport visible" = controls, pauseInfo, audio, subtitles.
     var transportVisible: Bool { [.controls, .pauseInfo, .audio, .subtitles].contains(self) }
-    var isPicker: Bool { [.episodes, .sources, .speed, .engine, .channels].contains(self) }
+    var isPicker: Bool { [.episodes, .sources, .speed, .channels].contains(self) }
 }
 
 /// Coarse focus area the screen reports, so remote handling knows the context.
@@ -542,13 +542,6 @@ final class PlayerViewModel: ObservableObject {
         openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: max(currentTime, sessionFloor))
     }
 
-    func switchEngine(_ kind: EngineKind) {
-        decisions.log("engine", kind.label, "chosen in the player")
-        let at = currentTime
-        overlay = .none
-        openEngine(kind, url: request.url, headers: request.headers, startAt: at)
-    }
-
     // MARK: - Transport
 
     func togglePlayPause() {
@@ -788,7 +781,7 @@ final class PlayerViewModel: ObservableObject {
 
     private func startPreviews() {
         previewsStarted = true
-        guard settings.value.scrubPreviews, ScrubPreviews.eligible(url: request.url, isLive: isLive) else { return }
+        guard ScrubPreviews.eligible(url: request.url, isLive: isLive) else { return }
         previews.start(url: request.url, duration: duration)
     }
 

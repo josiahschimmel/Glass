@@ -107,7 +107,7 @@ struct PickerRowStyle: ButtonStyle {
     }
 }
 
-/// Layer 11: Sources, Episodes, Speed, Engine (reached from the info sheet, Up Next or the error card).
+/// Layer 11: Sources, Episodes, Speed, Channels (reached from the info sheet, Up Next or the error card).
 struct PlayerPickers: View {
     @ObservedObject var vm: PlayerViewModel
     var focus: FocusState<PlayerFocus?>.Binding
@@ -122,10 +122,6 @@ struct PlayerPickers: View {
                          focus: focus) { id in
                 if let v = Float(id) { vm.setSpeed(v) }
                 back()
-            }
-        case .engine:
-            InfusePicker(title: "Engine", rows: engineRows, focus: focus) { id in
-                if id == "auto" { vm.switchEngine(vm.chooseEngine()) } else if let k = EngineKind(rawValue: id) { vm.switchEngine(k) }
             }
         case .channels:
             InfusePicker(title: "Channels", rows: channelRows, focus: focus) { id in
@@ -161,11 +157,6 @@ struct PlayerPickers: View {
     private func back() {
         vm.overlay = vm.returnOverlay ?? .none
         vm.returnOverlay = nil
-    }
-
-    private var engineRows: [InfuseRow] {
-        [InfuseRow(id: EngineKind.aether.rawValue, title: "AetherEngine",
-                   subtitle: "TrueHD Atmos 5.1.2 and Dolby Vision", checked: true)]
     }
 
     private var sources: some View {

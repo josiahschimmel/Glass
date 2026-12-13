@@ -278,7 +278,6 @@ private struct PlaybackSettings: View {
             ToggleRow(label: "Skip Intro button", isOn: $player.value.skipIntroButton)
             ToggleRow(label: "Auto-skip intros", isOn: $player.value.autoSkipIntros)
             ToggleRow(label: "AniSkip for anime", isOn: $player.value.aniSkip)
-            ToggleRow(label: "Scrub preview frames", isOn: $player.value.scrubPreviews)
         }
         SettingsGroup(header: "Sources") {
             ToggleRow(label: "Link filters", isOn: $player.value.linkFilters)
@@ -301,9 +300,7 @@ private struct PlaybackSettings: View {
             }
         }
         SettingsGroup(header: "Player", footer: "Glass plays everything in AetherEngine: TrueHD Atmos as 5.1.2, Dolby Vision Profile 7 as 8.1.") {
-            PickerRow(label: "Playback mode", options: PlaybackMode.allCases, selection: $player.value.playbackMode, title: \.label)
             ToggleRow(label: "Hybrid disk cache", isOn: $player.value.hybridCache)
-            ToggleRow(label: "Dolby Atmos passthrough", isOn: $player.value.atmosPassthrough)
             PickerRow(label: "Video scaling", options: VideoScaling.allCases, selection: $player.value.videoScaling, title: \.label)
         }
         SettingsGroup(header: "Content & trailers") {

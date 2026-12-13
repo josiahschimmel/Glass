@@ -341,7 +341,7 @@ extension PlayerViewModel {
     func menuLadder() {
         if scrub != nil { cancelScrub(); return }
         switch overlay {
-        case .episodes, .sources, .speed, .engine, .channels:
+        case .episodes, .sources, .speed, .channels:
             if pickingNextSource { cancelNextSourcePicker(); return }
             overlay = returnOverlay ?? .none
             returnOverlay = nil
