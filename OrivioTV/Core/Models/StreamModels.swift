@@ -78,8 +78,8 @@ struct Stream: Codable, Hashable {
     }
 
     var isTorrent: Bool { infoHash != nil && (url ?? "").isEmpty }
-    var isExternal: Bool { (url ?? "").isEmpty && infoHash == nil && externalUrl != nil }
-    var isPlayable: Bool { !(url ?? "").isEmpty || infoHash != nil || ytId != nil }
+    var isExternal: Bool { externalUrl != nil && !isPlayable }
+    var isPlayable: Bool { StreamTraits.hasPlaybackTarget(url: url, infoHash: infoHash, ytId: ytId) }
 
     var proxyRequestHeaders: [String: String] { behaviorHints?.proxyHeaders?.request ?? [:] }
 

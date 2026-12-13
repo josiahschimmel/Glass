@@ -2,6 +2,17 @@ import XCTest
 import GlassCore
 
 final class StreamTraitsTests: XCTestCase {
+    func testExternalOnlyOrBlankInputsHaveNoPlaybackTarget() {
+        XCTAssertFalse(StreamTraits.hasPlaybackTarget(url: nil, infoHash: nil, ytId: nil))
+        XCTAssertFalse(StreamTraits.hasPlaybackTarget(url: " \n", infoHash: "", ytId: "\t"))
+    }
+
+    func testEachInternalResolverInputQualifiesIndependently() {
+        XCTAssertTrue(StreamTraits.hasPlaybackTarget(url: "https://example.org/video", infoHash: nil, ytId: nil))
+        XCTAssertTrue(StreamTraits.hasPlaybackTarget(url: "", infoHash: "abc123", ytId: nil))
+        XCTAssertTrue(StreamTraits.hasPlaybackTarget(url: nil, infoHash: nil, ytId: "video-id"))
+    }
+
     func testPreviewMatchesStableSortAcrossTiesAndLateArrivals() {
         struct Link: Equatable { let id: Int; let score: Int }
         let links = [3, 3, 2, 3, 3, 4, -1, 4, 4, 4].enumerated().map { Link(id: $0.offset, score: $0.element) }

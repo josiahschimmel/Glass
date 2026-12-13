@@ -151,6 +151,15 @@ public struct StreamTraits: Hashable, Sendable {
         return byteCount(n * mult)
     }
 
+    /// Only inputs understood by StreamResolver count. An add-on's externalUrl
+    /// can neither qualify a stream nor disqualify an otherwise playable one.
+    public static func hasPlaybackTarget(url: String?, infoHash: String?, ytId: String?) -> Bool {
+        func present(_ value: String?) -> Bool {
+            value?.contains(where: { !$0.isWhitespace }) == true
+        }
+        return present(url) || present(infoHash) || present(ytId)
+    }
+
     /// Provider hints and scaled size labels both arrive as doubles. Preserve
     /// the original truncation of fractional bytes before checking the range.
     public static func byteCount(_ bytes: Double) -> Int64? {

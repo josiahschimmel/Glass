@@ -140,11 +140,12 @@ final class DisplayModeManager {
     /// whether the panel may now be switching back (the caller waits it out).
     @discardableResult
     func releaseForExit() -> Bool {
-        let hadMode = pinned != nil
         pinned = nil
         guard let dm = displayManager else { return false }
+        // AetherEngine can set the window's criteria without going through request().
+        let hadCriteria = dm.preferredDisplayCriteria != nil
         dm.preferredDisplayCriteria = nil
-        return hadMode && dm.isDisplayCriteriaMatchingEnabled
+        return hadCriteria
     }
 
     static func formatDescription(for range: Range) -> CMFormatDescription? {

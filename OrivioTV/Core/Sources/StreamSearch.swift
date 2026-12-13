@@ -146,7 +146,7 @@ final class StreamSearch: ObservableObject {
     /// Playable links → entries (runs in the fetching task, not on main).
     /// The index only has to be unique within one add-on's list (ids carry the add-on id).
     nonisolated static func entries(_ streams: [Stream], name: String, addonID: String) -> [StreamEntry] {
-        streams.filter { $0.isPlayable || $0.externalUrl != nil }.enumerated().map { i, s in
+        streams.filter(\.isPlayable).enumerated().map { i, s in
             StreamEntry(stream: s, addonName: name, addonID: addonID, index: i + 1)
         }
     }
@@ -333,7 +333,8 @@ enum AutoSelect {
 
     /// 2. Reuse last link — the stored stream itself, if inside the window.
     static func reuseLastLink(ctx: Context, progress: ProgressStore) -> LastLink? {
-        guard ctx.settings.reuseLastLink, let last = progress.lastLink(for: ctx.titleKey) else { return nil }
+        guard ctx.settings.reuseLastLink, let last = progress.lastLink(for: ctx.titleKey),
+              last.stream.isPlayable else { return nil }
         guard Date().timeIntervalSince(last.savedAt) < TimeInterval(ctx.settings.reuseWindowHours * 3600) else { return nil }
         guard !RejectedLinks.isRejected(last.rejectionKey, title: ctx.titleKey) else { return nil }
         return last
