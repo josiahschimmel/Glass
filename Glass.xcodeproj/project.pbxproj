@@ -76,9 +76,8 @@
 		861C9B7FADD0C403F6BFE013 /* Tokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 326E0569E9932C14EA0E38D6 /* Tokens.swift */; };
 		8FB4026E02A0C4EDBF643AD4 /* MediaServerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D6432C28A29872BA88D93BE /* MediaServerSettings.swift */; };
 		907533AF9BAF45F3FD373B50 /* RemoteInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8DCE70635C3C65E8553BFE1 /* RemoteInput.swift */; };
-		90E965FB9D634AA32143264E /* CollectionsSettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01F2EB467F64511BE8E357B /* CollectionsSettingsPage.swift */; };
 		91602E038C48330BF6A7B7B9 /* DiscoverTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 543FA4296AACD1F3DEC5C5C4 /* DiscoverTab.swift */; };
-		96C66EF70A5778F224F116FF /* AddonsSettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 011A445613DCEBE9414ADF54 /* AddonsSettingsPage.swift */; };
+		96C66EF70A5778F224F116FF /* ProfileSettingsPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 011A445613DCEBE9414ADF54 /* ProfileSettingsPages.swift */; };
 		97B69BADCC07E6A5BB9AE1BB /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20DE55BED1C8AF607748E5C /* LibraryStore.swift */; };
 		990FD7D18D78E92AEF0740AF /* Basics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F7847BBC6EAD9B77C4235A6 /* Basics.swift */; };
 		99A449991A485988CA028791 /* ToastCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8D0D2616BF1001ADE2E669E /* ToastCenter.swift */; };
@@ -157,7 +156,7 @@
 
 /* Begin PBXFileReference section */
 		004482370EFE6A0DB2244C10 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		011A445613DCEBE9414ADF54 /* AddonsSettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddonsSettingsPage.swift; sourceTree = "<group>"; };
+		011A445613DCEBE9414ADF54 /* ProfileSettingsPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSettingsPages.swift; sourceTree = "<group>"; };
 		03129E1A90862441E5295563 /* AddonModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddonModels.swift; sourceTree = "<group>"; };
 		085339D9A62BFACA153A3D1A /* StreamResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamResolver.swift; sourceTree = "<group>"; };
 		0CC6DADFF2D680AEF708DB8D /* MediaServerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaServerViews.swift; sourceTree = "<group>"; };
@@ -240,7 +239,6 @@
 		B96F5D49FDC345BF1F4E75F8 /* ProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileStore.swift; sourceTree = "<group>"; };
 		BBC9DCE24A7CB9CA82CE090D /* AddonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddonClient.swift; sourceTree = "<group>"; };
 		BC54ACBD0BF52D002B8B6DC9 /* CollectionScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionScreen.swift; sourceTree = "<group>"; };
-		C01F2EB467F64511BE8E357B /* CollectionsSettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionsSettingsPage.swift; sourceTree = "<group>"; };
 		C1A7D0D1B64E016211639283 /* PlayerInfoSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerInfoSheet.swift; sourceTree = "<group>"; };
 		C865821313538C54068A9A1A /* GlassUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = GlassUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		CE159BBC1CE7195160E54884 /* PictureInPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPicture.swift; sourceTree = "<group>"; };
@@ -692,8 +690,7 @@
 		F695AD57B4AA4A9A34662B17 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
-				011A445613DCEBE9414ADF54 /* AddonsSettingsPage.swift */,
-				C01F2EB467F64511BE8E357B /* CollectionsSettingsPage.swift */,
+				011A445613DCEBE9414ADF54 /* ProfileSettingsPages.swift */,
 				8D6432C28A29872BA88D93BE /* MediaServerSettings.swift */,
 				E9D1F1ABD475AF49DF5597EF /* SettingsComponents.swift */,
 				AF7BB5728C5491C9AE395B6C /* SettingsPages.swift */,
@@ -885,7 +882,6 @@
 				5769CFC71B1965D7FB23CE9D /* AddonClient.swift in Sources */,
 				5E5FB383C728619735CD5409 /* AddonManager.swift in Sources */,
 				61D6863BEDDC46B64386F407 /* AddonModels.swift in Sources */,
-				96C66EF70A5778F224F116FF /* AddonsSettingsPage.swift in Sources */,
 				2FCC58394F1CB85097C855EE /* AppGroup.swift in Sources */,
 				05CA10B164E5F6C2F715A0EA /* AppStores.swift in Sources */,
 				537662EF63E0A9C031AB0B65 /* ArtField.swift in Sources */,
@@ -898,7 +894,6 @@
 				32AF19C4C6357556EEC17091 /* CastService.swift in Sources */,
 				42FC8BEBCD9EC45DC9B4A9DF /* CloudLibraryView.swift in Sources */,
 				EC9C125790D1AE2EF90D8729 /* CollectionScreen.swift in Sources */,
-				90E965FB9D634AA32143264E /* CollectionsSettingsPage.swift in Sources */,
 				B8089F922FEF83B72B230CB0 /* CollectionsStore.swift in Sources */,
 				B02296DB1EA5C67EFF8F8AC7 /* DebridService.swift in Sources */,
 				5198CA578E5027F7AE14AC01 /* DebugLog.swift in Sources */,
@@ -956,6 +951,7 @@
 				3AE0DA6B02A26B2D4CD72A30 /* PlayerViewModel+Flow.swift in Sources */,
 				7E73050E4EEFCBF3E722B5EC /* PlayerViewModel.swift in Sources */,
 				0AC6B62FD20D32C21BADE3EE /* ProfileGateView.swift in Sources */,
+				96C66EF70A5778F224F116FF /* ProfileSettingsPages.swift in Sources */,
 				A0178DC81D8E698BB5FB734D /* ProfileStore.swift in Sources */,
 				4A3B1C0E8168E842C823831E /* ProgressStore.swift in Sources */,
 				79D8E362C42304B051EF6943 /* RatingsServices.swift in Sources */,

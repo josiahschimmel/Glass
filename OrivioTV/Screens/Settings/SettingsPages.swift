@@ -151,6 +151,7 @@ private struct EmailSignInPage: View {
 // MARK: - Appearance
 
 private struct AppearanceSettingsPage: View {
+    @EnvironmentObject private var home: HomeSettingsStore
     @EnvironmentObject private var appearance: AppearanceStore
 
     var body: some View {
@@ -170,160 +171,9 @@ private struct AppearanceSettingsPage: View {
                       onPreview: { a in appearance.preview = a.map { var s = appearance.value; s.accent = $0; return s } })
             ToggleRow(label: "Artwork-tinted backgrounds", isOn: $appearance.value.artworkTint)
         }
-    }
-}
-
-// MARK: - Home & Layout
-
-private struct HomeLayoutSettings: View {
-    @EnvironmentObject private var home: HomeSettingsStore
-    @EnvironmentObject private var addons: AddonManager
-    @EnvironmentObject private var nav: SettingsNav
-
-    private var heroSources: [String?] { [nil] + HomeRowsPage.catalogRows(addons).map(\.key) }
-
-    var body: some View {
-        SettingsGroup(header: "Hero") {
-            PickerRow(label: "Hero layout", options: HeroLayout.allCases, selection: $home.value.heroLayout, title: \.label)
-            PickerRow(label: "Hero source", options: heroSources, selection: $home.value.heroSource) { key in
-                key.flatMap { k in HomeRowsPage.catalogRows(addons).first { $0.key == k }?.title } ?? "Automatic"
-            }
-            ToggleRow(label: "Hero video", detail: "Plays the trailer muted behind the art", isOn: $home.value.heroVideo)
-            ToggleRow(label: "Trailer sound", detail: "Trailers on Home and title pages play with sound", isOn: $home.value.trailerSound)
-            ToggleRow(label: "Featured section", isOn: $home.value.featuredSection)
-        }
-        SettingsGroup(header: "Posters") {
-            ToggleRow(label: "Landscape posters", isOn: $home.value.landscapePosters)
-            ToggleRow(label: "Poster labels", isOn: $home.value.posterLabels)
-            ToggleRow(label: "Poster banners", isOn: $home.value.posterBanners)
-            ToggleRow(label: "Hide unreleased content", isOn: $home.value.hideUnreleased)
-        }
-        SettingsGroup(header: "Continue Watching", footer: "Hide spoilers blurs unwatched episode stills and barely-started next-up art.") {
-            PickerRow(label: "Sort", options: ContinueWatchingSort.allCases, selection: $home.value.cwSort, title: \.label)
-            ToggleRow(label: "Episode thumbnails", isOn: $home.value.episodeThumbnails)
-            ToggleRow(label: "Next up from furthest episode", isOn: $home.value.nextUpFromFurthest)
-            ToggleRow(label: "Show unaired next up", isOn: $home.value.showUnairedNextUp)
-            ToggleRow(label: "Hide spoilers", isOn: $home.value.hideSpoilers)
-            ToggleRow(label: "Upcoming episode countdown", isOn: $home.value.upcomingCountdown)
-        }
-        SettingsGroup(header: "Rows") {
-            ToggleRow(label: "“To Watch After” rows",
-                      detail: "Shows picks like “Comedies to Watch After …” based on the last titles you finished",
-                      isOn: $home.value.afterWatchingRows)
-            SettingsRow(label: "Home rows", detail: "Reorder, rename or hide catalog rows", chevron: true) {
-                nav.push("Home Rows") { HomeRowsPage() }
-            }
-            SettingsRow(label: "Collections", detail: "Folders of titles from add-ons, TMDB and Trakt", chevron: true) {
-                nav.push("Collections") { CollectionsSettingsPage() }
-            }
-            PickerRow(label: "Collection GIFs", options: FocusArtMode.allCases, selection: $home.value.focusArt, title: \.label)
-            PickerRow(label: "Auto-refresh Home", options: [0, 15, 30, 60, 180], selection: $home.value.autoRefreshMinutes) {
-                $0 == 0 ? "Off" : ($0 < 60 ? "Every \($0) min" : "Every \($0 / 60) hr")
-            }
-        }
-        SettingsGroup(header: "Sources page") {
-            ToggleRow(label: "Full stream names", detail: "Show each link's whole release name instead of one line",
-                      isOn: $home.value.fullStreamNames)
-        }
-        LinkBadgesGroup()
-    }
-}
-
-/// Badger link badges: a community pack of regex rules that tags each link
-/// (4K, Dolby Vision, Atmos, Remux…) with a logo chip. Synced with your Orivio
-/// account like the other Orivio apps.
-private struct LinkBadgesGroup: View {
-    @EnvironmentObject private var badges: StreamBadgeStore
-    @State private var working = false
-
-    var body: some View {
-        SettingsGroup(header: "Link badges",
-                      footer: badges.lastStatus ?? "Badge packs come from Badger (nintle.github.io/Badger) — paste the pack's JSON link, or set one up on another device and sync it here.") {
-            SettingsRow(label: "Badge pack", value: badges.isConfigured ? "\(badges.filterCount) badges" : "None", action: {})
-            TextEntryRow(label: badges.isConfigured ? "Replace from URL" : "Import from URL",
-                         text: Binding(get: { badges.sourceURL }, set: { url in
-                             guard !url.isEmpty, url != badges.sourceURL else { return }
-                             working = true
-                             Task { await badges.importPack(from: url); working = false }
-                         }),
-                         placeholder: "https://…/badges.json",
-                         footer: "A Badger pack's JSON link. Pastebin and Gist page links work too.",
-                         keyboard: .URL)
-            SettingsRow(label: working ? "Syncing…" : "Sync from Glass account", icon: "arrow.triangle.2.circlepath") {
-                guard !working else { return }
-                working = true
-                Task {
-                    badges.lastStatus = await OrivioSync.shared.pullBadges(manual: true)
-                    working = false
-                }
-            }
-            if badges.isConfigured {
-                PickerRow(label: "Badge size", options: BadgeSize.allCases,
-                          selection: Binding(get: { badges.size }, set: { badges.setSize($0) }), title: \.label)
-                SettingsRow(label: "Remove badge pack", destructive: true) { badges.remove() }
-            }
-        }
-    }
-}
-
-struct HomeRowsPage: View {
-    @EnvironmentObject private var home: HomeSettingsStore
-    @EnvironmentObject private var addons: AddonManager
-    @EnvironmentObject private var nav: SettingsNav
-
-    struct CatalogRow: Hashable { let key: String; let title: String; let addon: String }
-
-    static func catalogRows(_ addons: AddonManager) -> [CatalogRow] {
-        var out: [CatalogRow] = []
-        for a in addons.enabled {
-            for c in a.manifest.catalogs where !c.requiresExtra && !c.isSearchOnly {
-                let typeName = c.type == "movie" ? "Movies" : (c.type == "series" ? "Shows" : c.type.capitalized)
-                let base = c.name.isEmpty ? c.id : c.name
-                let title = base.localizedCaseInsensitiveContains(typeName) ? base : "\(base) \(typeName)"
-                out.append(CatalogRow(key: "\(a.manifest.id)|\(c.type)|\(c.id)", title: title, addon: a.displayName))
-            }
-        }
-        return out
-    }
-
-    var body: some View {
-        let rows = Self.catalogRows(addons)
-        let ordered = home.ordered(rows.map(\.key)).compactMap { k in rows.first { $0.key == k } }
-        if ordered.isEmpty {
-            Text("Install an add-on with catalogs to arrange Home rows.").textStyle(.body, color: Palette.textSecondary)
-        } else {
-            SettingsGroup(footer: "Select a row to rename, move or hide it.") {
-                ForEach(ordered, id: \.key) { r in
-                    let cfg = home.config(for: r.key)
-                    SettingsRow(label: cfg?.customTitle ?? r.title, detail: r.addon, value: cfg?.hidden == true ? "Hidden" : nil, chevron: true) {
-                        nav.push(cfg?.customTitle ?? r.title) { HomeRowEditPage(row: r, keys: ordered.map(\.key)) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct HomeRowEditPage: View {
-    let row: HomeRowsPage.CatalogRow
-    let keys: [String]
-    @EnvironmentObject private var home: HomeSettingsStore
-
-    private var cfg: HomeRowConfig { home.config(for: row.key) ?? HomeRowConfig(key: row.key) }
-
-    var body: some View {
-        SettingsGroup {
-            ToggleRow(label: "Show on Home", isOn: Binding(get: { !cfg.hidden }, set: { v in var c = cfg; c.hidden = !v; home.setConfig(c) }))
-            TextEntryRow(label: "Name", text: Binding(get: { cfg.customTitle ?? "" }, set: { v in
-                var c = cfg; c.customTitle = v.isEmpty ? nil : v; home.setConfig(c)
-            }), placeholder: row.title, footer: "Leave empty to use “\(row.title)”.")
-            ToggleRow(label: "Numbered (Top 10 style)", isOn: Binding(get: { cfg.numbered ?? false }, set: { v in
-                var c = cfg; c.numbered = v; home.setConfig(c)
-            }))
-        }
-        SettingsGroup(header: "Position") {
-            SettingsRow(label: "Move Up", icon: "arrow.up") { home.move(row.key, by: -1, among: keys) }
-            SettingsRow(label: "Move Down", icon: "arrow.down") { home.move(row.key, by: 1, among: keys) }
+        SettingsGroup(header: "Trailers") {
+            ToggleRow(label: "Hero video", detail: "Automatically play trailers behind the artwork on Home", isOn: $home.value.heroVideo)
+            ToggleRow(label: "Trailer sound", detail: "Play trailers with sound on Home and title pages", isOn: $home.value.trailerSound)
         }
     }
 }
@@ -384,72 +234,6 @@ private struct StreamsSettings: View {
             if !saved.isEmpty { draft = saved }
         case .failure(let error):
             status = error.localizedDescription
-        }
-    }
-}
-
-// MARK: - Content
-
-private struct ContentSettings: View {
-    @EnvironmentObject private var addons: AddonManager
-    @EnvironmentObject private var liveTV: LiveTVSettingsStore
-    @EnvironmentObject private var nav: SettingsNav
-
-    var body: some View {
-        SettingsGroup(header: "Add-ons") {
-            SettingsRow(label: "Add-ons", value: "\(addons.addons.count) installed", chevron: true) {
-                nav.push("Add-ons") { AddonsSettingsPage() }
-            }
-        }
-        SettingsGroup(header: "Live TV", footer: "Live preview plays the focused channel muted in the Live TV header.") {
-            ToggleRow(label: "Live TV tab", isOn: $liveTV.value.enabled)
-            TextEntryRow(label: "Location", text: $liveTV.value.country, placeholder: "Country code, e.g. US")
-            PickerRow(label: "Preferred language", options: [""] + Languages.common, selection: $liveTV.value.language) {
-                $0.isEmpty ? "Any" : Languages.name($0)
-            }
-            TextEntryRow(label: "Custom playlist URL", text: $liveTV.value.customPlaylistURL, placeholder: "https://…/playlist.m3u", keyboard: .URL)
-            ToggleRow(label: "Add-on channels", isOn: $liveTV.value.useAddonChannels)
-            ToggleRow(label: "Live preview", isOn: $liveTV.value.livePreview)
-        }
-        SettingsGroup(header: "IPTV provider (Xtream)") {
-            TextEntryRow(label: "Server", text: $liveTV.value.xtreamServer, placeholder: "http://provider:8080", keyboard: .URL)
-            TextEntryRow(label: "Username", text: $liveTV.value.xtreamUsername)
-            TextEntryRow(label: "Password", text: $liveTV.value.xtreamPassword, masked: true)
-        }
-        GuideSettingsGroup()
-    }
-}
-
-// MARK: - Integrations
-
-private struct IntegrationsSettings: View {
-    @EnvironmentObject private var tmdb: TMDBSettingsStore
-    @EnvironmentObject private var mdblist: MDBListSettingsStore
-    @EnvironmentObject private var torrent: TorrentSettingsStore
-    @State private var torrentStatus: String?
-
-    var body: some View {
-        SettingsGroup(header: "TMDB", footer: "Your own TMDB key adds cast photos and characters, collections, studios and better recommendations.") {
-            ToggleRow(label: "Use TMDB", isOn: $tmdb.value.enabled)
-            TextEntryRow(label: "API key", text: $tmdb.value.apiKey, masked: true, placeholder: "TMDB API key (v3)",
-                         footer: "Create a free key at themoviedb.org → Settings → API.")
-            PickerRow(label: "Language", options: ["en-US", "en-GB", "es-ES", "fr-FR", "de-DE", "it-IT", "pt-BR", "nl-NL", "ja-JP", "ko-KR"],
-                      selection: $tmdb.value.language) { $0 }
-            ToggleRow(label: "Enrich Continue Watching", detail: "Fills missing art and titles for synced rows", isOn: $tmdb.value.enrichContinueWatching)
-        }
-        SettingsGroup(header: "MDBList", footer: "Shows aggregated ratings (Rotten Tomatoes, Metacritic, Letterboxd…) on Detail pages.") {
-            ToggleRow(label: "Use MDBList", isOn: $mdblist.value.enabled)
-            TextEntryRow(label: "API key", text: $mdblist.value.apiKey, masked: true)
-        }
-        MediaServerSettingsGroup()
-        SettingsGroup(header: "P2P", footer: "Plays torrent sources through your TorrServer when no debrid service is connected.") {
-            ToggleRow(label: "Use TorrServer", isOn: $torrent.value.enabled)
-            TextEntryRow(label: "Server URL", text: $torrent.value.serverURL, keyboard: .URL)
-            SettingsRow(label: "Test connection", value: torrentStatus) {
-                torrentStatus = "Testing…"
-                let url = torrent.value.serverURL
-                Task { torrentStatus = await TorrServerService.test(server: url) ? "Connected" : "Not responding" }
-            }
         }
     }
 }
