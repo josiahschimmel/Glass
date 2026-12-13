@@ -58,7 +58,8 @@ enum AddonClient {
     static func fetchManifest(_ manifestURL: String, timeout: TimeInterval = 15) async throws -> AddonManifest {
         let normalized = InstalledAddon.normalizeManifestURL(manifestURL)
         guard let url = URL(string: normalized) else { throw HTTPError.badURL(manifestURL) }
-        let data = try await HTTP.data(url, fresh: true, timeout: timeout)
+        let request = HTTP.request(url, fresh: true, timeout: timeout)
+        let (data, _) = try await HTTP.data(request, retryAddonGET: true)
         guard let manifest = try? JSONDecoder.orivio.decode(AddonManifest.self, from: data) else {
             return .placeholder()
         }
@@ -85,7 +86,7 @@ enum AddonClient {
         guard let url = catalogURL(addon, type: type, id: id, extras: extras) else { throw HTTPError.badURL(addon.baseURL) }
         let key = url.absoluteString
         if let hit = catalogCache.get(key) { return hit }
-        let response = try await HTTP.json(CatalogResponse.self, url: url, timeout: timeout)
+        let response = try await HTTP.json(CatalogResponse.self, HTTP.request(url, timeout: timeout), retryAddonGET: true)
         let metas = response.metas.compactMap { m -> MetaItem? in
             var m = m
             if m.type.isEmpty { m.type = type }
@@ -102,7 +103,7 @@ enum AddonClient {
         guard let url = URL(string: path) else { return nil }
         let key = url.absoluteString
         if let hit = metaCache.get(key) { return hit }
-        let response = try await HTTP.json(MetaResponse.self, url: url, timeout: 20)
+        let response = try await HTTP.json(MetaResponse.self, HTTP.request(url), retryAddonGET: true)
         guard var meta = response.meta, !meta.id.isEmpty || !meta.name.isEmpty else { return nil }
         if meta.id.isEmpty { meta.id = id }
         if meta.type.isEmpty { meta.type = type }
@@ -118,7 +119,7 @@ enum AddonClient {
         if let q = URL(string: addon.manifestURL)?.query, !q.isEmpty { path += "?\(q)" }
         guard let url = URL(string: path) else { throw HTTPError.badURL(addon.baseURL) }
         let request = HTTP.request(url, fresh: true, timeout: timeout)
-        return try await HTTP.json(StreamsResponse.self, request, session: HTTP.ephemeral).streams
+        return try await HTTP.json(StreamsResponse.self, request, session: HTTP.ephemeral, retryAddonGET: true).streams
     }
 
     // MARK: Subtitles (10 min; an empty list is evicted — rate-limited add-ons answer 200 [])
