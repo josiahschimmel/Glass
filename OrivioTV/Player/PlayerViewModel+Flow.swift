@@ -111,7 +111,6 @@ extension PlayerViewModel {
         overlay = .none
         saveProgress(transient: false)
         if duration > 0, currentTime / duration >= 0.9 { AppStores.shared.watched.markWatched(meta: meta, video: video) }
-        applyVerdict()
         scrobbleStop()
         loadingStatus = "Loading \(next.seasonEpisodeCode)…"
         if auto { autoAdvanceCount += 1 } else { autoAdvanceCount = 0 }
