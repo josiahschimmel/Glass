@@ -67,9 +67,6 @@ enum Route: Hashable {
     case tmdbCollection(Int, String)
     case catalogSeeAll(addonURL: String, catalog: ManifestCatalog, title: String)
     case discover(type: String?, genre: String?)
-    case cloudLibrary
-    case mediaServerLibrary(serverID: String, libraryID: String, title: String)
-    case mediaServerShow(serverID: String, itemID: String, title: String)
 }
 
 /// Per-tab navigation stacks.
@@ -110,8 +107,6 @@ struct PlaybackRequest: Identifiable {
     var url: URL
     var headers: [String: String] = [:]
     var isLive = false
-    /// Plex / Jellyfin: each episode's own file, so Up Next skips the add-on search.
-    var directEpisodes: [String: StreamEntry]? = nil
     /// Live TV: the list this channel was picked from (channel up/down, the mini guide).
     var liveChannels: [LiveChannel]? = nil
 }

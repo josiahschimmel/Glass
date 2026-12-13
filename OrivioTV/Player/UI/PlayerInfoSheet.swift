@@ -176,9 +176,6 @@ struct PlayerInfoSheet: View {
                         vm.openPicker(.episodes, from: .info)
                     }
                 }
-                InfoRow(id: "engine", label: "Engine", value: vm.engineKind.label, focus: focus) {
-                    vm.openPicker(.engine, from: .info)
-                }
                 InfoRow(id: "speed", label: "Playback Speed", value: PlaybackSpeed.label(vm.speed), focus: focus) {
                     vm.openPicker(.speed, from: .info)
                 }

@@ -159,18 +159,6 @@ enum EnginePreference: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum PlaybackMode: String, Codable, CaseIterable, Identifiable {
-    case automatic, maximumFidelity, compatibility
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .automatic: return "Automatic"
-        case .maximumFidelity: return "Maximum Fidelity"
-        case .compatibility: return "Compatibility"
-        }
-    }
-}
-
 enum VideoScaling: String, Codable, CaseIterable, Identifiable {
     case normal, crop, stretch
     var id: String { rawValue }
@@ -192,7 +180,6 @@ struct PlayerSettings: SettingsModel {
     var skipIntroButton = true
     var autoSkipIntros = false
     var aniSkip = false
-    var scrubPreviews = true
     // Sources
     var linkFilters = true
     var linksPerResolution = 6
@@ -210,9 +197,7 @@ struct PlayerSettings: SettingsModel {
     var reuseWindowHours = 24
     // Player
     var engine: EnginePreference = .auto
-    var playbackMode: PlaybackMode = .automatic
     var hybridCache = true
-    var atmosPassthrough = true
     var videoScaling: VideoScaling = .normal
     // Content
     var parentalGuide = true

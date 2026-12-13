@@ -625,7 +625,7 @@ struct TabRoot: View {
     /// Pages with focus rows or players (Detail, a show's episodes) are rebuilt.
     private static func keepsMounted(_ route: Route) -> Bool {
         switch route {
-        case .catalogSeeAll, .discover, .tmdbCompany, .tmdbCollection, .collection, .mediaServerLibrary: return true
+        case .catalogSeeAll, .discover, .tmdbCompany, .tmdbCollection, .collection: return true
         default: return false
         }
     }
@@ -682,9 +682,6 @@ struct RouteDestination: View {
             case .tmdbCollection(let id, let name): TMDBCollectionView(collectionID: id, name: name)
             case .catalogSeeAll(let url, let catalog, let title): CatalogSeeAllView(addonURL: url, catalog: catalog, title: title)
             case .discover(let type, let genre): DiscoverView(initialType: type, initialGenre: genre)
-            case .cloudLibrary: CloudLibraryView()
-            case .mediaServerLibrary(let sid, let lid, let title): MediaServerLibraryView(serverID: sid, libraryID: lid, title: title)
-            case .mediaServerShow(let sid, let iid, let title): MediaServerShowView(serverID: sid, itemID: iid, title: title)
             }
         }
         // The nav controller hosts pushed pages at the full screen width; keep

@@ -1,5 +1,16 @@
 # Glass v1 handoff
 
+## Settings and dead-code cleanup
+
+Branch `codex/settings-cleanup` from `main` at `c182954` (#15). Leave the merge for architect review.
+
+- `50f7b89` — `OrivioTV/Screens/Settings/SettingsPages.swift` exposes Hero video and Trailer sound under Appearance. Moved the four Account profile pages from `AddonsSettingsPage.swift` to `ProfileSettingsPages.swift`. Removed the add-on store, hidden settings pages and `CollectionsSettingsPage.swift`. Updated `Glass.xcodeproj/project.pbxproj` and documented directory discovery in `project.yml`.
+- `8e90654` — `OrivioTV/Core/Stores/SettingsModels.swift`, `SettingsPages.swift` and `OrivioTV/Player/{PlayerViewModel,PlayerViewModel+Flow,UI/PlayerInfoSheet,UI/PlayerPickers}.swift` drop the three obsolete controls and engine picker. Old keys are ignored. All saved engine cases still decode. Existing thumbnails remain readable.
+- `b0ff514` — Removed Debrid Cloud and Plex/Jellyfin browsing and direct playback from `OrivioTV/App/{Navigation,RootView,PlayActions}.swift`, `Screens/Library/LibraryView.swift` and `Player/PlayerViewModel+Flow.swift`. Removed `CloudLibraryView.swift`, `MediaServerViews.swift`, `MediaServerService.swift` and `MediaServerSettings.swift` from the tree and Xcode project. Top Shelf now uses the regular Sources route for all IDs.
+- `408af95` — Removed `nodeserver/`, its `.gitignore` entry, `scripts/build-nodejs-mobile-tvos.sh`, `ORIVIO_TV_HANDOFF.md` and `SETTINGS_REFERENCE.md`.
+
+On Apple TV, use an existing profile to check saved preferences, Home trailer autoplay, Home and Detail sound, Account → Manage Profiles (including avatars and collection visibility), Library focus and the remaining player options.
+
 ## M4 follow-up — Episode changes
 
 `94611cd` on `codex/m4-episode-advance` from `main` at `a6dd5d7` (#14) — `OrivioTV/Player/PlayerViewModel+Flow.swift` skips link rejection when advancing automatically or choosing another episode. Manual source switches, failover and closing an exhausted failover retain their existing checks.
