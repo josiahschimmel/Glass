@@ -955,7 +955,7 @@ final class PlayerViewModel: ObservableObject {
         teardown()
     }
 
-    /// Opaque black cover → 250 ms → detach video → release criteria → 0.8 s settle → dismiss.
+    /// Keep the cover up while detaching video and waiting for the menu display mode.
     func exit() {
         guard isActive else { return }
         saveProgress(transient: false)
