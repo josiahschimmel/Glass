@@ -46,6 +46,7 @@ extension PlayerViewModel {
     }
 
     func presentUpNext() {
+        if let next = nextVideo { _ = searchForNext(next) }
         let auto = settings.value.autoPlayNextEpisode || request.shuffle
         let countdown = settings.value.autoPlayCountdown
         if !request.shuffle, settings.value.stillWatchingEnabled, autoAdvanceCount >= settings.value.stillWatchingAfter {
@@ -80,6 +81,7 @@ extension PlayerViewModel {
     }
 
     func cancelUpNext() {
+        cancelNextSearch()
         upNextTask?.cancel()
         upNextRemaining = nil
         upNextCancelled = true
@@ -113,15 +115,20 @@ extension PlayerViewModel {
         if duration > 0, currentTime / duration >= 0.9 { AppStores.shared.watched.markWatched(meta: meta, video: video) }
         scrobbleStop()
         loadingStatus = "Loading \(next.seasonEpisodeCode)…"
+        let chosenEntries = chosen == nil ? [] : nextEntries
+        if chosen != nil { cancelNextSearch() }
         if auto { autoAdvanceCount += 1 } else { autoAdvanceCount = 0 }
         transition { [self] token in
             let candidates: [StreamEntry]
             var all: [StreamEntry] = []
             if let chosen {
                 candidates = [chosen]
+                all = chosenEntries
             } else {
-                let search = StreamSearch(meta: meta, video: next)
-                search.start()
+                let search = searchForNext(next)
+                // The transition now owns cancellation, even on a superseding episode pick.
+                nextSourceSearch = nil
+                search.onEntries = nil
                 defer { search.cancel() }
                 // Wait for results (bounded by patience), picking as soon as a same-source link arrives.
                 let deadline = Date().addingTimeInterval(TimeInterval(settings.value.sourceSearchPatience))
@@ -147,7 +154,7 @@ extension PlayerViewModel {
                 }
                 guard transitions.isCurrent(token) else { return }
                 guard let resolved = result else { continue }
-                advance(to: next, entry: c, entries: all.isEmpty ? allEntries : all, resolved: resolved)
+                advance(to: next, entry: c, entries: all.isEmpty ? [c] : all, resolved: resolved)
                 return
             }
             retryAdvance = true
@@ -375,36 +382,59 @@ extension PlayerViewModel {
         overlay = o
     }
 
+    private func searchForNext(_ next: MetaVideo) -> StreamSearch {
+        if let search = nextSourceSearch, search.matches(meta: meta, video: next),
+           UpNextPrefetch.canReuse(age: search.startedAt.duration(to: .now), complete: search.isComplete,
+                                   usable: !rankNextCandidates(search.entries).isEmpty) {
+            return search
+        }
+        cancelNextSearch()
+        let search = StreamSearch(meta: meta, video: next)
+        nextSourceSearch = search
+        search.start()
+        return search
+    }
+
+    func cancelNextSearch() {
+        nextSourceSearch?.onEntries = nil
+        nextSourceSearch?.cancel()
+        nextSourceSearch = nil
+        nextEntries = []
+    }
+
     /// Up Next hold → Select Source: a picker of the next episode's links.
     func openNextSourcePicker() {
         guard isActive, let next = nextVideo else { return }
         upNextTask?.cancel()
         upNextRemaining = nil
-        nextEntries = []
         pickingNextSource = true
-        let search = StreamSearch(meta: meta, video: next)
+        let search = searchForNext(next)
+        nextEntries = search.entries
         search.onEntries = { [weak self, weak search] _ in
             guard let self, self.isActive, let search, self.nextSourceSearch === search else { return }
             self.nextEntries = search.entries
         }
-        nextSourceSearch?.cancel()
-        nextSourceSearch = search
-        search.start()
         returnOverlay = .upNext
         overlay = .sources
     }
 
     func cancelNextSourcePicker() {
-        nextSourceSearch?.cancel()
-        nextSourceSearch = nil
+        cancelNextSearch()
         pickingNextSource = false
         overlay = .upNext
         returnOverlay = nil
     }
 
     func chooseNextSource(_ e: StreamEntry) {
-        nextSourceSearch?.cancel()
-        nextSourceSearch = nil
+        guard let next = nextVideo, let search = nextSourceSearch,
+              search.matches(meta: meta, video: next), search.entries.contains(where: { $0.id == e.id }) else {
+            cancelNextSourcePicker()
+            return
+        }
+        guard search.startedAt.duration(to: .now) < UpNextPrefetch.maxAge else {
+            openNextSourcePicker()
+            return
+        }
         pickingNextSource = false
         returnOverlay = nil
         playNext(auto: false, chosen: e)

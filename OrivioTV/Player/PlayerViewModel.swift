@@ -292,8 +292,7 @@ final class PlayerViewModel: ObservableObject {
             search.cancel()
             alternativesSearch = nil
         }
-        nextSourceSearch?.cancel()
-        nextSourceSearch = nil
+        cancelNextSearch()
         pickingNextSource = false
         engine?.delegate = nil
     }
@@ -487,6 +486,7 @@ final class PlayerViewModel: ObservableObject {
 
     func switchSource(to e: StreamEntry, at position: Double? = nil, label: String = "Switching source…") {
         guard isActive else { return }
+        cancelNextSearch()
         let resumeAt = position ?? max(currentTime, 0)
         loadingStatus = label
         transition { [self] token in

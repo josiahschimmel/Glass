@@ -35,6 +35,7 @@ final class StreamSearch: ObservableObject {
     typealias Key = StreamSearchKey<InstalledAddon>
     typealias Handoff = StreamSearchHandoff<Key, StreamSearch>
     private var startedKey: Key?
+    private(set) var startedAt = ContinuousClock.now
     var activeKey: Key? { task != nil && !isComplete ? startedKey : nil }
 
     static func key(meta: MetaItem, video: MetaVideo?) -> Key {
@@ -102,6 +103,7 @@ final class StreamSearch: ObservableObject {
         cachedList = nil
         let key = Self.key(meta: meta, video: video)
         startedKey = key
+        startedAt = .now
         let patience = TimeInterval(key.patience)
         task = Task { [weak self] in
             guard let self else { return }

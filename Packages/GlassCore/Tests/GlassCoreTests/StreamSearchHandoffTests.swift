@@ -2,6 +2,14 @@ import XCTest
 import GlassCore
 
 final class StreamSearchHandoffTests: XCTestCase {
+    func testUpNextRefreshesExhaustedOrStaleSearches() {
+        XCTAssertTrue(UpNextPrefetch.canReuse(age: .seconds(2), complete: false, usable: false))
+        XCTAssertTrue(UpNextPrefetch.canReuse(age: .seconds(1799), complete: true, usable: true))
+        XCTAssertFalse(UpNextPrefetch.canReuse(age: .seconds(2), complete: true, usable: false))
+        XCTAssertFalse(UpNextPrefetch.canReuse(age: .seconds(1800), complete: true, usable: true))
+        XCTAssertFalse(UpNextPrefetch.canReuse(age: .seconds(1801), complete: false, usable: true))
+    }
+
     private typealias Key = StreamSearchKey<String>
     private final class Search {
         var activeKey: Key?
