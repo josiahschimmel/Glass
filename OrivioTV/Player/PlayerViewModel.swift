@@ -82,6 +82,7 @@ final class PlayerViewModel: ObservableObject {
     @Published var isFinished = false
     @Published private(set) var videoInfo = VideoFormatInfo()
     @Published private(set) var audioInfo = AudioFormatInfo()
+    @Published private(set) var audioRoute: AudioRoute?
     @Published private(set) var audioTracks: [EngineTrack] = []
     @Published private(set) var selectedAudioID: String?
     @Published var episodeList: [MetaVideo] = []
@@ -205,6 +206,11 @@ final class PlayerViewModel: ObservableObject {
         startTick()
         computeNextEpisode()
         onNowPlayingChanged?(meta, video)
+        let session = AVAudioSession.sharedInstance()
+        for name in [AVAudioSession.renderingModeChangeNotification, AVAudioSession.routeChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(audioRouteChanged), name: name, object: session)
+        }
+        refreshAudioRoute()
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -1078,6 +1084,19 @@ final class PlayerViewModel: ObservableObject {
         subtitles.engine = nil
         subtitles.reset()
         NotificationCenter.default.removeObserver(self)
+    }
+
+    // Session notifications can arrive off main. Teardown removes both selectors above.
+    @objc nonisolated private func audioRouteChanged() {
+        Task { @MainActor [weak self] in self?.refreshAudioRoute() }
+    }
+
+    private func refreshAudioRoute() {
+        guard isActive else { return }
+        let route = AudioRoute.current()
+        guard route != audioRoute else { return }
+        audioRoute = route
+        PlayerProbe.event("route", route.diagnosticLine)
     }
 
     @objc private func appWillResign() {
