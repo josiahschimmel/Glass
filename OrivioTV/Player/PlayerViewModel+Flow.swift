@@ -248,10 +248,15 @@ extension PlayerViewModel {
             playPauseStamps = playPauseStamps.filter { now.timeIntervalSince($0) < 2 } + [now]
             if let (at, src) = lastPlayPause, src != source, now.timeIntervalSince(at) < 0.1 { return }
             lastPlayPause = (now, source)
-            if playPauseStamps.count >= 3 {
+            if playPauseStamps.count >= 3, isActive {
                 playPauseStamps = []
-                DisplayModeManager.shared.blindResync()
-                showToast("Re-syncing display")
+                if let restore = DisplayModeManager.shared.blindResync() {
+                    displayResyncTask?.cancel()
+                    displayResyncTask = restore
+                    showToast("Re-syncing display")
+                } else {
+                    showToast("Nothing to re-sync")
+                }
                 return
             }
             guard transportInputAllowed() else { return }

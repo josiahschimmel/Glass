@@ -100,6 +100,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: Session bookkeeping
     private var tickTimer: Timer?
     var hideTask: Task<Void, Never>?
+    var displayResyncTask: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var stallSince: Date?
     private var rebufferTask: Task<Void, Never>?
@@ -199,7 +200,6 @@ final class PlayerViewModel: ObservableObject {
     func start() {
         guard isActive, !started else { return }
         started = true
-        DisplayModeManager.shared.beginPlayback()
         sessionStart = Date()
         loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
         openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0, trace: request.trace)
@@ -251,6 +251,8 @@ final class PlayerViewModel: ObservableObject {
 
     /// Called for a replacement engine or actual exit, never for PiP parking.
     private func cancelPlaybackWork() {
+        displayResyncTask?.cancel()
+        displayResyncTask = nil
         cancelTransition()
         watchdog?.cancel()
         rebufferTask?.cancel()
