@@ -1,32 +1,20 @@
 import SwiftUI
 
 /// §16.8 Library: an in-page list on the left (Recently Added, Movies, TV
-/// Shows, Continue Watching, Sources, Genres) and a 6-column grid on the right.
+/// Shows, Continue Watching, Genres) and a 6-column grid on the right.
 struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var progress: ProgressStore
-    @EnvironmentObject private var debrid: DebridStore
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var appearance: AppearanceStore
     @State private var section: Section = .recent
     @State private var sort: Sort = .added
     @State private var showSort = false
     @FocusState private var listFocus: Section?
-    @ObservedObject private var servers = MediaServerStore.shared
-    @State private var serverLibraries: [(MediaServerKind, MediaServerLibrary)] = []
     @Environment(\.currentTab) private var tab
 
     enum Section: Hashable {
-        case recent, movies, shows, continueWatching, cloud, genre(String)
-        case server(MediaServerKind, MediaServerLibrary)
-
-        /// Rows that open their own page instead of filling the grid.
-        var pushes: Bool {
-            switch self {
-            case .cloud, .server: return true
-            default: return false
-            }
-        }
+        case recent, movies, shows, continueWatching, genre(String)
 
         var title: String {
             switch self {
@@ -34,9 +22,7 @@ struct LibraryView: View {
             case .movies: return "Movies"
             case .shows: return "TV Shows"
             case .continueWatching: return "Continue Watching"
-            case .cloud: return "Debrid Cloud"
             case .genre(let g): return g
-            case .server(let k, let l): return "\(l.title) · \(k.displayName)"
             }
         }
 
@@ -46,9 +32,7 @@ struct LibraryView: View {
             case .movies: return "film"
             case .shows: return "tv"
             case .continueWatching: return "play.circle"
-            case .cloud: return "icloud"
             case .genre: return "theatermasks"
-            case .server(let k, _): return k.icon
             }
         }
     }
@@ -72,11 +56,10 @@ struct LibraryView: View {
                 showSort = false
             }
         }
-        .onChange(of: listFocus) { _, f in if let f, !f.pushes { section = f } }
+        .onChange(of: listFocus) { _, f in if let f { section = f } }
         .onChange(of: section) { _, _ in registerMenu() }
         .onAppear { registerMenu() }
         .onDisappear { PageMenuRouter.shared.unregister(tab) }
-        .task(id: servers.connected) { await loadServerLibraries() }
     }
 
     /// Tell the shell this page owns a left column, so a failed Left in the
@@ -96,15 +79,6 @@ struct LibraryView: View {
         })
     }
 
-    private func loadServerLibraries() async {
-        var out: [(MediaServerKind, MediaServerLibrary)] = []
-        for kind in servers.connected {
-            guard let a = servers.account(kind) else { continue }
-            out += (await MediaServerAPI.libraries(a) ?? []).map { (kind, $0) }
-        }
-        serverLibraries = out
-    }
-
     // MARK: List
 
     private var genres: [String] {
@@ -117,11 +91,6 @@ struct LibraryView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach([Section.recent, .movies, .shows, .continueWatching], id: \.self) { listRow($0) }
-                if debrid.value.hasAny || !serverLibraries.isEmpty {
-                    Text("Sources").textStyle(.eyebrow).padding(.leading, 22).padding(.top, 24)
-                    if debrid.value.hasAny { listRow(.cloud) }
-                    ForEach(serverLibraries, id: \.1.id) { kind, lib in listRow(.server(kind, lib)) }
-                }
                 if !genres.isEmpty {
                     Text("Genres").textStyle(.eyebrow).padding(.leading, 22).padding(.top, 24)
                     ForEach(genres, id: \.self) { listRow(.genre($0)) }
@@ -135,11 +104,7 @@ struct LibraryView: View {
 
     private func listRow(_ s: Section) -> some View {
         Button {
-            switch s {
-            case .cloud: router.push(.cloudLibrary)
-            case .server(let k, let l): router.push(.mediaServerLibrary(serverID: k.rawValue, libraryID: l.id, title: l.title))
-            default: break
-            }
+            section = s
         } label: {
             HStack(spacing: 16) {
                 Image(systemName: s.icon)

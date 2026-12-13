@@ -119,8 +119,6 @@ extension PlayerViewModel {
             var all: [StreamEntry] = []
             if let chosen {
                 candidates = [chosen]
-            } else if let direct = request.directEpisodes?[next.id] {
-                candidates = [direct]
             } else {
                 let search = StreamSearch(meta: meta, video: next)
                 search.start()
@@ -384,12 +382,6 @@ extension PlayerViewModel {
         upNextRemaining = nil
         nextEntries = []
         pickingNextSource = true
-        if let direct = request.directEpisodes?[next.id] {
-            nextEntries = [direct]
-            returnOverlay = .upNext
-            overlay = .sources
-            return
-        }
         let search = StreamSearch(meta: meta, video: next)
         search.onEntries = { [weak self, weak search] _ in
             guard let self, self.isActive, let search, self.nextSourceSearch === search else { return }
