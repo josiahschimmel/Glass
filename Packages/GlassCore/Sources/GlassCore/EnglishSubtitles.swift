@@ -22,6 +22,18 @@ public enum EnglishSubtitles {
     }
 }
 
+/// A manual choice replaces the global default. Forced English remains independent.
+public enum SubtitleAutoPick: Equatable {
+    case off, forcedOnly, on
+
+    public static func policy(show: Bool?, defaultOn: Bool, preferForced: Bool, prefersEnglishAudio: Bool) -> Self {
+        if show ?? defaultOn { return .on }
+        // Only the global fallback depends on the preferred audio language.
+        if preferForced && (show == false || prefersEnglishAudio) { return .forcedOnly }
+        return .off
+    }
+}
+
 /// A load can finish after cancellation. Only the current result can reopen
 /// automatic selection, and an explicit choice (including None) always wins.
 public struct SubtitleSelection {

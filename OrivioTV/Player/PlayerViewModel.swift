@@ -196,6 +196,11 @@ final class PlayerViewModel: ObservableObject {
         DisplayModeManager.shared.onLog = { [weak self] line in self?.decisions.log("display", "", line) }
     }
 
+    private var subtitleShowKey: String? {
+        guard meta.isSeries else { return nil }
+        return "subtitles:\(ProfileScope.current):\(meta.id)"
+    }
+
     var titleKey: String { video?.id ?? meta.id }
     /// Live TV and sports channels set `request.isLive`. A series (`type == "tv"`)
     /// is video-on-demand and stays seekable. LiveTVService already marks channels live.
@@ -303,7 +308,7 @@ final class PlayerViewModel: ObservableObject {
         engineKind = e.kind
         loadEpisodeList()
         subtitles.engine = e
-        subtitles.reset()
+        subtitles.reset(showPreference: subtitleShowKey.flatMap { PlaybackMemory.get($0).subtitlesEnabled })
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
         audioSelection = AudioTrackSelection()
@@ -661,8 +666,13 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func selectSubtitle(_ c: SubtitleChoice) {
+        guard subtitles.choices.contains(c) else { return }
         subtitles.select(c)
-        PlaybackMemory.update(titleKey) { $0.subtitleLanguage = Languages.normalize(c.language) }
+        if let key = subtitleShowKey {
+            PlaybackMemory.update(key) { $0.subtitlesEnabled = c != .none }
+        } else {
+            PlaybackMemory.update(titleKey) { $0.subtitleLanguage = Languages.normalize(c.language) }
+        }
     }
 
     /// Settings language always wins; a per-title remembered pick is only a fallback.
