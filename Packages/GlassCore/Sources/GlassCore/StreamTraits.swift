@@ -263,3 +263,22 @@ public struct SourceRanking<Entry> {
         return best.map { entries[$0.index] }
     }
 }
+
+extension SourceRanking where Entry: Identifiable {
+    /// Four groups of ready links followed by the same four groups of uncached torrents.
+    /// With no known resolution to match, only provider affinity affects the group.
+    public func failover(after current: Entry, in entries: [Entry], addon: KeyPath<Entry, String>,
+                         resolution: KeyPath<Entry, String?>, isUncachedTorrent: (Entry) -> Bool,
+                         excluding: (Entry) -> Bool) -> [Entry] {
+        let provider = current[keyPath: addon]
+        let quality = current[keyPath: resolution]
+        var groups = Array(repeating: [Entry](), count: 8)
+        for entry in entries where entry.id != current.id && !excluding(entry) {
+            let sameAddon = entry[keyPath: addon] == provider
+            let sameResolution = quality != nil && entry[keyPath: resolution] == quality
+            let group = (isUncachedTorrent(entry) ? 4 : 0) + (sameAddon ? 0 : 2) + (sameResolution ? 0 : 1)
+            groups[group].append(entry)
+        }
+        return groups.flatMap { ordered($0) }
+    }
+}

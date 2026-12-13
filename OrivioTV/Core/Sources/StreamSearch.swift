@@ -378,15 +378,12 @@ enum AutoSelect {
         return ctx.settings.sourceRanking.ordered(list)
     }
 
-    /// In-player failover: same link → same add-on → same resolution any add-on; uncached last; rejected skipped.
+    /// Prefer the same add-on and resolution, then the same add-on, then matching
+    /// resolution elsewhere, then the rest. Skip rejected links and defer uncached torrents.
     static func rankedCandidates(after current: StreamEntry, in all: [StreamEntry], titleKey: String,
                                  ranking: SourceRanking<StreamEntry>) -> [StreamEntry] {
-        let pool = all.filter { $0.id != current.id && !$0.stream.isExternal && !RejectedLinks.isRejected($0.rejectionKey, title: titleKey) }
-        let ranked = ranking.ordered(pool)
-        let sameAddon = ranked.filter { $0.sourceAddonName == current.sourceAddonName }
-        let sameRes = ranked.filter { $0.sourceAddonName != current.sourceAddonName && $0.resolutionLabel == current.resolutionLabel }
-        let rest = ranked.filter { !sameAddon.contains($0) && !sameRes.contains($0) }
-        let ordered = sameAddon + sameRes + rest
-        return ordered.filter { !$0.stream.isTorrent || $0.isInstant } + ordered.filter { $0.stream.isTorrent && !$0.isInstant }
+        ranking.failover(after: current, in: all, addon: \.sourceAddonName, resolution: \.resolutionLabel,
+                         isUncachedTorrent: { $0.stream.isTorrent && !$0.isInstant },
+                         excluding: { $0.stream.isExternal || RejectedLinks.isRejected($0.rejectionKey, title: titleKey) })
     }
 }
