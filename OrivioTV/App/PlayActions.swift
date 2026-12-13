@@ -35,11 +35,16 @@ struct PlayActions {
 
     /// Continue Watching resume: re-scrape, auto-play the matching link.
     func resume(_ item: ContinueWatchingItem, fromStart: Bool = false) {
-        if MediaServerKind.kind(ofMetaID: item.meta.id) != nil {
-            Task { await MediaServerPlayback.resume(meta: item.meta, video: item.video, fromStart: fromStart) }
+        resume(meta: item.meta, video: item.video, hasProgress: item.progress != nil, fromStart: fromStart)
+    }
+
+    /// Home cards and Top Shelf use the same route, including direct server playback.
+    func resume(meta: MetaItem, video: MetaVideo?, hasProgress: Bool, fromStart: Bool = false) {
+        if MediaServerKind.kind(ofMetaID: meta.id) != nil {
+            Task { await MediaServerPlayback.resume(meta: meta, video: video, fromStart: fromStart) }
             return
         }
-        router.push(.streams(StreamsRequest(meta: item.meta, video: item.video, mode: item.progress == nil ? .normal : .resume(fromStart: fromStart))))
+        play(meta, video: video, mode: hasProgress ? .resume(fromStart: fromStart) : .normal)
     }
 }
 

@@ -70,6 +70,7 @@ struct RootView: View {
         .environmentObject(sync)
         .fullScreenCover(item: $presenter.request) { request in
             PlayerScreen(request: request)
+                .id(request.id)
                 .withAppStores(AppStores.shared)
                 .environment(\.theme, theme)
                 .environmentObject(router)
@@ -674,7 +675,7 @@ struct RouteDestination: View {
         Group {
             switch route {
             case .detail(let meta, let siblings): DetailView(meta: meta, siblings: siblings)
-            case .streams(let req): StreamsView(request: req)
+            case .streams(let req): StreamsView(request: req).id(req.id)
             case .collection(let id): CollectionScreen(collectionID: id)
             case .person(let id, let name): PersonView(personID: id, name: name)
             case .tmdbCompany(let id, let name, let isNetwork): CompanyView(companyID: id, name: name, isNetwork: isNetwork)

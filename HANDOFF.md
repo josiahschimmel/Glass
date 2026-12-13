@@ -1,13 +1,22 @@
 # Glass v1 handoff
 
-## Follow-up PR 2 — Top Shelf refreshes and stream sizes
+## External review PR 1 — Top Shelf and player handoff
+
+Branch `codex/top-shelf-handoff` from `main` at `a6b5aa9`.
+
+- `38055bd` (H1, L1) — `Packages/GlassCore/Sources/GlassCore/TopShelfLink.swift`, `Packages/GlassCore/Tests/GlassCoreTests/TopShelfLinkTests.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `OrivioTV/Core/Shared/TopShelfSnapshot.swift`, `OrivioTV/App/DeepLinks.swift` and `OrivioTV/App/PlayActions.swift`. Top Shelf emits `glass://` links with the metadata ID and exact episode target. The handler looks up the video key for episodes and shares the Home card route, including Plex and Jellyfin. Old schemes remain readable.
+- `345b236` (H2) — `OrivioTV/App/Navigation.swift`, `OrivioTV/App/DeepLinks.swift`, `OrivioTV/App/RootView.swift`, `OrivioTV/Player/PlayerViewModel.swift`, `OrivioTV/Player/UI/PlayerScreen.swift` and `OrivioTV/Screens/Sources/StreamsView.swift`. A valid title link or replacement ends the active session on the main actor before switching requests. Save progress, queue the eligible Trakt stop and tear down without a link verdict. Cover and Sources identities follow their own requests.
+
+Verify both CI jobs and leave the merge for architect review. On a re-signed Apple TV install with a working App Group, check Next Up without progress, exact episode resume with another episode in history, movie and media-server play, and Display. Test switching while a title is playing, parked in PiP, or exiting. Confirm one engine, saved progress, Trakt stop and stable display matching after the old cover disappears. After merge only, branch from updated main for M1, M4 and M5. S05, S09 and Wave 2 remain on hold.
+
+## Follow-up PR 2 — merged in `a6b5aa9`
 
 Branch `codex/shelf-and-stream-size` from `main` at `720a8f1`. See the [architect brief](https://github.com/josiahschimmel/Glass/pull/10#issuecomment-7661484316) and [clearance after #11](https://github.com/josiahschimmel/Glass/pull/10#issuecomment-7661733188).
 
 - `209de74` (F03) — `OrivioTV/Core/Shared/TopShelfSnapshot.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `Packages/GlassCore/Sources/GlassCore/TopShelfExportState.swift` and `Packages/GlassCore/Tests/GlassCoreTests/TopShelfExportStateTests.swift`. Compare full ordered items, profile and PIN status. The first empty snapshot clears the prior session. Successful writes, including PIN clears, update the stored comparison and notify tvOS. Only merged Continue Watching results are exported.
 - `f21aef3` (F04) — `OrivioTV/Core/Models/StreamModels.swift`, `Packages/GlassCore/Sources/GlassCore/StreamTraits.swift` and `Packages/GlassCore/Tests/GlassCoreTests/StreamTraitsTests.swift`. Validate both scaled text labels and numeric provider hints. Truncate fractional bytes before exact conversion to Int64.
 
-Wait for both CI checks and architect review. Leave draft #10 open until this follow-up merges. On a physical Apple TV with a working App Group, check an empty cold launch after a populated session, consecutive episodes at zero progress, artwork changes and PIN lock/unlock. S05, S09 and Wave 2 remain on hold.
+PR #12 passed both CI jobs and merged. On a physical Apple TV with a working App Group, check an empty cold launch after a populated session, consecutive episodes at zero progress, artwork changes and PIN lock/unlock. S05, S09 and Wave 2 remain on hold.
 
 ## Follow-up PR 1 — merged in `720a8f1`
 
