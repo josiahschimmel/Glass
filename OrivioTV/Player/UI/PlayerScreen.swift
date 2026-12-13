@@ -77,10 +77,6 @@ struct PlayerScreen: View {
             PlayerEndOverlays(vm: vm, focus: $focus)
             // 15. Toast (top-right).
             if let t = vm.toast { PlayerToast(text: t) }
-            // Live TV: channel-change banner (bottom-left).
-            if let b = vm.liveBanner, vm.overlay == .none {
-                LiveChannelBannerView(banner: b).transition(.opacity).allowsHitTesting(false)
-            }
             // 16. Quick-seek HUD.
             if let d = vm.quickSeekHUD, vm.overlay == .none { QuickSeekHUD(delta: d) }
             // 17. Skip Intro pill.
@@ -113,10 +109,8 @@ struct PlayerScreen: View {
             focus = .catcher
         }
         .onDisappear {
-            // SwiftUI can drop and re-add the cover right after presenting it
-            // (opening from the TV guide did): a teardown here killed the engine
-            // it had just opened and the restart was a no-op — stuck on
-            // "Loading". So wait a beat, and only tear down if it stayed gone.
+            // SwiftUI can briefly drop and re-add a just-presented cover.
+            // Delay teardown so the new session survives that transient disappearance.
             // Entering PiP dismisses the cover but keeps the session alive.
             vm.screenVisible = false
             guard !vm.isTornDown else { return }
@@ -294,55 +288,6 @@ struct VideoHost: UIViewRepresentable {
 enum NowPlayingReporter {
     static func changed(meta: MetaItem, video: MetaVideo?) {
         TopShelfNotifier.contentChanged()
-    }
-}
-
-/// Channel up/down: the channel, what's on now (with progress) and next.
-struct LiveChannelBannerView: View {
-    let banner: LiveBanner
-
-    var body: some View {
-        let now = Date()
-        HStack(spacing: 28) {
-            ZStack {
-                if let logo = banner.channel.logo {
-                    RemoteImage(url: logo, maxPixel: 300, contentMode: .fit, placeholder: false).frame(maxWidth: 150, maxHeight: 84)
-                } else {
-                    Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 40))
-                }
-            }
-            .frame(width: 190, height: 110)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.08)))
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 12) {
-                    Text(banner.channel.name).font(.system(size: 30, weight: .bold)).lineLimit(1)
-                    LivePill()
-                }
-                if let p = banner.now {
-                    Text("\(p.title)").font(.system(size: 24, weight: .semibold)).lineLimit(1)
-                    HStack(spacing: 12) {
-                        Text("\(PlayerTransport.wall.string(from: p.start)) – \(PlayerTransport.wall.string(from: p.end))")
-                            .font(.system(size: 20)).foregroundStyle(Palette.textSecondary)
-                        ProgressView(value: p.progress(at: now)).tint(Palette.positive).frame(width: 220)
-                    }
-                } else {
-                    Text(banner.channel.group).font(.system(size: 22)).foregroundStyle(Palette.textSecondary)
-                }
-                if let n = banner.next {
-                    Text("Next: \(n.title) · \(PlayerTransport.wall.string(from: n.start))")
-                        .font(.system(size: 20)).foregroundStyle(Palette.textTertiary).lineLimit(1)
-                }
-            }
-            .foregroundStyle(.white)
-            Spacer(minLength: 0)
-        }
-        .padding(24)
-        .frame(width: 1100)
-        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Palette.navBase.opacity(0.8)))
-        .glassCard(radius: 28, dark: true)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        .padding(.leading, 90)
-        .padding(.bottom, 80)
     }
 }
 

@@ -89,7 +89,7 @@ extension PlayerViewModel {
     }
 
     func handleEnded() {
-        guard isActive, !isSwitchingSource, zapTargetIndex == nil else { return }
+        guard isActive, !isSwitchingSource else { return }
         saveProgress(transient: false)
         if nextVideo != nil, settings.value.autoPlayNextEpisode || request.shuffle {
             if overlay == .upNext, upNextRemaining == nil { return } // waiting for Play
@@ -213,7 +213,7 @@ extension PlayerViewModel {
     }
 
     func scrobbleStop() {
-        guard ScrobblePolicy.allows(signedIn: AppStores.shared.trakt.isSignedIn, enabled: AppStores.shared.traktFlags.value.scrobble, isLive: isLive, isRecording: isRecording, duration: duration) else { return }
+        guard ScrobblePolicy.allows(signedIn: AppStores.shared.trakt.isSignedIn, enabled: AppStores.shared.traktFlags.value.scrobble, isLive: false, isRecording: false, duration: duration) else { return }
         let m = meta, v = video, f = currentTime / duration
         Task { await TraktService.scrobble("stop", meta: m, video: v, progress: f) }
     }
@@ -282,18 +282,8 @@ extension PlayerViewModel {
                 if edge == .leading { scrubJump(-1) } else if edge == .trailing { scrubJump(1) }
                 return
             }
-            // Live TV with a channel list: Up/Down change channel, Left/Right
-            // open the channel list (nothing to seek on a live stream).
-            if isLive, overlay == .none, !liveChannels.isEmpty {
-                switch edge {
-                case .top: zap(-1); return
-                case .bottom: zap(1); return
-                case .leading, .trailing: openPicker(.channels, from: .none); return
-                }
-            }
             switch edge {
             case .leading, .trailing:
-                guard !isLive else { raiseTransport(); return }
                 let amount = Double(settings.value.skipAmount) * (edge == .leading ? -1 : 1)
                 nudge(amount, debounce: 0.65, hud: overlay == .none)
             case .top:
@@ -318,7 +308,7 @@ extension PlayerViewModel {
         if scrub != nil { return }
         noteInteraction()
         if overlay == .none {
-            if abs(dx) > 160, abs(dx) > abs(dy) * 2, !isLive {
+            if abs(dx) > 160, abs(dx) > abs(dy) * 2 {
                 let amount = Double(settings.value.skipAmount) * (dx < 0 ? -1 : 1)
                 let continuing = swipeRun.map { Date().timeIntervalSince($0.last) < 1.2 } ?? false
                 swipeRun = (continuing ? (swipeRun?.count ?? 0) + 1 : 1, Date())
@@ -353,7 +343,7 @@ extension PlayerViewModel {
     func menuLadder() {
         if scrub != nil { cancelScrub(); return }
         switch overlay {
-        case .episodes, .sources, .speed, .channels:
+        case .episodes, .sources, .speed:
             if pickingNextSource { cancelNextSourcePicker(); return }
             overlay = returnOverlay ?? .none
             returnOverlay = nil
@@ -460,97 +450,5 @@ extension PlayerViewModel {
         alternativesSearch = search
         search.start()
         return search
-    }
-}
-
-// MARK: - Live TV: channel up/down, the channel list, Start Over
-
-/// The banner shown on a channel change.
-struct LiveBanner: Equatable {
-    let channel: LiveChannel
-    let now: EPGProgramme?
-    let next: EPGProgramme?
-}
-
-extension PlayerViewModel {
-    var liveChannels: [LiveChannel] { request.liveChannels ?? [] }
-    var currentChannel: LiveChannel? { liveChannels.first { $0.id == meta.id } }
-
-    /// Up/Down: step through the list. The banner follows at once; the switch
-    /// waits for the presses to settle so flicking past channels is cheap.
-    func zap(_ delta: Int) {
-        let list = liveChannels
-        guard isActive, !list.isEmpty else { return }
-        let from = zapTargetIndex ?? list.firstIndex { $0.id == meta.id } ?? 0
-        let to = (from + delta + list.count) % list.count
-        cancelTransition()
-        zapTargetIndex = to
-        showBanner(for: list[to])
-        zapTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            guard let self, self.isActive, !Task.isCancelled else { return }
-            self.zapTargetIndex = nil
-            if list[to].id != self.meta.id { self.switchChannel(to: list[to]) }
-        }
-    }
-
-    func showBanner(for c: LiveChannel) {
-        let nn = EPGGuide.shared.nowNext(for: c)
-        liveBanner = LiveBanner(channel: c, now: nn.now, next: nn.next)
-        bannerTask?.cancel()
-        bannerTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_500_000_000)
-            guard !Task.isCancelled else { return }
-            self?.liveBanner = nil
-        }
-    }
-
-    /// Changes channel inside this player (no cover dismiss/present).
-    func switchChannel(to c: LiveChannel) {
-        guard isActive else { return }
-        overlay = .none
-        loadingStatus = "Tuning \(c.name)…"
-        transition { [self] token in
-            let result = await LivePlayback.resolve(c)
-            guard transitions.isCurrent(token) else { return }
-            switch result {
-            case .failure(let e):
-                showToast(e.message)
-            case .success(let src):
-                AppStores.shared.liveTV.noteRecent(c.id)
-                meta = LivePlayback.meta(for: c)
-                setStreamKind(isLive: true, forceDemuxer: src.demuxer)
-                let e = LivePlayback.entry(for: c, source: src)
-                setNowPlaying(video: nil, entry: e, entries: [e], url: src.url, headers: src.headers)
-                reopen(startAt: 0)
-                onNowPlayingChanged?(meta, nil)
-                showBanner(for: c)
-            }
-        }
-    }
-
-    /// The programme on now, when the archive can play it from its start.
-    var startOverProgramme: EPGProgramme? {
-        guard isLive, let c = currentChannel, let p = EPGGuide.shared.nowNext(for: c).now,
-              LivePlayback.canPlayFromArchive(c, p) else { return nil }
-        return p
-    }
-
-    /// Start Over: the current programme from its start, from the archive.
-    func startOver() {
-        guard isActive, let c = currentChannel, let p = startOverProgramme else { return }
-        overlay = .none
-        loadingStatus = "Starting over…"
-        transition { [self] token in
-            let result = await LivePlayback.catchupURL(c, p)
-            guard transitions.isCurrent(token) else { return }
-            guard let url = result else { showToast("Couldn't build the catch-up address."); return }
-            meta = MetaItem(id: "\(c.id)@\(p.id)", type: "recording", name: p.title, poster: c.logo, logo: c.logo, description: p.desc, genres: [c.name])
-            setStreamKind(isLive: false, forceDemuxer: false)
-            let e = StreamEntry(stream: Stream(name: c.name, title: p.title, url: url.absoluteString), addonName: c.name, addonID: "livetv", index: 0)
-            setNowPlaying(video: nil, entry: e, entries: [e], url: url, headers: c.headers)
-            reopen(startAt: 0)
-            onNowPlayingChanged?(meta, nil)
-        }
     }
 }

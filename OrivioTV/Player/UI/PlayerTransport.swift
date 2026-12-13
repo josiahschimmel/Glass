@@ -113,7 +113,7 @@ struct PlayerTransport: View {
             } action: {
                 vm.openPicker(.speed, from: vm.isPaused ? .pauseInfo : .controls)
             }
-            if vm.nextVideo != nil, !vm.isLive {
+            if vm.nextVideo != nil {
                 GlyphButton(id: "next", open: false, focus: focus) {
                     Image(systemName: "forward.end.fill").font(.system(size: 26, weight: .semibold))
                 } action: { vm.playNext(auto: false) }
@@ -139,7 +139,7 @@ struct PlayerTransport: View {
         let shown = vm.displayTime
         let d = max(vm.duration, 0.001)
         let w = Self.barWidth
-        let played = vm.isLive ? 1 : min(1, max(0, shown / d))
+        let played = min(1, max(0, shown / d))
         let cachedFrom = min(1, max(0, vm.currentTime / d))
         let cachedTo = min(1, max(0, vm.bufferedTime / d))
         return ZStack(alignment: .leading) {
@@ -149,26 +149,24 @@ struct PlayerTransport: View {
                 .focused(focus, equals: .bar)
                 .disabled(!vm.overlay.transportVisible)
             Capsule().fill(.white.opacity(0.22)).frame(width: w, height: 6)
-            if !vm.isLive, !vm.cacheSpans.isEmpty {
+            if !vm.cacheSpans.isEmpty {
                 // Every stretch the hybrid disk cache holds (§7.18).
                 ForEach(Array(vm.cacheSpans.enumerated()), id: \.offset) { _, span in
                     Capsule().fill(.white.opacity(0.45))
                         .frame(width: max(2, w * (span.upperBound - span.lowerBound)), height: 6)
                         .offset(x: w * span.lowerBound)
                 }
-            } else if !vm.isLive, cachedTo > cachedFrom {
+            } else if cachedTo > cachedFrom {
                 Capsule().fill(.white.opacity(0.45))
                     .frame(width: w * (cachedTo - cachedFrom), height: 6)
                     .offset(x: w * cachedFrom)
                     .animation(PerformanceProfile.isLowPower ? nil : .easeInOut(duration: 0.7), value: cachedTo)
             }
             Capsule().fill(.white).frame(width: max(6, w * played), height: 6)
-            if !vm.isLive {
-                ForEach(Array(chapterStarts.enumerated()), id: \.offset) { _, t in
-                    Rectangle().fill(.black.opacity(0.4)).frame(width: 2, height: 6).offset(x: w * t / d - 1)
-                }
-                playhead.offset(x: w * played - playheadWidth / 2)
+            ForEach(Array(chapterStarts.enumerated()), id: \.offset) { _, t in
+                Rectangle().fill(.black.opacity(0.4)).frame(width: 2, height: 6).offset(x: w * t / d - 1)
             }
+            playhead.offset(x: w * played - playheadWidth / 2)
         }
         .frame(width: w, height: 70, alignment: .leading)
         .offset(x: Self.side, y: Self.barY - 35)
@@ -209,21 +207,17 @@ struct PlayerTransport: View {
         let hideLeft = readout != nil && x < 400
         let hideRight = readout != nil && x > Self.barWidth - 400
         return ZStack(alignment: .topLeading) {
-            if vm.isLive {
-                LivePill().offset(y: 0)
-            } else {
-                HStack {
-                    Text(leftLabel(shown)).opacity(hideLeft ? 0 : 1)
-                    Spacer()
-                    Text(rightLabel(shown)).opacity(hideRight ? 0 : 1)
-                }
-                .frame(width: Self.barWidth)
-                if let readout {
-                    Text(readout)
-                        .fixedSize()
-                        .frame(width: 240)
-                        .offset(x: min(max(0, x - 120), Self.barWidth - 240))
-                }
+            HStack {
+                Text(leftLabel(shown)).opacity(hideLeft ? 0 : 1)
+                Spacer()
+                Text(rightLabel(shown)).opacity(hideRight ? 0 : 1)
+            }
+            .frame(width: Self.barWidth)
+            if let readout {
+                Text(readout)
+                    .fixedSize()
+                    .frame(width: 240)
+                    .offset(x: min(max(0, x - 120), Self.barWidth - 240))
             }
         }
         .font(.system(size: 28, weight: .medium).monospacedDigit())
@@ -381,7 +375,7 @@ struct TrackPopover: View {
 
     /// The glyph's centre x. Subtitles, audio, then speed, then next when it is there.
     private var anchorX: CGFloat {
-        let ids = ["subtitles", "audio", "speed"] + ((vm.nextVideo != nil && !vm.isLive) ? ["next"] : [])
+        let ids = ["subtitles", "audio", "speed"] + (vm.nextVideo != nil ? ["next"] : [])
         let count = CGFloat(ids.count)
         let index = CGFloat(ids.firstIndex(of: isAudio ? "audio" : "subtitles") ?? 0)
         let right = PlayerTransport.side + PlayerTransport.barWidth

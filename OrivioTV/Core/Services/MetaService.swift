@@ -266,11 +266,11 @@ enum ContinueWatchingBuilder {
         // 2. Next Up for shows whose last episode was finished.
         var candidates: [(String, Date)] = []
         var byShow: [String: Date] = [:]
-        for w in watched.items.values where w.season != nil {
+        for w in watched.items.values where w.season != nil && MetaItem.isOnDemandType(w.type) {
             if let cur = byShow[w.metaID], cur >= w.watchedAt { continue }
             byShow[w.metaID] = w.watchedAt
         }
-        for p in progress.entries.values where p.isFinished && p.isEpisode {
+        for p in progress.entries.values where p.isFinished && p.isEpisode && MetaItem.isOnDemandType(p.type) {
             if let cur = byShow[p.metaID], cur >= p.updatedAt { continue }
             byShow[p.metaID] = p.updatedAt
         }

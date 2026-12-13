@@ -111,7 +111,7 @@ final class StreamSearch: ObservableObject {
             var meta = self.meta
             if meta.id.hasPrefix("tmdb:") { meta = await TMDBService.canonicalize(meta) }
             guard !Task.isCancelled else { return }
-            let type = meta.isSeries ? "series" : (meta.type == "tv" || meta.type == "channel" ? meta.type : "movie")
+            let type = meta.isSeries ? "series" : "movie"
             let id: String
             if let v = self.video {
                 id = v.id.hasPrefix("tmdb:") && meta.imdbID != nil && v.season != nil

@@ -53,6 +53,52 @@ struct OrivioTVApp: App {
 
 enum Migrations {
     static func run() {
+        removeRetiredProviderData()
+        renameFromNuvio()
+    }
+
+    private static func removeRetiredProviderData() {
+        let done = Persistence.key("migration.removeChannelProvider.v1")
+        guard !Persistence.bool(forKey: done) else { return }
+
+        // Favorites and reminders used channel IDs containing the entire stream URL.
+        // Include every profile, even those no longer in the profile list.
+        func retired(_ key: String) -> Bool {
+            key.hasPrefix("orivio.livetv.") || key.hasPrefix("nuvio.livetv.")
+        }
+        var complete = true
+        var keys = Set(Persistence.defaults.dictionaryRepresentation().keys.filter(retired))
+        do {
+            keys.formUnion(try Persistence.overflowKeys().filter(retired))
+        } catch { complete = false }
+
+        // Oversized blobs can be the only remaining copy, including on a retry.
+        do {
+            let names = try FileManager.default.contentsOfDirectory(atPath: Persistence.dataURL.path)
+            for name in names {
+                if let key = name.removingPercentEncoding, retired(key) { keys.insert(key) }
+            }
+        } catch { complete = false }
+        for key in keys {
+            do { try Persistence.removePreference(forKey: key) }
+            catch { complete = false }
+        }
+
+        // Channel URLs and the provider fingerprint also contained credentials.
+        let files = keys.map { Persistence.blobURL(for: $0) } + [
+            Persistence.fileURL("epg-guide.json"),
+            Persistence.fileURL("livetv-channels.json"),
+            Persistence.fileURL("livetv-channels-fingerprint.txt")
+        ]
+        for url in files {
+            do { try FileManager.default.removeItem(at: url) }
+            catch CocoaError.fileNoSuchFile { continue }
+            catch { complete = false } // Retry on the next launch.
+        }
+        if complete { Persistence.set(true, forKey: done) }
+    }
+
+    private static func renameFromNuvio() {
         let d = Persistence.defaults
         let doneKey = Persistence.key("migration.renameFromNuvio.v1")
         guard !Persistence.bool(forKey: doneKey) else { return }

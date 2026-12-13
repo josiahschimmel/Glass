@@ -46,17 +46,6 @@ struct BadgePill: View {
     }
 }
 
-struct LivePill: View {
-    var body: some View {
-        Text("LIVE")
-            .font(.system(size: 15, weight: .heavy))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Palette.live))
-    }
-}
-
 /// Hairline-outlined badge ("TV-MA", "4K", "Dolby Vision").
 struct OutlinedBadge: View {
     let text: String

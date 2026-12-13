@@ -59,7 +59,6 @@ struct HomeView: View {
     @EnvironmentObject private var watched: WatchedStore
     @EnvironmentObject private var collections: CollectionsStore
     @EnvironmentObject private var profiles: ProfileStore
-    @EnvironmentObject private var liveTV: LiveTVSettingsStore
     @EnvironmentObject private var topBar: TopBarVisibility
     @EnvironmentObject private var appearance: AppearanceStore
 
@@ -456,7 +455,6 @@ extension HomeView {
         if !model.continueWatching.isEmpty { keys.append("cw") }
         keys += model.recommendationRows.map(\.id)
         if !model.featured.isEmpty { keys.append("featured") }
-        if liveTV.value.enabled, !liveTV.value.homeChannelIDs.isEmpty { keys.append("live") }
         return keys + model.rows.map(\.id)
     }
 
@@ -621,9 +619,6 @@ extension HomeView {
             if !model.featured.isEmpty {
                 FeaturedRow(items: model.featured, focus: focus).modifier(rowSlot("featured"))
             }
-            if liveTV.value.enabled, !liveTV.value.homeChannelIDs.isEmpty {
-                HomeLiveChannelsRow(focus: focus).modifier(rowSlot("live"))
-            }
             ForEach(debugRows) { row in
                 Group {
                     switch row.descriptor.kind {
@@ -664,7 +659,6 @@ extension HomeView {
         switch key {
         case "cw": return .continueWatching
         case "featured": return .featured
-        case "live": return .live
         default: break
         }
         if let row = model.rows.first(where: { $0.id == key }) {
@@ -832,7 +826,7 @@ struct LiveRowHeightKey: PreferenceKey {
 /// Rows that share a height: every catalog row lays its cards out identically,
 /// so measuring one of each kind sizes the rest exactly.
 enum HomeRowKind: Hashable {
-    case continueWatching, featured, live, catalog, recommendation, collection, folders
+    case continueWatching, featured, catalog, recommendation, collection, folders
 }
 
 // MARK: - Hero text block

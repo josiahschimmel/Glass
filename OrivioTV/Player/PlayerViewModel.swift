@@ -4,14 +4,12 @@ import GlassCore
 
 enum PlayerOverlay: Equatable {
     case none, controls, pauseInfo, audio, subtitles, episodes, sources, speed, info
-    /// Live TV: the channel list (mini guide).
-    case channels
     case upNext, stillWatching, postPlay
     case error(String)
 
     /// "Transport visible" = controls, pauseInfo, audio, subtitles.
     var transportVisible: Bool { [.controls, .pauseInfo, .audio, .subtitles].contains(self) }
-    var isPicker: Bool { [.episodes, .sources, .speed, .channels].contains(self) }
+    var isPicker: Bool { [.episodes, .sources, .speed].contains(self) }
 }
 
 /// Coarse focus area the screen reports, so remote handling knows the context.
@@ -155,11 +153,6 @@ final class PlayerViewModel: ObservableObject {
     private(set) var started = false
     /// The player cover is on screen (a disappear only tears down if it stays gone).
     var screenVisible = false
-    /// Live TV: the channel-change banner, and the pending Up/Down target.
-    @Published var liveBanner: LiveBanner?
-    var zapTargetIndex: Int?
-    var zapTask: Task<Void, Never>?
-    var bannerTask: Task<Void, Never>?
     private var pipStorage: PiPCoordinator?
     /// Built on first use (most sessions never open PiP).
     private var pip: PiPCoordinator {
@@ -171,12 +164,6 @@ final class PlayerViewModel: ObservableObject {
     /// For per-frame questions that must not build a coordinator just to answer no.
     private var pipIfCreated: PiPCoordinator? { pipStorage }
     var currentRequest: PlaybackRequest { request }
-
-    /// Live TV channel changes / Start Over switch between a live stream and a recording.
-    func setStreamKind(isLive: Bool, forceDemuxer: Bool) {
-        request.isLive = isLive
-        request.forceDemuxer = forceDemuxer
-    }
 
     init(request: PlaybackRequest) {
         self.request = request
@@ -202,13 +189,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     var titleKey: String { video?.id ?? meta.id }
-    /// Live TV and sports channels set `request.isLive`. A series (`type == "tv"`)
-    /// is video-on-demand and stays seekable. LiveTVService already marks channels live.
-    var isLive: Bool { request.isLive || meta.type == "channel" }
     /// Sources shorter than 180 s are add-on notice clips ("link expired" videos).
-    var isNoticeClip: Bool { duration > 0 && duration < 180 && !isLive }
-    /// A catch-up recording from the TV guide: seekable, but not a title to track.
-    var isRecording: Bool { meta.type == "recording" }
+    var isNoticeClip: Bool { duration > 0 && duration < 180 }
     var displayTime: Double { scrub?.target ?? (nudgeDelta.map { currentTime + $0 } ?? currentTime) }
 
     // MARK: - Lifecycle
@@ -228,13 +210,8 @@ final class PlayerViewModel: ObservableObject {
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
-    /// Every title, live channel, and sports stream uses AetherEngine.
     func chooseEngine() -> EngineKind {
-        let why: String
-        if isLive { why = "Live TV / sports" }
-        else if meta.type == "recording" { why = "recording" }
-        else { why = "VOD" }
-        decisions.log("engine", "AetherEngine", "\(why): TrueHD 5.1.2 (.render(.l512)) and Dolby Vision Profile 7 → 8.1")
+        decisions.log("engine", "AetherEngine", "VOD: TrueHD 5.1.2 (.render(.l512)) and Dolby Vision Profile 7 → 8.1")
         return .aether
     }
 
@@ -248,12 +225,9 @@ final class PlayerViewModel: ObservableObject {
         return ""
     }
 
-    // Source, episode, live channel and archive requests supersede each other.
+    // Source and episode requests supersede each other.
     func transition(_ resolve: @escaping @MainActor (UInt64) async -> Void) {
         guard isActive else { return }
-        zapTask?.cancel()
-        zapTask = nil
-        zapTargetIndex = nil
         upNextTask?.cancel()
         retryAdvance = false
         isSwitchingSource = true
@@ -266,9 +240,6 @@ final class PlayerViewModel: ObservableObject {
 
     func cancelTransition() {
         transitions.cancel()
-        zapTask?.cancel()
-        zapTask = nil
-        zapTargetIndex = nil
         isSwitchingSource = false
     }
 
@@ -302,7 +273,7 @@ final class PlayerViewModel: ObservableObject {
         guard isActive else { return }
         cancelPlaybackWork()
         engine?.stop()
-        let e = AetherPlaybackEngine(isLive: isLive)
+        let e = AetherPlaybackEngine(isLive: false)
         e.delegate = self
         engine = e
         engineKind = e.kind
@@ -460,7 +431,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Failure / failover
 
     private func handleFailure(_ message: String) {
-        guard isActive, !isSwitchingSource, zapTargetIndex == nil else { return }
+        guard isActive, !isSwitchingSource else { return }
         saveProgress(transient: false)
         let resumeAt = max(currentTime, sessionFloor, pendingResume ?? 0)
         decisions.log("engine", "AetherEngine", "failed: \(message)")
@@ -470,7 +441,7 @@ final class PlayerViewModel: ObservableObject {
     /// Move the title to the next ranked link (same add-on, then same
     /// resolution, uncached last); the error card when none is left.
     func failOverToNextLink(_ message: String, at position: Double? = nil) {
-        guard isActive, !isSwitchingSource, zapTargetIndex == nil else { return }
+        guard isActive, !isSwitchingSource else { return }
         let resumeAt = position ?? max(currentTime, sessionFloor, pendingResume ?? 0)
         triedLinks.insert(entry.rejectionKey)
         guard triedLinks.count < 6 else { overlay = .error(message); return }
@@ -635,7 +606,7 @@ final class PlayerViewModel: ObservableObject {
         let suspended = suspendedAt != nil
         isPaused = false
         pausedAt = nil
-        if (longIdle || suspended), e.isReady, !isLive {
+        if (longIdle || suspended), e.isReady {
             // Stale socket: reconnect-rewind (seek back 1 s with autoplay).
             suspendedAt = nil
             decisions.log("resume", "reconnect-rewind", suspended ? "after suspension" : "after long idle")
@@ -801,7 +772,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Scrub
 
     func beginScrub() {
-        guard duration > 0, !isLive else { return }
+        guard duration > 0 else { return }
         let paused = !isPaused
         if paused { engine?.pause() }
         scrub = ScrubState(target: currentTime, pausedByScrub: paused)
@@ -820,7 +791,7 @@ final class PlayerViewModel: ObservableObject {
             if wasProxied, cacheRoute != .proxy { MediaCacheServer.shared.endSession(owner: cacheOwner) }
         }
         cacheRoute = settings.value.hybridCache ? .direct : .disabled
-        guard cacheRoute != .disabled, !isLive, !request.forceDemuxer,
+        guard cacheRoute != .disabled,
               ["http", "https"].contains(origin.scheme?.lowercased() ?? "") else { return origin }
         let proxied = MediaCacheServer.shared.beginSession(origin: origin, headers: headers.isEmpty ? nil : headers,
                                                            owner: cacheOwner) { [weak self, weak engine] note in
@@ -857,7 +828,7 @@ final class PlayerViewModel: ObservableObject {
 
     private func startPreviews() {
         previewsStarted = true
-        guard ScrubPreviews.eligible(url: request.url, isLive: isLive) else { return }
+        guard ScrubPreviews.eligible(url: request.url) else { return }
         previews.start(url: request.url, duration: duration)
     }
 
@@ -972,7 +943,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Progress, verdicts, scrobble
 
     func saveProgress(transient: Bool) {
-        guard !isLive, !isRecording, firstFrameShown, duration > 0, !isNoticeClip else { return }
+        guard firstFrameShown, duration > 0, !isNoticeClip else { return }
         var position = max(currentTime, pendingResume ?? 0, min(sessionFloor, duration))
         guard position > 5 else { return }
         // Into the end credits = finished: leaves Continue Watching and marks watched.
@@ -993,7 +964,7 @@ final class PlayerViewModel: ObservableObject {
 
     /// Apply the eight-hour rejection window only when abandoning a source.
     func applyVerdict() {
-        guard firstFrameShown, !isLive else { return }
+        guard firstFrameShown else { return }
         let watchedFor = Date().timeIntervalSince(sessionStart)
         if watchedFor < 300 && currentTime < duration * 0.9 {
             RejectedLinks.reject(entry.rejectionKey, title: titleKey)
@@ -1002,7 +973,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func scrobble(_ action: String) {
-        guard ScrobblePolicy.allows(signedIn: stores.trakt.isSignedIn, enabled: stores.traktFlags.value.scrobble, isLive: isLive, isRecording: isRecording, duration: duration) else { return }
+        guard ScrobblePolicy.allows(signedIn: stores.trakt.isSignedIn, enabled: stores.traktFlags.value.scrobble, isLive: false, isRecording: false, duration: duration) else { return }
         let fraction = currentTime / duration
         let m = meta, v = video
         Task { await TraktService.scrobble(action, meta: m, video: v, progress: fraction) }
@@ -1061,7 +1032,7 @@ final class PlayerViewModel: ObservableObject {
 
     /// Native: the AVPlayerLayer route. Others: the generic-view route, when AVKit offers it.
     var canPiP: Bool {
-        guard let e = engine, !isLive || e.avPlayerLayer != nil else { return false }
+        guard let e = engine else { return false }
         return e.avPlayerLayer != nil ? PiPCoordinator.isSupported : PiPCoordinator.supportsGeneric
     }
 
@@ -1097,7 +1068,6 @@ final class PlayerViewModel: ObservableObject {
         guard !isTornDown else { return }
         transitions.teardown()
         cancelPlaybackWork()
-        bannerTask?.cancel()
         MediaCacheServer.shared.endSession(owner: cacheOwner)
         cacheSpans = []
         previews.stop()

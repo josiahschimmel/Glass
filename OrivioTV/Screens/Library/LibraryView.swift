@@ -83,7 +83,7 @@ struct LibraryView: View {
 
     private var genres: [String] {
         var counts: [String: Int] = [:]
-        for item in library.items { for g in item.meta.genres { counts[g, default: 0] += 1 } }
+        for item in library.items where item.meta.isOnDemand { for g in item.meta.genres { counts[g, default: 0] += 1 } }
         return counts.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(12).map(\.key).sorted()
     }
 
@@ -123,14 +123,14 @@ struct LibraryView: View {
     private var items: [MetaItem] {
         switch section {
         case .continueWatching:
-            let byMeta = Dictionary(grouping: progress.entries.values.filter { !$0.isFinished }, by: \.metaID)
+            let byMeta = Dictionary(grouping: progress.entries.values.filter { !$0.isFinished && MetaItem.isOnDemandType($0.type) }, by: \.metaID)
                 .compactMapValues { $0.max { $0.updatedAt < $1.updatedAt } }
             return byMeta.values.sorted { $0.updatedAt > $1.updatedAt }.map { p in
-                library.items.first { $0.meta.id == p.metaID }?.meta
+                library.items.first { $0.meta.id == p.metaID && $0.meta.isOnDemand }?.meta
                     ?? MetaItem(id: p.metaID, type: p.type, name: p.name, poster: p.poster, background: p.background, logo: p.logo)
             }
         default:
-            var list = library.items
+            var list = library.items.filter { $0.meta.isOnDemand }
             switch section {
             case .movies: list = list.filter { $0.meta.type == "movie" }
             case .shows: list = list.filter { $0.meta.isSeries }
@@ -156,7 +156,7 @@ struct LibraryView: View {
 
     private var countLine: String {
         let m = library.items.filter { $0.meta.type == "movie" }.count
-        let s = library.items.filter { $0.meta.isSeries }.count
+        let s = library.items.filter { $0.meta.isOnDemand && $0.meta.isSeries }.count
         return "\(m) movie\(m == 1 ? "" : "s") · \(s) show\(s == 1 ? "" : "s")"
     }
 

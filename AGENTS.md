@@ -20,8 +20,7 @@ prompt for the next session.
 - DD+ (E-AC-3) Atmos stays a bitstream. AVPlayer plays the engine's HLS fMP4
   stream-copy, including the `dec3` JOC box. Do not decode JOC to plain PCM
   on that path.
-- Live TV and sports (NFL, NBA, and any other live channel) use the same
-  engine as movies and episodes. There is no second player.
+- Playback is limited to on-demand movies and episodes.
 
 ## Playback engine (only)
 
@@ -52,7 +51,7 @@ options.objectAudioRendering = .render(.l512)   // SpatialSpeakerLayout.l512
 options.foldsDolbyVisionFEL = true              // default; needs DolbyVisionFelCurves
 options.dolbyVisionHandling = .automatic        // Profile 7 takes the native 8.1 route
 options.panelPresentsDolbyVision = true         // Profile 7 → 8.1 packaging is gated on this
-options.isLive = isLive                         // Live TV / sports; VOD stays false
+options.isLive = live                           // Always false for on-demand playback
 options.httpHeaders = headers
 ```
 
@@ -84,7 +83,7 @@ Milestone 1 — core engine, rebrand, and the unsigned `.ipa` workflow:
 - Display name, bundle id prefix `com.josiahschimmel.glass`, schemes, and
   primary user-facing strings say Glass.
 - AetherEngine `7.82.0` + LibTrueHD `3.2.1` only, with the traits and load
-  options above. VOD, Live TV, and sports all enter that engine.
+  options above for movies and episodes.
 - GitHub Actions `runs-on: xcode-27` builds an unsigned Release tvOS `.ipa`
   (`CODE_SIGNING_ALLOWED=NO`) and uploads `Glass-tvOS-unsigned.ipa`.
 

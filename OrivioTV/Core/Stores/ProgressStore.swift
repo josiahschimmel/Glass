@@ -166,7 +166,7 @@ final class ProgressStore: ObservableObject, ProfileScoped {
     /// Most recent row per title that is still in progress (< 95 %).
     var inProgress: [WatchProgress] {
         var latest: [String: WatchProgress] = [:]
-        for e in entries.values {
+        for e in entries.values where MetaItem.isOnDemandType(e.type) {
             if removed.contains(e.metaID), let at = removed.ids[e.metaID], e.updatedAt <= at { continue }
             if let cur = latest[e.metaID], cur.updatedAt >= e.updatedAt { continue }
             latest[e.metaID] = e

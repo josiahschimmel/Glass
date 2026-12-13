@@ -1,17 +1,25 @@
 # Glass v1 handoff
 
+## On-demand playback only
+
+Branch `codex/remove-live-tv` from `main` at `0b4b931`, after #17 merged. Leave this PR unmerged for review.
+
+- `7325ee9` removes Live TV, sports channels, guide reminders, provider services, settings, player controls and Xcode references. Catalogs, cached rows, history and deep links exclude channels. Movies, series and anime remain available. S12 (Live TV/EPG cache) is moot.
+- The one-time migration in `OrivioTV/App/OrivioTVApp.swift` and `OrivioTV/Core/Persistence/Persistence.swift` runs before the legacy key rename. It clears both `orivio.livetv.` and `nuvio.livetv.` from defaults, overflow storage and spill files. This covers provider settings, every profile’s favorites and guide reminders. M3U channel IDs could include credentials in the stream URL. It also deletes `epg-guide.json`, the channel list and the provider fingerprint. Missing files are harmless. Other file errors leave `migration.removeChannelProvider.v1` unset for retry on the next launch. No iCloud or KVS sync path was present.
+- On Apple TV, verify upgrade from a configured provider, a second launch, Home focus, movie and series playback, Detail Start Over, and the five-second audio badge.
+
 ## Player PR 1 — [#17](https://github.com/josiahschimmel/Glass/pull/17)
 
-Branch `codex/player-diagnostics-up-next` from `main` at `898a18c`. Six commits, one per item. Leave unmerged for review. Paths below are under `OrivioTV/` unless marked GlassCore (source and matching tests).
+Branch `codex/player-diagnostics-up-next` from `main` at `898a18c`. Merged as `0b4b931` with six item commits and the diagnostics follow-up. Paths below are under `OrivioTV/` unless marked GlassCore (source and matching tests).
 
 - `64ad4ba` (3, L4) — `Player/PlaybackMemory.swift`, `Player/PlayerViewModel.swift`, `Player/Subtitles/Subtitles.swift`, GlassCore `EnglishSubtitles.swift`. Remember manual on/off by profile and series. Off still permits the forced English fallback.
 - `f4dcd70` (2, M3) — `Core/Sources/StreamSearch.swift`, `Player/PlayerViewModel{,+Flow}.swift`. Share the alternatives search, switch on the first usable batch, stop waiting at 15 seconds, and keep the six-link limit.
 - `aa79441` (4) — Same app files plus GlassCore `StreamSearchHandoff.swift`. Search before either Up Next prompt. Advance and the picker reuse matching results under 30 minutes old. Refresh exhausted results.
 - `f160f9e` (1) — `App/{Navigation,OrivioTVApp}.swift`, `Player/Diagnostics.swift`, both player view model and engine files, `Core/Sources/StreamSearch.swift`, `Screens/Sources/StreamsView.swift`, `Screens/Settings/SettingsPages.swift`, GlassCore `PlaybackDiagnostics.swift`. A request ID links search, resolve, cache route and startup timings.
 - `105decb` (5) — `Player/Engine/{AetherPlaybackEngine,PlaybackEngine}.swift` and `Player/PlayerViewModel.swift`. Only the current engine updates loading labels.
-- PR #17 head (13) — `Player/Engine/AetherPlaybackEngine.swift`, `Player/PlayerViewModel.swift`, GlassCore `NowPlayingTitle.swift`. Set native and software ownership before load. Publish the title, then title with decoded artwork. Glass handles transport. Keep the skip buttons and clear metadata on stop.
+- `6917822` (13) — `Player/Engine/AetherPlaybackEngine.swift`, `Player/PlayerViewModel.swift`, GlassCore `NowPlayingTitle.swift`. Set native and software ownership before load. Publish the title, then title with decoded artwork. Glass handles transport. Keep the skip buttons and clear metadata on stop.
 
-Diagnostics default off. Enable Settings → About → Advanced only on a trusted network. Anyone on the LAN can read the last 768 events at `http://<Apple TV IP>:8123/`. Caches retains the current and previous snapshots. Errors and decisions flush immediately, other writes batch for about one second. Background clears the active marker. An unclean exit indicates a foreground interruption, which may include a system kill. Disabling deletes both files.
+Diagnostics default off. Enable Settings → About → Advanced only on a trusted network. Anyone on the LAN can read the last 768 events at `http://<Apple TV IP>:8123/`. Caches retains the current and previous snapshots. Follow-up `6f649e3` limits urgent writes to one per 250 ms and reports dropped lines. Other writes batch for about one second. Background clears the active marker. An unclean exit indicates a foreground interruption, which may include a system kill. Disabling deletes both files.
 
 Checked AetherEngine `7.82.0` (`422784f`) in `Diagnostics/EngineLog.swift`, `StartupProgress.swift`, `AetherEngine.swift` and `Native/SoftwareNowPlaying.swift`. The presenting checkpoint measures first frame. Load options are unchanged. All 92 GlassCore tests passed locally with Swift 6.1.2.
 
@@ -156,7 +164,7 @@ Update this file at the end of every step, including the new commit SHA.
 ### Step 3 — AetherEngine only
 
 - Local package `Packages/GlassPlayback` pins AetherEngine **exact `7.82.0`** with traits `.defaults`, `TrueHDObjectAudio`, and `DolbyVisionFelCurves`. It `@_exported import`s `AetherEngine`. The app does not link the `TrueHD` product.
-- `OrivioTV/Player/Engine/AetherPlaybackEngine.swift` is the only `PlaybackEngine`. Every `PlaybackRequest` (VOD movies and episodes, Live TV, sports, recordings) is presented on `PlayerScreen`. `isLive` is `request.isLive` or `meta.type == "channel"` — a series (`type == "tv"`) stays seekable. Live channels already set `isLive`.
+- `OrivioTV/Player/Engine/AetherPlaybackEngine.swift` is the only `PlaybackEngine`. Movies and episodes use `PlayerScreen` with `isLive: false`.
 - Load options actually passed: `objectAudioRendering = .render(.l512)`, `foldsDolbyVisionFEL = true`, `dolbyVisionHandling = .automatic`, `panelPresentsDolbyVision = true`, `preferDualLayerDolbyVision = false`, `isLive`, `httpHeaders`.
 - Removed: `OrivioTV/ClassicPlayer/`, `OrivioTV/Player/Engine/KSEngine.swift`, `VLCEngine.swift`, `OrivioTV/Player/Engine/DV/`, `OrivioTV/Core/Services/ExternalPlayers.swift`, `Vendor/KSPlayer`, `Vendor/libdovi.xcframework`. Infuse / external-player settings and hold-menu actions are gone. `EnginePreference` cases stay so saved settings still decode; playback ignores them.
 - Local types that used to come from KSPlayer: `Chapter`, `SubtitlePart`, `TextPosition` in `PlaybackEngine.swift`. Add-on sidecars are `SidecarSubtitle` in `Subtitles.swift` (SRT/VTT). Scrub stills no longer decode with KSPlayer's FFmpeg; cached sets under `OrivioCache/scrub` still load.

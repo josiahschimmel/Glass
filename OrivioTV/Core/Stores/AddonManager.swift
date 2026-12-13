@@ -102,7 +102,7 @@ final class AddonManager: ObservableObject, ProfileScoped {
             return ra < rb
         }
         for addon in ordered {
-            for cat in addon.manifest.catalogs where cat.supportsSearch {
+            for cat in addon.manifest.catalogs where cat.supportsSearch && MetaItem.isOnDemandType(cat.type) {
                 let otherRequired = cat.extra.filter { $0.isRequired && $0.name != "search" }
                 if otherRequired.isEmpty { out.append((addon, cat)) }
             }

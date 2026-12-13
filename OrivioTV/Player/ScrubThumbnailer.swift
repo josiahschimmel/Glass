@@ -11,8 +11,8 @@ final class ScrubPreviews: ObservableObject {
     @Published private(set) var frames: [ScrubThumbnail] = []
     private var duration: Double = 0
 
-    static func eligible(url: URL, isLive: Bool) -> Bool {
-        guard !isLive, !PerformanceProfile.isLowPower else { return false }
+    static func eligible(url: URL) -> Bool {
+        guard !PerformanceProfile.isLowPower else { return false }
         let s = url.absoluteString.lowercased()
         if s.contains(".m3u8") || s.contains("/manifest") { return false }
         return url.isFileURL || url.scheme?.hasPrefix("http") == true
