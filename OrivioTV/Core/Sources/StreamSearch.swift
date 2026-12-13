@@ -251,19 +251,19 @@ struct SourceGroup: Identifiable {
     var count: Int { tiers.reduce(0) { $0 + $1.entries.count } }
 }
 
+extension PlayerSettings {
+    var sourceRanking: SourceRanking<StreamEntry> {
+        SourceRanking(score: \.sourceScore, addonRank: useAIOStreamsOrder ? \.addonRank : nil)
+    }
+}
+
 enum SourceFilters {
     /// Applies the Settings filters. Untagged resolutions are kept by the minimum-resolution filter.
     static func apply(_ entries: [StreamEntry], settings s: PlayerSettings) -> [StreamEntry] {
         entries.filter { e in
-            // Junk under 250 MB (samples, notice clips).
-            if let size = e.sizeBytes, size > 0, size < 250 * 1_048_576 { return false }
-            if let min = s.minimumResolution, let r = e.resolutionLabel,
-               StreamScoring.resolutionValue(r) < StreamScoring.resolutionValue(min) { return false }
-            if s.hideAV1 && e.traits.isAV1 { return false }
-            if s.hdrOnly && !e.traits.isHDR { return false }
-            if s.dolbyVisionOnly && !e.traits.isDolbyVision { return false }
-            if s.cachedOnly && e.stream.isTorrent && !e.isInstant { return false }
-            return true
+            e.traits.passesLinkFilters(isTorrent: e.stream.isTorrent, minimumResolution: s.minimumResolution,
+                                       hideAV1: s.hideAV1, hdrOnly: s.hdrOnly,
+                                       dolbyVisionOnly: s.dolbyVisionOnly, cachedOnly: s.cachedOnly)
         }
     }
 
@@ -282,17 +282,16 @@ enum SourceFilters {
         return order.map { name in
             let list = byAddon[name] ?? []
             if !s.linkFilters {
-                let sorted = list.sorted { ($0.isInstant ? 0 : 1) < ($1.isInstant ? 0 : 1) }
+                let sorted = s.useAIOStreamsOrder ? s.sourceRanking.ordered(list)
+                    : list.sorted { ($0.isInstant ? 0 : 1) < ($1.isInstant ? 0 : 1) }
                 return SourceGroup(addonName: name, tiers: [SourceTier(label: "", entries: Array(sorted.prefix(40)))])
             }
             var tierOrder = StreamScoring.resolutionOrder + ["Other"]
             if PerformanceProfile.isLowPower { tierOrder = ["1080p", "720p", "2160p", "480p", "Other"] }
-            // Grouping preserves input order within a bucket. Use the explicit
-            // tier order and a stable sort so equal scores retain arrival order.
             let buckets = Dictionary(grouping: list) { $0.resolutionLabel ?? "Other" }
             let tiers = tierOrder.compactMap { label -> SourceTier? in
                 guard let bucket = buckets[label] else { return nil }
-                let inTier = bucket.sorted { $0.sourceScore > $1.sourceScore }
+                let inTier = s.sourceRanking.ordered(bucket)
                 return SourceTier(label: label == "2160p" ? "4K" : label, entries: Array(inTier.prefix(s.linksPerResolution)))
             }
             return SourceGroup(addonName: name, tiers: tiers)
@@ -322,7 +321,7 @@ enum AutoSelect {
         guard p.enabled else { return nil }
         let qualifying = entries.filter { e in
             guard eligible(e, ctx: ctx) else { return false }
-            if let min = p.minimumQuality, StreamScoring.resolutionValue(e.resolutionLabel) < StreamScoring.resolutionValue(min) { return false }
+            if let min = p.minimumQuality, StreamTraits.resolutionValue(e.resolutionLabel) < StreamTraits.resolutionValue(min) { return false }
             if let max = p.maximumSizeGB, let size = e.sizeBytes, Double(size) / 1_073_741_824 > max { return false }
             if p.cachedOnly && e.stream.isTorrent && !e.isInstant { return false }
             if p.avoidDolbyVision && e.traits.isDolbyVision { return false }
@@ -330,17 +329,17 @@ enum AutoSelect {
         }
         if let pref = p.preferredAddon {
             let fromPref = qualifying.filter { $0.sourceAddonName == pref || $0.addonID == pref }
-            if let best = fromPref.max(by: { $0.sourceScore < $1.sourceScore }) { return best }
+            if let best = ctx.settings.sourceRanking.best(fromPref) { return best }
             // The secondary is used only when the preferred add-on has no match (wait until complete).
             guard final else { return nil }
             if let sec = p.secondaryAddon {
                 let fromSec = qualifying.filter { $0.sourceAddonName == sec || $0.addonID == sec }
-                if let best = fromSec.max(by: { $0.sourceScore < $1.sourceScore }) { return best }
+                if let best = ctx.settings.sourceRanking.best(fromSec) { return best }
             }
             return nil
         }
         guard final else { return nil }
-        return qualifying.max { $0.sourceScore < $1.sourceScore }
+        return ctx.settings.sourceRanking.best(qualifying)
     }
 
     /// 2. Reuse last link — the stored stream itself, if inside the window.
@@ -356,7 +355,7 @@ enum AutoSelect {
     static func finalPick(_ entries: [StreamEntry], ctx: Context) -> [StreamEntry] {
         let pool = entries.filter { eligible($0, ctx: ctx) }
         if let sig = ctx.resumeSignature {
-            let matches = pool.filter { sig.matches($0) }.sorted { $0.sourceScore > $1.sourceScore }
+            let matches = ctx.settings.sourceRanking.ordered(pool.filter { sig.matches($0) })
             if !matches.isEmpty {
                 let matchedIDs = Set(matches.map(\.id))
                 return matches + ranked(pool.filter { !matchedIDs.contains($0.id) }, ctx: ctx)
@@ -376,16 +375,17 @@ enum AutoSelect {
             }
         }
         if ctx.settings.linkFilters { list = SourceFilters.apply(list, settings: ctx.settings) }
-        return list.sorted { $0.sourceScore > $1.sourceScore }
+        return ctx.settings.sourceRanking.ordered(list)
     }
 
     /// In-player failover: same link → same add-on → same resolution any add-on; uncached last; rejected skipped.
-    static func rankedCandidates(after current: StreamEntry, in all: [StreamEntry], titleKey: String) -> [StreamEntry] {
+    static func rankedCandidates(after current: StreamEntry, in all: [StreamEntry], titleKey: String,
+                                 ranking: SourceRanking<StreamEntry>) -> [StreamEntry] {
         let pool = all.filter { $0.id != current.id && !$0.stream.isExternal && !RejectedLinks.isRejected($0.rejectionKey, title: titleKey) }
-        let sameAddon = pool.filter { $0.sourceAddonName == current.sourceAddonName }.sorted { $0.sourceScore > $1.sourceScore }
-        let sameRes = pool.filter { $0.sourceAddonName != current.sourceAddonName && $0.resolutionLabel == current.resolutionLabel }
-            .sorted { $0.sourceScore > $1.sourceScore }
-        let rest = pool.filter { !sameAddon.contains($0) && !sameRes.contains($0) }.sorted { $0.sourceScore > $1.sourceScore }
+        let ranked = ranking.ordered(pool)
+        let sameAddon = ranked.filter { $0.sourceAddonName == current.sourceAddonName }
+        let sameRes = ranked.filter { $0.sourceAddonName != current.sourceAddonName && $0.resolutionLabel == current.resolutionLabel }
+        let rest = ranked.filter { !sameAddon.contains($0) && !sameRes.contains($0) }
         let ordered = sameAddon + sameRes + rest
         return ordered.filter { !$0.stream.isTorrent || $0.isInstant } + ordered.filter { $0.stream.isTorrent && !$0.isInstant }
     }

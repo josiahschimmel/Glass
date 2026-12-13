@@ -19,7 +19,7 @@ final class StreamTraitsTests: XCTestCase {
         for count in 0...links.count {
             let batch = Array(links.prefix(count))
             let expected = batch.sorted { $0.score > $1.score }.prefix(3)
-            XCTAssertEqual(SourceRanking.preview(batch, score: \.score), Array(expected))
+            XCTAssertEqual(SourceRanking(score: \Link.score).preview(batch), Array(expected))
         }
     }
 

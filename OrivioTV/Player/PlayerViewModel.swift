@@ -478,7 +478,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func tryNextLink(_ message: String, at position: Double) -> Bool {
-        let ranked = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey)
+        let ranked = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey,
+                                                 ranking: settings.value.sourceRanking)
         guard let next = ranked.first(where: { !triedLinks.contains($0.rejectionKey) }) else { return false }
         decisions.log("failover", next.sourceAddonName, "link failed: \(message)")
         switchSource(to: next, at: position, label: "Trying another source…")
