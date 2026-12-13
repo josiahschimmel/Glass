@@ -1,13 +1,23 @@
 # Glass v1 handoff
 
-## External review PR 1 — Top Shelf and player handoff
+## External review PR 2 — Player exit and source eligibility
+
+Branch `codex/player-exit-links` from `main` at `61f710d` after [architect clearance](https://github.com/josiahschimmel/Glass/pull/13#issuecomment-7663558065).
+
+- `8a02ed8` (M1) — `OrivioTV/Player/DisplayModeManager.swift` and `OrivioTV/Player/PlayerViewModel.swift`. Check the window's actual display criteria before clearing them. Keep the existing bounded HDMI wait when criteria were present and the 0.8 s fallback otherwise.
+- `6cc0aff` (M4) — `OrivioTV/Player/PlayerViewModel.swift`. A short clean exit preserves the link. Closing an exhausted failover still applies the existing verdict for the failed source. Manual switches and automatic replacements retain their existing checks.
+- `78f0e9b` (M5) — `OrivioTV/Core/Models/StreamModels.swift`, `OrivioTV/Core/Sources/StreamSearch.swift`, `OrivioTV/Screens/Sources/StreamsView.swift`, `Packages/GlassCore/Sources/GlassCore/StreamTraits.swift` and `Packages/GlassCore/Tests/GlassCoreTests/StreamTraitsTests.swift`. Require an in-app playback target for search and last-link reuse. Remove the external app launch and test missing, blank and supported inputs.
+
+Verify both CI checks and leave the merge to the architect. On Apple TV, exit matched HDR and frame-rate playback to SDR menus, then repeat with matching off. Resume a title, exit within five minutes and check that the same source remains eligible. Compare a manual switch and a failed source. Confirm external-only results stay hidden and mixed results play in Glass. M2, M3, L2–L5, S05, S09 and Wave 2 remain out of scope.
+
+## External review PR 1 — Top Shelf and player handoff (merged in `61f710d`)
 
 Branch `codex/top-shelf-handoff` from `main` at `a6b5aa9`.
 
 - `38055bd` (H1, L1) — `Packages/GlassCore/Sources/GlassCore/TopShelfLink.swift`, `Packages/GlassCore/Tests/GlassCoreTests/TopShelfLinkTests.swift`, `OrivioTV/Screens/Home/HomeModel.swift`, `OrivioTV/Core/Shared/TopShelfSnapshot.swift`, `OrivioTV/App/DeepLinks.swift` and `OrivioTV/App/PlayActions.swift`. Top Shelf emits `glass://` links with the metadata ID and exact episode target. The handler looks up the video key for episodes and shares the Home card route, including Plex and Jellyfin. Old schemes remain readable.
 - `345b236` (H2) — `OrivioTV/App/Navigation.swift`, `OrivioTV/App/DeepLinks.swift`, `OrivioTV/App/RootView.swift`, `OrivioTV/Player/PlayerViewModel.swift`, `OrivioTV/Player/UI/PlayerScreen.swift` and `OrivioTV/Screens/Sources/StreamsView.swift`. A valid title link or replacement ends the active session on the main actor before switching requests. Save progress, queue the eligible Trakt stop and tear down without a link verdict. Cover and Sources identities follow their own requests.
 
-Verify both CI jobs and leave the merge for architect review. On a re-signed Apple TV install with a working App Group, check Next Up without progress, exact episode resume with another episode in history, movie and media-server play, and Display. Test switching while a title is playing, parked in PiP, or exiting. Confirm one engine, saved progress, Trakt stop and stable display matching after the old cover disappears. After merge only, branch from updated main for M1, M4 and M5. S05, S09 and Wave 2 remain on hold.
+Both CI jobs passed on #13. On a re-signed Apple TV install with a working App Group, check Next Up without progress, exact episode resume with another episode in history, movie and media-server play, and Display. Test switching while a title is playing, parked in PiP, or exiting. Confirm one engine, saved progress, Trakt stop and stable display matching after the old cover disappears.
 
 ## Follow-up PR 2 — merged in `a6b5aa9`
 
