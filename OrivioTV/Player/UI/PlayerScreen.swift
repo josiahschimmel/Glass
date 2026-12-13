@@ -37,7 +37,7 @@ struct PlayerScreen: View {
     init(request: PlaybackRequest) {
         self.request = request
         // Returning from Picture in Picture adopts the parked model.
-        if let parked = PlayerPresenter.shared.parkedModel as? PlayerViewModel, parked.currentRequest.id == request.id {
+        if let parked = PlayerPresenter.shared.parkedModel, parked.currentRequest.id == request.id {
             _vm = StateObject(wrappedValue: parked)
         } else {
             _vm = StateObject(wrappedValue: PlayerViewModel(request: request))
@@ -98,6 +98,7 @@ struct PlayerScreen: View {
         .ignoresSafeArea()
         .animation(Motion.chromeIn, value: vm.overlay)
         .onAppear {
+            guard PlayerPresenter.shared.attach(vm) else { return }
             vm.screenVisible = true
             vm.onExit = { [id = request.id] in
                 guard PlayerPresenter.shared.request?.id == id else { return }
@@ -118,10 +119,10 @@ struct PlayerScreen: View {
             // "Loading". So wait a beat, and only tear down if it stayed gone.
             // Entering PiP dismisses the cover but keeps the session alive.
             vm.screenVisible = false
+            guard !vm.isTornDown else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [vm] in
-                guard !vm.screenVisible, !vm.exitCover, !vm.pipActive else { return }
-                vm.saveProgress(transient: false)
-                vm.teardown()
+                guard vm.isActive, !vm.screenVisible, !vm.pipActive else { return }
+                vm.endForHandoff()
             }
         }
         .onPlayPauseCommand { vm.handle(.playPause(source: "focused")) }

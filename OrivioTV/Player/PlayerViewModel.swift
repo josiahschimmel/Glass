@@ -941,6 +941,20 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Exit
 
+    /// A replacement must stop the engine before the next one can set display
+    /// criteria. No exit animation or link verdict belongs to this transition.
+    func endForHandoff() {
+        guard !isTornDown else { return }
+        // An animated exit already saved progress and queued its Trakt stop.
+        if !exitCover {
+            saveProgress(transient: false)
+            if !isFinished { scrobble("stop") }
+        }
+        onExit = nil
+        pipIfCreated?.stop()
+        teardown()
+    }
+
     /// Opaque black cover → 250 ms → detach video → release criteria → 0.8 s settle → dismiss.
     func exit() {
         guard isActive else { return }

@@ -26,6 +26,8 @@ enum DeepLinks {
         switch host {
         case "meta", "detail", "resume", "play":
             guard let link = TopShelfLink(url: url, bundleID: bundleID) else { return }
+            // Persist the old position before reading progress or changing routes.
+            PlayerPresenter.shared.dismissForDeepLink()
             router.tab = .home
             router.popToRoot(.home)
             let actions = PlayActions(router: router)

@@ -215,7 +215,13 @@ struct StreamsView: View {
         resolving = nil
     }
 
+    private var isCurrentRoute: Bool {
+        guard case .streams(let current)? = router.paths[router.tab]?.last else { return false }
+        return current.id == request.id
+    }
+
     private func launch(_ entry: StreamEntry, resolved: ResolvedStream) {
+        guard isCurrentRoute else { return }
         let stores = AppStores.shared
         // Remember the link (Reuse last link) and its "look" (resume format match).
         let link = LastLink(stream: entry.stream, addonName: entry.addonName, rejectionKey: entry.rejectionKey, savedAt: Date())
@@ -233,7 +239,10 @@ struct StreamsView: View {
                                           url: resolved.url, headers: resolved.headers))
         // Back from the player returns to the page before Sources when auto-launched.
         if autoActive {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { autoActive = false; router.pop() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                autoActive = false
+                if isCurrentRoute { router.pop() }
+            }
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { launched = false }
         }

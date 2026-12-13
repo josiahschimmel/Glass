@@ -50,6 +50,8 @@ enum StreamsMode: Hashable {
 }
 
 struct StreamsRequest: Hashable {
+    // Replacing a route at the same stack depth is still a new search.
+    let id = UUID()
     var meta: MetaItem
     var video: MetaVideo?
     var mode: StreamsMode = .normal
@@ -119,18 +121,37 @@ final class PlayerPresenter: ObservableObject {
     static let shared = PlayerPresenter()
     /// VOD, Live TV, and sports all play here. AetherEngine is the only engine.
     @Published var request: PlaybackRequest?
+    private weak var activeModel: PlayerViewModel?
     /// The view model kept alive while Picture in Picture runs.
-    var parkedModel: AnyObject?
+    var parkedModel: PlayerViewModel?
 
     var isPresenting: Bool { request != nil }
 
+    /// Ignore a late onAppear from a cover that has already been replaced.
+    func attach(_ model: PlayerViewModel) -> Bool {
+        guard request?.id == model.currentRequest.id, !model.isTornDown else { return false }
+        if let previous = activeModel, previous !== model { previous.endForHandoff() }
+        activeModel = model
+        return true
+    }
+
+    private func endActiveSession() {
+        let active = activeModel
+        let parked = parkedModel
+        activeModel = nil
+        parkedModel = nil
+        active?.endForHandoff()
+        if let parked, parked !== active { parked.endForHandoff() }
+    }
+
+    func dismissForDeepLink() {
+        endActiveSession()
+        request = nil
+    }
+
     func present(_ r: PlaybackRequest) {
-        if let parked = parkedModel as? PlayerViewModel {
-            parked.saveProgress(transient: false)
-            parked.stopPiP()
-            parked.teardown()
-            parkedModel = nil
-        }
+        guard request?.id != r.id else { return }
+        endActiveSession()
         request = r
     }
 }
