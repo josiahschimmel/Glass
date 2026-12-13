@@ -205,9 +205,21 @@ final class AetherPlaybackEngine: PlaybackEngine {
         self.trace = trace
         registeredSecrets = Array(Set(secrets).filter(EngineLog.registerSecret))
         core.$startupProgress.compactMap { $0 }.removeDuplicates()
-            .sink { @Sendable progress in
+            .handleEvents(receiveOutput: { @Sendable progress in
                 trace?.mark("checkpoint \(progress.checkpoint) \(progress.completed)/\(progress.total)")
                 if progress.isComplete { trace?.mark("first frame") }
+            })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] progress in
+                guard let self else { return }
+                let label: String
+                switch progress.stage {
+                case .connecting, .openingContainer: label = "Opening source"
+                case .analyzingStreams: label = "Reading tracks"
+                case .preparingDisplay: label = "Matching display"
+                default: label = "Starting"
+                }
+                self.delegate?.engine(self, startupStatus: label)
             }
             .store(in: &bag)
     }

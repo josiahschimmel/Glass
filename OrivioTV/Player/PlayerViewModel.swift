@@ -1116,6 +1116,11 @@ final class PlayerViewModel: ObservableObject {
 // MARK: - Engine delegate
 
 extension PlayerViewModel: PlaybackEngineDelegate {
+    func engine(_ e: PlaybackEngine, startupStatus: String) {
+        guard isActive, e === engine, !isSwitchingSource, !firstFrameShown else { return }
+        if loadingStatus != startupStatus { loadingStatus = startupStatus }
+    }
+
     func engine(_ e: PlaybackEngine, state: EngineState) {
         guard isActive, e === engine else { return }
         engineState = state

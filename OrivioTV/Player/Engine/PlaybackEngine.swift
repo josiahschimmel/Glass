@@ -117,6 +117,7 @@ struct AudioFormatInfo: Equatable {
 @MainActor
 protocol PlaybackEngineDelegate: AnyObject {
     func engine(_ e: PlaybackEngine, state: EngineState)
+    func engine(_ e: PlaybackEngine, startupStatus: String)
     func engineDidRenderFirstFrame(_ e: PlaybackEngine)
     func engineTracksChanged(_ e: PlaybackEngine)
     func engineFormatChanged(_ e: PlaybackEngine)
