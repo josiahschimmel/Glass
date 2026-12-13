@@ -1,5 +1,8 @@
 import Foundation
 import Network
+import UIKit
+import GlassCore
+import GlassPlayback
 
 /// Lock-guarded property wrapper for flags the cache server and the PiP bridge
 /// share across queues.
@@ -19,24 +22,34 @@ final class Atomic<Value>: @unchecked Sendable {
     }
 }
 
-/// Playback and cache events. DEBUG builds write them to the launch log.
+/// Message interpolation, storage and network access are all opt-in.
 enum PlayerProbe {
     static func event(_ category: String, _ message: @autoclosure () -> String) {
-        #if DEBUG
-        DebugLog.write("[\(category)] \(message())")
-        #endif
+        ProbeGate.capture?.record("[\(category)] \(message())", urgent: category == "decision")
     }
 
     static func note(_ key: String, _ value: @autoclosure () -> String) {
-        #if DEBUG
-        DebugLog.write("[note] \(key)=\(value())")
-        #endif
+        event("note", "\(key)=\(value())")
     }
 
-    static func count(_ key: String) {
-        #if DEBUG
-        DebugLog.write("[count] \(key)")
-        #endif
+    static func count(_ key: String) { event("count", key) }
+}
+
+/// An immutable clock follows a single Play intent through navigation and engine startup.
+struct PlaybackTrace: Hashable, Sendable {
+    private let id: String
+    private let start: UInt64
+
+    init?(_ action: String) {
+        guard ProbeGate.isEnabled else { return nil }
+        id = String(UUID().uuidString.prefix(8))
+        start = DispatchTime.now().uptimeNanoseconds
+        mark(action)
+    }
+
+    func mark(_ event: String) {
+        let ms = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        PlayerProbe.event("startup \(id)", "+\(ms)ms \(event)")
     }
 }
 
@@ -86,60 +99,184 @@ enum PlayerTempSweep {
     }
 }
 
-/// Settings → About → Advanced. Off in a Release build until the switch is on.
+/// The UI owns the gate. Cache, PiP and engine callbacks can arrive on arbitrary queues.
 enum ProbeGate {
     static let defaultsKey = "orivio.diag.capture.v1"
-    private static let lock = NSLock()
-    private static var enabled = false
+    @Atomic fileprivate static var capture: ColorProbeServer? = nil
+    static var isEnabled: Bool { capture != nil }
 
-    static var isEnabled: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return enabled
+    @MainActor private static var active = false
+    @MainActor private static var manifest: String?
+
+    @MainActor static func updateManifest(_ value: String?) {
+        guard value != manifest else { return }
+        if let manifest { EngineLog.unregisterSecret(manifest) }
+        manifest = value.flatMap { EngineLog.registerSecret($0) ? $0 : nil }
     }
 
-    static func configureFromDefaults() {
-        let stored = UserDefaults.standard.object(forKey: defaultsKey) as? Bool
-        #if DEBUG
-        set(stored ?? true)
-        #else
-        set(stored ?? false)
-        #endif
+    @MainActor static func setActive(_ value: Bool) {
+        guard active != value else { return }
+        active = value
+        capture?.setActive(value)
     }
 
-    static func set(_ on: Bool) {
-        lock.lock(); enabled = on; lock.unlock()
+    @MainActor static func configureFromDefaults() {
+        set(UserDefaults.standard.bool(forKey: defaultsKey))
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            capture?.finish()
+        }
+    }
+
+    @MainActor static func set(_ on: Bool) {
+        guard on != isEnabled else { return }
+        if on {
+            let server = ColorProbeServer()
+            server.start(active: active)
+            capture = server
+            EngineLog.handler = { @Sendable [weak server] line in server?.record(line, engine: true) }
+        } else {
+            EngineLog.handler = nil
+            let server = capture
+            capture = nil
+            server?.stop()
+        }
     }
 }
 
-/// Plain-text status on port 8123 while capture is on. `scripts/probe.sh` reads it.
-@MainActor
-final class ColorProbeServer {
-    static let shared = ColorProbeServer()
+/// A single serial queue owns the ring, archive, listener and clients, even across
+/// rapid off/on changes. The engine never waits for a disk write or a free slot.
+private final class ColorProbeServer: @unchecked Sendable {
+    private static let queue = DispatchQueue(label: "glass.diagnostics", qos: .utility)
+    private let slots = DispatchSemaphore(value: 256)
+    @Atomic private var dropped = 0
+    private var archive = PlaybackLogArchive(directory: Persistence.cachesURL)
     private var listener: NWListener?
-    private static let port: UInt16 = 8123
+    private var clients: [ObjectIdentifier: NWConnection] = [:]
+    private var lastFlush: DispatchTime?
+    private var flushScheduled: (deadline: DispatchTime, work: DispatchWorkItem)?
+    private var stopped = false
 
-    func start() {
-        guard ProbeGate.isEnabled, listener == nil, let port = NWEndpoint.Port(rawValue: Self.port) else { return }
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        guard let listener = try? NWListener(using: params, on: port) else { return }
-        listener.newConnectionHandler = { connection in
-            connection.start(queue: .main)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 2048) { _, _, _, _ in
-                Task { @MainActor in
-                    let text = "Glass\n" + MediaCacheServer.shared.statusLine + "\n"
-                    let body = Data(text.utf8)
-                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                    connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
-                }
+    func record(_ line: String, urgent: Bool = false, engine: Bool = false) {
+        guard slots.wait(timeout: .now()) == .success else {
+            $dropped.mutate { $0 += 1 }
+            return
+        }
+        let time = Date()
+        let bounded = line.utf8.prefix(16_385).count > 16_384 ? "[oversize line omitted]" : line
+        Self.queue.async { [self] in
+            defer { slots.signal() }
+            guard !stopped else { return }
+            var missed = 0
+            $dropped.mutate { missed = $0; $0 = 0 }
+            if missed > 0 { archive.append("[capture] dropped \(missed) lines") }
+            let safe = engine ? "[engine] " + bounded : EngineLog.redacted(bounded)
+            archive.append("\(time.timeIntervalSince1970) \(safe)")
+            let lower = safe.lowercased()
+            if urgent || lower.contains("error") || lower.contains("failed") || lower.contains("failure") {
+                let deadline = lastFlush.map { $0 + .milliseconds(250) } ?? .now()
+                if deadline <= .now() { flush() }
+                else { scheduleFlush(at: deadline) }
+            } else if flushScheduled == nil {
+                scheduleFlush(at: .now() + 1)
             }
         }
-        listener.start(queue: .main)
-        self.listener = listener
     }
 
-    func stop() {
+    private func scheduleFlush(at deadline: DispatchTime) {
+        // An urgent line can bring a normal batch forward without leaving a second write pending.
+        if let pending = flushScheduled {
+            guard deadline < pending.deadline else { return }
+            pending.work.cancel()
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.flush()
+        }
+        flushScheduled = (deadline, work)
+        Self.queue.asyncAfter(deadline: deadline, execute: work)
+    }
+
+    private func flush() {
+        try? archive.flush()
+        didFlush()
+    }
+
+    private func didFlush() {
+        lastFlush = .now()
+        flushScheduled?.work.cancel()
+        flushScheduled = nil
+    }
+
+    func start(active: Bool) {
+        Self.queue.async { [self] in
+            do {
+                try archive.begin(active: active)
+                didFlush()
+            } catch { archive.append("[capture] Cache archive unavailable") }
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            guard let listener = try? NWListener(using: params, on: 8123) else { return }
+            self.listener = listener
+            listener.newConnectionHandler = { [weak self] connection in
+                guard let self, !self.stopped, self.clients.count < 6 else { connection.cancel(); return }
+                self.serve(connection)
+            }
+            listener.start(queue: Self.queue)
+        }
+    }
+
+    private func serve(_ connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        clients[id] = connection
+        connection.start(queue: Self.queue)
+        Self.queue.asyncAfter(deadline: .now() + 10) { [weak self, weak connection] in
+            guard let connection, self?.clients[id] === connection else { return }
+            self?.close(id)
+        }
+        connection.receive(minimumIncompleteLength: 4, maximumLength: 2048) { [weak self] data, _, _, _ in
+            guard let self, let connection = self.clients[id] else { return }
+            guard ProbeGate.capture === self, data?.starts(with: "GET ".utf8) == true else {
+                self.close(id)
+                return
+            }
+            let status = PlaybackLog.redact(EngineLog.redacted(MediaCacheServer.shared.statusLine))
+            let body = Data("Glass\n\(status)\n\(self.archive.log.text)\n".utf8)
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { [weak self] _ in
+                self?.close(id)
+            })
+        }
+    }
+
+    private func close(_ id: ObjectIdentifier) { clients.removeValue(forKey: id)?.cancel() }
+
+    func setActive(_ active: Bool) {
+        if active {
+            Self.queue.async { [self] in
+                if !stopped { try? archive.setActive(true) }
+            }
+        } else {
+            // Flush and clear the marker before tvOS can suspend the process.
+            Self.queue.sync {
+                guard !stopped else { return }
+                try? archive.setActive(false)
+                didFlush()
+            }
+        }
+    }
+
+    func finish() { Self.queue.sync { shutdown(discard: false) } }
+
+    func stop() { Self.queue.async { [self] in shutdown(discard: true) } }
+
+    private func shutdown(discard: Bool) {
+        stopped = true
         listener?.cancel()
         listener = nil
+        clients.values.forEach { $0.cancel() }
+        clients.removeAll()
+        archive.end(discard: discard)
+        if !discard { didFlush() }
     }
 }

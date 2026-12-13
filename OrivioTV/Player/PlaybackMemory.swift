@@ -6,6 +6,7 @@ struct TitleMemory: Codable {
     var speed: Float = 1
     var audioLanguage: String?
     var subtitleLanguage: String?
+    var subtitlesEnabled: Bool?
     var updatedAt = Date()
 }
 

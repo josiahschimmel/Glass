@@ -2,6 +2,24 @@ import XCTest
 @testable import GlassCore
 
 final class EnglishSubtitlesTests: XCTestCase {
+    func testShowChoiceOverridesDefaultButPreservesForcedFallback() {
+        XCTAssertEqual(SubtitleAutoPick.policy(show: false, defaultOn: true, preferForced: true, prefersEnglishAudio: true), .forcedOnly)
+        XCTAssertEqual(SubtitleAutoPick.policy(show: false, defaultOn: true, preferForced: false, prefersEnglishAudio: true), .off)
+        XCTAssertEqual(SubtitleAutoPick.policy(show: false, defaultOn: false, preferForced: true, prefersEnglishAudio: true), .forcedOnly)
+        XCTAssertEqual(SubtitleAutoPick.policy(show: true, defaultOn: false, preferForced: true, prefersEnglishAudio: true), .on)
+    }
+
+    func testUnspecifiedShowKeepsGlobalPolicy() {
+        XCTAssertEqual(SubtitleAutoPick.policy(show: nil, defaultOn: true, preferForced: true, prefersEnglishAudio: true), .on)
+        XCTAssertEqual(SubtitleAutoPick.policy(show: nil, defaultOn: false, preferForced: true, prefersEnglishAudio: true), .forcedOnly)
+        XCTAssertEqual(SubtitleAutoPick.policy(show: nil, defaultOn: false, preferForced: false, prefersEnglishAudio: true), .off)
+    }
+
+    func testRememberedOffStillAllowsForcedEnglishWithOtherAudio() {
+        XCTAssertEqual(SubtitleAutoPick.policy(show: false, defaultOn: true, preferForced: true, prefersEnglishAudio: false), .forcedOnly)
+        XCTAssertEqual(SubtitleAutoPick.policy(show: nil, defaultOn: false, preferForced: true, prefersEnglishAudio: false), .off)
+    }
+
     func testAcceptsEnglishCodesAndLabels() {
         for tag in ["en", "EN", "eng", "Eng", "english", "English", " en "] {
             XCTAssertTrue(EnglishSubtitles.isEnglish(tag), tag)

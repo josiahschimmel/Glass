@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import MediaPlayer
 import UIKit
 import GlassPlayback
 import GlassCore
@@ -22,6 +23,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private let live: Bool
     private var bag = Set<AnyCancellable>()
     private var loadTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
+    private var trace: PlaybackTrace?
+    private var registeredSecrets: [String] = []
     private var rateValue: Float = 1
     private var delayValue: Double = 0
     private var ready = false
@@ -197,6 +201,61 @@ final class AetherPlaybackEngine: PlaybackEngine {
         return info
     }
 
+    /// Glass uses a custom video surface. Native and software hosts each need
+    /// their own opt-in before load to publish the identity staged here.
+    func configureNowPlaying(meta: MetaItem, video: MetaVideo?,
+                             transport: @escaping @MainActor (NowPlayingRemoteCommand) -> Bool) {
+        guard let core else { return }
+        core.ownsVideoNowPlayingSession = true
+        core.ownsVideoNowPlayingCommands = true
+        core.nowPlayingCommandInterceptor = transport
+        core.ownsSoftwareNowPlaying = true
+        let episode = meta.isSeries ? video : nil
+        let title = NowPlayingTitle.format(meta.name, season: episode?.season, episode: episode?.episode,
+                                          episodeTitle: episode?.title)
+        core.setNowPlayingInfo([MPMediaItemPropertyTitle: title])
+
+        let candidates = [meta.poster, meta.posterFallback, episode?.thumbnail, meta.background].compactMap { $0 }
+        artworkTask = Task { [weak self] in
+            for value in candidates {
+                guard !Task.isCancelled else { return }
+                guard let url = URL(string: value.hasPrefix("//") ? "https:" + value : value),
+                      let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) else { continue }
+                // ImagePipeline decodes with kCGImageSourceShouldCacheImmediately off-main.
+                guard let image = await ImagePipeline.shared.image(url, maxPixel: ImageSize.poster) else { continue }
+                guard !Task.isCancelled, let core = self?.core else { return }
+                let artwork = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+                core.setNowPlayingInfo([MPMediaItemPropertyTitle: title, MPMediaItemPropertyArtwork: artwork])
+                return
+            }
+        }
+    }
+
+    /// Called once for each new adapter, before its first load.
+    func prepareStartup(trace: PlaybackTrace?, secrets: [String]) {
+        guard let core else { return }
+        self.trace = trace
+        registeredSecrets = Array(Set(secrets).filter(EngineLog.registerSecret))
+        core.$startupProgress.compactMap { $0 }.removeDuplicates()
+            .handleEvents(receiveOutput: { @Sendable progress in
+                trace?.mark("checkpoint \(progress.checkpoint) \(progress.completed)/\(progress.total)")
+                if progress.isComplete { trace?.mark("first frame") }
+            })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] progress in
+                guard let self else { return }
+                let label: String
+                switch progress.stage {
+                case .connecting, .openingContainer: label = "Opening source"
+                case .analyzingStreams: label = "Reading tracks"
+                case .preparingDisplay: label = "Matching display"
+                default: label = "Starting"
+                }
+                self.delegate?.engine(self, startupStatus: label)
+            }
+            .store(in: &bag)
+    }
+
     func start(url: URL, headers: [String: String], startAt: Double) {
         guard let core else {
             delegate?.engine(self, state: .failed(bootError ?? "AetherEngine failed to start."))
@@ -218,13 +277,16 @@ final class AetherPlaybackEngine: PlaybackEngine {
         let resume = startAt > 0.5 ? startAt : nil
         loadTask = Task { [weak self] in
             do {
+                self?.trace?.mark("engine load started")
                 _ = try await core.load(url: url, startPosition: resume, options: options)
                 guard let self, !Task.isCancelled else { return }
+                self.trace?.mark("engine load returned")
                 core.play()
                 if self.rateValue != 1 { core.setRate(self.rateValue) }
                 if self.delayValue != 0 { core.setAudioDelay(self.delayValue) }
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                self.trace?.mark("engine load failed")
                 self.delegate?.engine(self, state: .failed(error.localizedDescription))
             }
         }
@@ -270,10 +332,16 @@ final class AetherPlaybackEngine: PlaybackEngine {
     }
 
     func stop() {
+        artworkTask?.cancel()
+        artworkTask = nil
+        core?.nowPlayingCommandInterceptor = nil
+        core?.setNowPlayingInfo([:])
         loadTask?.cancel()
         loadTask = nil
         bag.removeAll()
         core?.stop()
+        registeredSecrets.forEach { EngineLog.unregisterSecret($0) }
+        registeredSecrets.removeAll()
     }
 
     // MARK: Mapping

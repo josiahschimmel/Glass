@@ -46,6 +46,7 @@ extension PlayerViewModel {
     }
 
     func presentUpNext() {
+        if let next = nextVideo { _ = searchForNext(next) }
         let auto = settings.value.autoPlayNextEpisode || request.shuffle
         let countdown = settings.value.autoPlayCountdown
         if !request.shuffle, settings.value.stillWatchingEnabled, autoAdvanceCount >= settings.value.stillWatchingAfter {
@@ -80,6 +81,7 @@ extension PlayerViewModel {
     }
 
     func cancelUpNext() {
+        cancelNextSearch()
         upNextTask?.cancel()
         upNextRemaining = nil
         upNextCancelled = true
@@ -113,15 +115,24 @@ extension PlayerViewModel {
         if duration > 0, currentTime / duration >= 0.9 { AppStores.shared.watched.markWatched(meta: meta, video: video) }
         scrobbleStop()
         loadingStatus = "Loading \(next.seasonEpisodeCode)…"
+        let chosenEntries = chosen == nil ? [] : nextEntries
+        if chosen != nil { cancelNextSearch() }
         if auto { autoAdvanceCount += 1 } else { autoAdvanceCount = 0 }
+        let trace = PlaybackTrace(auto ? "automatic advance" : "Play pressed (episode)")
         transition { [self] token in
             let candidates: [StreamEntry]
             var all: [StreamEntry] = []
             if let chosen {
                 candidates = [chosen]
+                trace?.mark("search ready (source picker)")
+                all = chosenEntries
             } else {
-                let search = StreamSearch(meta: meta, video: next)
-                search.start()
+                let search = searchForNext(next)
+                if search.isComplete { trace?.mark("search complete (prefetched)") }
+                search.trace = trace
+                // The transition now owns cancellation, even on a superseding episode pick.
+                nextSourceSearch = nil
+                search.onEntries = nil
                 defer { search.cancel() }
                 // Wait for results (bounded by patience), picking as soon as a same-source link arrives.
                 let deadline = Date().addingTimeInterval(TimeInterval(settings.value.sourceSearchPatience))
@@ -134,6 +145,7 @@ extension PlayerViewModel {
                     try? await Task.sleep(nanoseconds: 400_000_000)
                     guard transitions.isCurrent(token) else { return }
                 }
+                if !search.isComplete { trace?.mark("early selection before search complete") }
                 all = search.entries
                 candidates = rankNextCandidates(search.entries)
             }
@@ -141,13 +153,15 @@ extension PlayerViewModel {
             for (i, c) in candidates.prefix(4).enumerated() {
                 if i > 0 { try? await Task.sleep(nanoseconds: UInt64(i) * 500_000_000) }
                 guard transitions.isCurrent(token) else { return }
+                trace?.mark("resolve started")
                 let result = try? await StreamResolver.resolve(c, video: next, timeout: 25) { [weak self] status in
                     guard let self, self.transitions.isCurrent(token) else { return }
                     self.loadingStatus = status
                 }
                 guard transitions.isCurrent(token) else { return }
-                guard let resolved = result else { continue }
-                advance(to: next, entry: c, entries: all.isEmpty ? allEntries : all, resolved: resolved)
+                guard let resolved = result else { trace?.mark("resolve failed"); continue }
+                trace?.mark("resolve complete")
+                advance(to: next, entry: c, entries: all.isEmpty ? [c] : all, resolved: resolved, trace: trace)
                 return
             }
             retryAdvance = true
@@ -175,11 +189,11 @@ extension PlayerViewModel {
         return sameGroup + sameAddon + rest
     }
 
-    private func advance(to next: MetaVideo, entry e: StreamEntry, entries: [StreamEntry], resolved: ResolvedStream) {
+    private func advance(to next: MetaVideo, entry e: StreamEntry, entries: [StreamEntry], resolved: ResolvedStream, trace: PlaybackTrace?) {
         if request.shuffle { shuffleOrder.removeAll { $0 == next.id } }
         setNowPlaying(video: next, entry: e, entries: entries, url: resolved.url, headers: resolved.headers)
         let resume = AppStores.shared.progress.progress(for: next.id).flatMap { $0.isResumable ? $0.position : nil }
-        reopen(startAt: resume ?? 0)
+        reopen(startAt: resume ?? 0, trace: trace)
         computeNextEpisode()
         onNowPlayingChanged?(meta, next)
         AppStores.shared.progress.rememberLink(LastLink(stream: e.stream, addonName: e.addonName, rejectionKey: e.rejectionKey, savedAt: Date()),
@@ -375,43 +389,68 @@ extension PlayerViewModel {
         overlay = o
     }
 
+    private func searchForNext(_ next: MetaVideo) -> StreamSearch {
+        if let search = nextSourceSearch, search.matches(meta: meta, video: next),
+           UpNextPrefetch.canReuse(age: search.startedAt.duration(to: .now), complete: search.isComplete,
+                                   usable: !rankNextCandidates(search.entries).isEmpty) {
+            return search
+        }
+        cancelNextSearch()
+        let search = StreamSearch(meta: meta, video: next)
+        nextSourceSearch = search
+        search.start()
+        return search
+    }
+
+    func cancelNextSearch() {
+        nextSourceSearch?.onEntries = nil
+        nextSourceSearch?.cancel()
+        nextSourceSearch = nil
+        nextEntries = []
+    }
+
     /// Up Next hold → Select Source: a picker of the next episode's links.
     func openNextSourcePicker() {
         guard isActive, let next = nextVideo else { return }
         upNextTask?.cancel()
         upNextRemaining = nil
-        nextEntries = []
         pickingNextSource = true
-        let search = StreamSearch(meta: meta, video: next)
+        let search = searchForNext(next)
+        nextEntries = search.entries
         search.onEntries = { [weak self, weak search] _ in
             guard let self, self.isActive, let search, self.nextSourceSearch === search else { return }
             self.nextEntries = search.entries
         }
-        nextSourceSearch?.cancel()
-        nextSourceSearch = search
-        search.start()
         returnOverlay = .upNext
         overlay = .sources
     }
 
     func cancelNextSourcePicker() {
-        nextSourceSearch?.cancel()
-        nextSourceSearch = nil
+        cancelNextSearch()
         pickingNextSource = false
         overlay = .upNext
         returnOverlay = nil
     }
 
     func chooseNextSource(_ e: StreamEntry) {
-        nextSourceSearch?.cancel()
-        nextSourceSearch = nil
+        guard let next = nextVideo, let search = nextSourceSearch,
+              search.matches(meta: meta, video: next), search.entries.contains(where: { $0.id == e.id }) else {
+            cancelNextSourcePicker()
+            return
+        }
+        guard search.startedAt.duration(to: .now) < UpNextPrefetch.maxAge else {
+            openNextSourcePicker()
+            return
+        }
         pickingNextSource = false
         returnOverlay = nil
         playNext(auto: false, chosen: e)
     }
 
-    /// Opened from a CW session with no alternatives: fetch them.
-    func fetchAlternatives() {
+    /// Share the current title’s search between the Sources picker and failover.
+    @discardableResult
+    func fetchAlternatives() -> StreamSearch {
+        if let search = alternativesSearch, search.matches(meta: meta, video: video) { return search }
         let search = StreamSearch(meta: meta, video: video)
         search.onEntries = { [weak self, weak search] _ in
             guard let self, self.isActive, let search, self.alternativesSearch === search else { return }
@@ -420,6 +459,7 @@ extension PlayerViewModel {
         alternativesSearch?.cancel()
         alternativesSearch = search
         search.start()
+        return search
     }
 }
 

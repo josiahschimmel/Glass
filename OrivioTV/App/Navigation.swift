@@ -50,6 +50,7 @@ enum StreamsMode: Hashable {
 }
 
 struct StreamsRequest: Hashable {
+    let trace = PlaybackTrace("Play pressed")
     // Replacing a route at the same stack depth is still a new search.
     let id = UUID()
     var meta: MetaItem
@@ -109,6 +110,7 @@ struct PlaybackRequest: Identifiable {
     var isLive = false
     /// Live TV: the list this channel was picked from (channel up/down, the mini guide).
     var liveChannels: [LiveChannel]? = nil
+    var trace: PlaybackTrace? = nil
 }
 
 @MainActor

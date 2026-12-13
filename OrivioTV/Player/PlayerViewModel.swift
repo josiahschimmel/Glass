@@ -196,6 +196,11 @@ final class PlayerViewModel: ObservableObject {
         DisplayModeManager.shared.onLog = { [weak self] line in self?.decisions.log("display", "", line) }
     }
 
+    private var subtitleShowKey: String? {
+        guard meta.isSeries else { return nil }
+        return "subtitles:\(ProfileScope.current):\(meta.id)"
+    }
+
     var titleKey: String { video?.id ?? meta.id }
     /// Live TV and sports channels set `request.isLive`. A series (`type == "tv"`)
     /// is video-on-demand and stays seekable. LiveTVService already marks channels live.
@@ -214,7 +219,7 @@ final class PlayerViewModel: ObservableObject {
         DisplayModeManager.shared.beginPlayback()
         sessionStart = Date()
         loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
-        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0)
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0, trace: request.trace)
         startTick()
         computeNextEpisode()
         onNowPlayingChanged?(meta, video)
@@ -287,13 +292,13 @@ final class PlayerViewModel: ObservableObject {
             search.cancel()
             alternativesSearch = nil
         }
-        nextSourceSearch?.cancel()
-        nextSourceSearch = nil
+        cancelNextSearch()
         pickingNextSource = false
         engine?.delegate = nil
     }
 
-    private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double) {
+    private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double,
+                            trace: PlaybackTrace? = nil) {
         guard isActive else { return }
         cancelPlaybackWork()
         engine?.stop()
@@ -303,7 +308,7 @@ final class PlayerViewModel: ObservableObject {
         engineKind = e.kind
         loadEpisodeList()
         subtitles.engine = e
-        subtitles.reset()
+        subtitles.reset(showPreference: subtitleShowKey.flatMap { PlaybackMemory.get($0).subtitlesEnabled })
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
         audioSelection = AudioTrackSelection()
@@ -312,7 +317,36 @@ final class PlayerViewModel: ObservableObject {
         engineState = .preparing
         openedAt = nil
         cacheDurationNoted = false
-        e.start(url: cachedPlaybackURL(url, headers: headers), headers: headers, startAt: startAt)
+        let playbackURL = cachedPlaybackURL(url, headers: headers)
+        let startup = trace ?? PlaybackTrace("reopen")
+        request.trace = startup
+        startup?.mark("hybrid disk cache \(settings.value.hybridCache ? "on" : "off"), route \(cacheRoute)")
+        e.prepareStartup(trace: startup, secrets: [entry.stream.url, url.absoluteString,
+                                                   playbackURL.absoluteString].compactMap { $0 })
+        e.configureNowPlaying(meta: meta, video: video) { [weak self, weak e] command in
+            guard let self, let e, self.isActive, self.engine === e, !self.isSwitchingSource else {
+                // Consume delayed transport events without restarting a retired session.
+                return command != .nextTrack && command != .previousTrack
+            }
+            switch command {
+            case .play:
+                if self.isPaused || self.isFinished { self.togglePlayPause() }
+            case .pause:
+                if !self.isPaused && !self.isFinished { self.togglePlayPause() }
+            case .togglePlayPause:
+                self.togglePlayPause()
+            case .skip(let seconds):
+                if seconds.isFinite { self.seek(to: self.currentTime + seconds) }
+            case .changePosition(let target):
+                if target.isFinite { self.seek(to: target) }
+            case .nextTrack, .previousTrack:
+                return false
+            @unknown default:
+                return false
+            }
+            return true
+        }
+        e.start(url: playbackURL, headers: headers, startAt: startAt)
         e.audioDelay = audioSync
         armWatchdog()
         objectWillChange.send()
@@ -439,26 +473,62 @@ final class PlayerViewModel: ObservableObject {
         guard isActive, !isSwitchingSource, zapTargetIndex == nil else { return }
         let resumeAt = position ?? max(currentTime, sessionFloor, pendingResume ?? 0)
         triedLinks.insert(entry.rejectionKey)
-        let candidates = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey).filter { !triedLinks.contains($0.rejectionKey) }
-        if let next = candidates.first, triedLinks.count < 6 {
-            decisions.log("failover", next.sourceAddonName, "link failed: \(message)")
-            switchSource(to: next, at: resumeAt, label: "Trying another source…")
-            return
+        guard triedLinks.count < 6 else { overlay = .error(message); return }
+        if tryNextLink(message, at: resumeAt) { return }
+
+        // Byte-range refusal and the watchdog can report the same failure.
+        if case .error = overlay { return }
+        let search = fetchAlternatives()
+        guard !search.isComplete else { overlay = .error(message); return }
+        loadingStatus = "Finding another source..."
+        transition { [self] token in
+            // Wake on a batch or completion, including results delivered before this task started.
+            let (updates, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            search.onProgress = { signal.yield(()) }
+            signal.yield(())
+            let timeout = Task {
+                try? await Task.sleep(for: .seconds(15))
+                signal.finish()
+            }
+            defer {
+                timeout.cancel()
+                search.onProgress = nil
+                signal.finish()
+            }
+            for await _ in updates {
+                guard isActive, transitions.isCurrent(token), alternativesSearch === search else { return }
+                if tryNextLink(message, at: resumeAt) { return }
+                if search.isComplete { break }
+            }
+            guard isActive, transitions.isCurrent(token), alternativesSearch === search else { return }
+            if !search.isComplete { search.cancel() }
+            overlay = .error(message)
         }
-        overlay = .error(message)
+    }
+
+    private func tryNextLink(_ message: String, at position: Double) -> Bool {
+        let ranked = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey)
+        guard let next = ranked.first(where: { !triedLinks.contains($0.rejectionKey) }) else { return false }
+        decisions.log("failover", next.sourceAddonName, "link failed: \(message)")
+        switchSource(to: next, at: position, label: "Trying another source…")
+        return true
     }
 
     func switchSource(to e: StreamEntry, at position: Double? = nil, label: String = "Switching source…") {
         guard isActive else { return }
+        cancelNextSearch()
         let resumeAt = position ?? max(currentTime, 0)
         loadingStatus = label
+        let trace = PlaybackTrace("source switch")
         transition { [self] token in
             do {
+                trace?.mark("resolve started")
                 let resolved = try await StreamResolver.resolve(e, video: video, timeout: 30) { [weak self] status in
                     guard let self, self.transitions.isCurrent(token) else { return }
                     self.loadingStatus = status
                 }
                 guard transitions.isCurrent(token) else { return }
+                trace?.mark("resolve complete")
                 applyVerdict()
                 entry = e
                 request.url = resolved.url
@@ -466,11 +536,12 @@ final class PlayerViewModel: ObservableObject {
                 pendingResume = resumeAt
                 overlay = .none
                 sessionStart = Date()
-                openEngine(chooseEngine(), url: resolved.url, headers: resolved.headers, startAt: resumeAt)
+                openEngine(chooseEngine(), url: resolved.url, headers: resolved.headers, startAt: resumeAt, trace: trace)
                 stores.progress.rememberLink(LastLink(stream: e.stream, addonName: e.addonName, rejectionKey: e.rejectionKey, savedAt: Date()),
                                              signature: e.signature, for: titleKey)
             } catch {
                 guard transitions.isCurrent(token) else { return }
+                trace?.mark("resolve failed")
                 cancelTransition()
                 triedLinks.insert(e.rejectionKey)
                 handleFailure(error.localizedDescription)
@@ -501,11 +572,11 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// Reopens the engine for the current request (episode advance keeps the display pin).
-    func reopen(startAt: Double) {
+    func reopen(startAt: Double, trace: PlaybackTrace? = nil) {
         pendingResume = startAt > 1 ? startAt : nil
         sessionFloor = startAt
         loadingStatus = startAt > 1 ? "Resuming…" : "Loading…"
-        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: startAt)
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: startAt, trace: trace)
     }
 
     func replay() {
@@ -661,8 +732,13 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func selectSubtitle(_ c: SubtitleChoice) {
+        guard subtitles.choices.contains(c) else { return }
         subtitles.select(c)
-        PlaybackMemory.update(titleKey) { $0.subtitleLanguage = Languages.normalize(c.language) }
+        if let key = subtitleShowKey {
+            PlaybackMemory.update(key) { $0.subtitlesEnabled = c != .none }
+        } else {
+            PlaybackMemory.update(titleKey) { $0.subtitleLanguage = Languages.normalize(c.language) }
+        }
     }
 
     /// Settings language always wins; a per-title remembered pick is only a fallback.
@@ -1063,6 +1139,11 @@ final class PlayerViewModel: ObservableObject {
 // MARK: - Engine delegate
 
 extension PlayerViewModel: PlaybackEngineDelegate {
+    func engine(_ e: PlaybackEngine, startupStatus: String) {
+        guard isActive, e === engine, !isSwitchingSource, !firstFrameShown else { return }
+        if loadingStatus != startupStatus { loadingStatus = startupStatus }
+    }
+
     func engine(_ e: PlaybackEngine, state: EngineState) {
         guard isActive, e === engine else { return }
         engineState = state

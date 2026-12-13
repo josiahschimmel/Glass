@@ -117,6 +117,7 @@ struct AudioFormatInfo: Equatable {
 @MainActor
 protocol PlaybackEngineDelegate: AnyObject {
     func engine(_ e: PlaybackEngine, state: EngineState)
+    func engine(_ e: PlaybackEngine, startupStatus: String)
     func engineDidRenderFirstFrame(_ e: PlaybackEngine)
     func engineTracksChanged(_ e: PlaybackEngine)
     func engineFormatChanged(_ e: PlaybackEngine)
@@ -177,9 +178,6 @@ final class PlaybackDecisionLog: ObservableObject {
     func log(_ stage: String, _ choice: String, _ reason: String) {
         entries.append(Entry(stage: stage, choice: choice, reason: reason))
         if entries.count > 80 { entries.removeFirst(entries.count - 80) }
-        #if DEBUG
-        print("[decision] \(stage): \(choice) — \(reason)")
-        DebugLog.write("[decision] \(stage): \(choice) — \(reason)")
-        #endif
+        PlayerProbe.event("decision", "\(stage): \(choice) — \(reason)")
     }
 }

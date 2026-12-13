@@ -209,7 +209,10 @@ final class SubtitleController: ObservableObject {
     private var fetchTask: Task<Void, Never>?
     weak var engine: PlaybackEngine?
 
-    func reset() {
+    private var showPreference: Bool?
+
+    func reset(showPreference: Bool? = nil) {
+        self.showPreference = showPreference
         fetchTask?.cancel()
         fetchTask = nil
         selection.reset()
@@ -260,9 +263,11 @@ final class SubtitleController: ObservableObject {
         guard needsAutoPick, selection.canAutoPick(preferAddon: s.preferAddonSubtitles), choices.count > 1 else { return }
         needsAutoPick = false
         let embedded = choices.filter { if case .embedded = $0.source { return true }; return false }
-        if !s.subtitlesOnByDefault {
-            if s.preferForcedSubtitles, Languages.matches(s.preferredAudioLanguage, "en"),
-               let forced = embedded.first(where: { $0.isForced }) { select(forced) }
+        let policy = SubtitleAutoPick.policy(show: showPreference, defaultOn: s.subtitlesOnByDefault,
+                                             preferForced: s.preferForcedSubtitles,
+                                             prefersEnglishAudio: Languages.matches(s.preferredAudioLanguage, "en"))
+        if policy != .on {
+            if policy == .forcedOnly, let forced = embedded.first(where: { $0.isForced }) { select(forced) }
             return
         }
         let external = choices.first { if case .addon = $0.source { return true }; return false }

@@ -47,3 +47,13 @@ public final class StreamSearchHandoff<Key: Equatable, Search: AnyObject>: Hasha
     public static func == (lhs: StreamSearchHandoff, rhs: StreamSearchHandoff) -> Bool { lhs === rhs }
     public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
+
+/// In-flight searches can still deliver useful links. Completed searches must
+/// already contain a candidate, and signed links can expire during a long pause.
+public enum UpNextPrefetch {
+    public static let maxAge: Duration = .seconds(30 * 60)
+
+    public static func canReuse(age: Duration, complete: Bool, usable: @autoclosure () -> Bool) -> Bool {
+        age < maxAge && (!complete || usable())
+    }
+}

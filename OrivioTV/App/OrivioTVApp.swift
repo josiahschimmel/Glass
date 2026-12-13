@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct OrivioTVApp: App {
     private let stores: AppStores
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         #if DEBUG
@@ -25,13 +26,10 @@ struct OrivioTVApp: App {
         #if DEBUG
         DebugLog.launchMark("scratch", since: t0)
         #endif
-        // 3. Diagnostics capture (Settings → About → Advanced). Resolved before
-        // any probe runs: DEBUG defaults on, Release off, the stored choice
-        // wins. Without this the gate stays off for the whole launch and the
-        // :8123 LAN log server never comes back after a relaunch.
+        // Diagnostics stay off in every build until the viewer opts in.
         ProbeGate.configureFromDefaults()
-        ColorProbeServer.shared.start()
         stores = AppStores.shared
+        ProbeGate.updateManifest(stores.addons.streamManifestURL)
         #if DEBUG
         DebugLog.launchMark("stores", since: t0)
         #endif
@@ -42,6 +40,13 @@ struct OrivioTVApp: App {
             RootView()
                 .withAppStores(stores)
                 .preferredColorScheme(.dark)
+                .onReceive(NotificationCenter.default.publisher(for: .orivioAddonsChanged)) { _ in
+                    ProbeGate.updateManifest(stores.addons.streamManifestURL)
+                }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    if phase == .active { ProbeGate.setActive(true) }
+                    if phase == .background { ProbeGate.setActive(false) }
+                }
         }
     }
 }
