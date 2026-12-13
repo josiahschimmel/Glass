@@ -475,17 +475,16 @@ enum TopShelfExporter {
 
     static func export(items: [ContinueWatchingItem], stores: AppStores) {
         let profile = stores.profiles.active
-        let scheme = Bundle.main.bundleIdentifier ?? "orivio"
         let entries = items.prefix(20).map { item -> TopShelfSnapshot.Item in
-            let type = item.meta.type
-            let id = item.meta.id
+            let link = TopShelfLink(type: item.meta.type, metaID: item.meta.id, videoID: item.video?.id,
+                                    season: item.video?.season, episode: item.video?.episode,
+                                    title: item.meta.name, episodeTitle: item.video?.title ?? "")
             return TopShelfSnapshot.Item(
                 id: item.id, title: item.meta.name,
                 subtitle: item.video.map { $0.seasonEpisodeCode },
                 imageURL: item.video?.thumbnail ?? item.meta.background ?? item.meta.poster,
                 progress: item.fraction,
-                playURL: "\(scheme)://resume/\(type)/\(HTTP.encodeComponent(id))",
-                displayURL: "\(scheme)://meta/\(type)/\(HTTP.encodeComponent(id))")
+                playURL: link.playURL, displayURL: link.displayURL)
         }
         let changed = state.writeIfChanged(profileID: profile.id, pinEnabled: profile.pinEnabled, items: entries) {
             TopShelfSnapshot(items: $0, updatedAt: Date()).save()

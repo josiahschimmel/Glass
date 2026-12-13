@@ -9,7 +9,7 @@ struct TopShelfSnapshot: Codable {
         var subtitle: String?
         var imageURL: String?
         var progress: Double
-        /// Deep link back into the app (install-unique scheme).
+        /// Deep link back into Glass, independent of the re-signed bundle ID.
         var playURL: String
         var displayURL: String
     }
