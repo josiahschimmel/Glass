@@ -1,5 +1,9 @@
 # Glass v1 handoff
 
+## M4 follow-up — Episode changes
+
+`94611cd` on `codex/m4-episode-advance` from `main` at `a6dd5d7` (#14) — `OrivioTV/Player/PlayerViewModel+Flow.swift` skips link rejection when advancing automatically or choosing another episode. Manual source switches, failover and closing an exhausted failover retain their existing checks.
+
 ## External review PR 2 — Player exit and source eligibility
 
 Branch `codex/player-exit-links` from `main` at `61f710d` after [architect clearance](https://github.com/josiahschimmel/Glass/pull/13#issuecomment-7663558065).
