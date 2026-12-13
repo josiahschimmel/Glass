@@ -922,7 +922,7 @@ final class PlayerViewModel: ObservableObject {
         lastProgressSave = Date()
     }
 
-    /// A link watched ≥ 5 min is kept; < 5 min is rejected for 8 h for that title.
+    /// Apply the eight-hour rejection window only when abandoning a source.
     func applyVerdict() {
         guard firstFrameShown, !isLive else { return }
         let watchedFor = Date().timeIntervalSince(sessionStart)
@@ -959,7 +959,11 @@ final class PlayerViewModel: ObservableObject {
     func exit() {
         guard isActive else { return }
         saveProgress(transient: false)
-        applyVerdict()
+        // A short watch is a valid resume. Only closing an exhausted failover
+        // counts against this link (a next-episode lookup can also show an error).
+        if case .error = overlay, triedLinks.contains(entry.rejectionKey) {
+            applyVerdict()
+        }
         scrobble("stop")
         exitCover = true
         tickTimer?.invalidate()
