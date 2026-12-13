@@ -90,8 +90,12 @@ final class SearchModel: ObservableObject {
         guard trending.isEmpty else { return }
         let stores = AppStores.shared
         let addons = stores.addons.enabled.sorted { a, _ in a.isCinemeta }
-        guard let addon = addons.first(where: { $0.manifest.catalogs.contains { $0.id == "top" } }) ?? addons.first else { return }
-        let cats = addon.manifest.catalogs.filter { !$0.requiresExtra && !$0.isSearchOnly }
+        func eligible(_ catalog: ManifestCatalog) -> Bool {
+            !catalog.requiresExtra && !catalog.isSearchOnly && MetaItem.isOnDemandType(catalog.type)
+        }
+        guard let addon = addons.first(where: { $0.manifest.catalogs.contains { $0.id == "top" && eligible($0) } })
+                ?? addons.first(where: { $0.manifest.catalogs.contains(where: eligible) }) else { return }
+        let cats = addon.manifest.catalogs.filter(eligible)
         let picks = cats.filter { $0.id == "top" }.isEmpty ? Array(cats.prefix(2)) : cats.filter { $0.id == "top" }
         var all: [MetaItem] = []
         for c in picks {

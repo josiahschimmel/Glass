@@ -223,51 +223,6 @@ enum TrailerService {
 
     static func isGoogleVideo(_ url: URL) -> Bool { url.host?.lowercased().hasSuffix("googlevideo.com") ?? false }
 
-    static func isYouTube(_ url: URL) -> Bool {
-        let h = url.host?.lowercased() ?? ""
-        return h.hasSuffix("youtube.com") || h == "youtu.be"
-    }
-
-    /// A YouTube live stream's HLS manifest. Takes a video id, a watch / youtu.be
-    /// URL, or a channel's `/live` page (resolved to the current broadcast's id).
-    static func liveHLS(_ key: String) async -> URL? {
-        var id = youtubeID(key)
-        if id == nil || (key.contains("/live") && !key.contains("v=")) {
-            id = await currentBroadcastID(key) ?? id
-        }
-        guard let id else { return nil }
-        do {
-            let live = try await withTimeout(15) { try await YouTube(videoID: id).livestreams }
-            if let first = live.first { return first.url }
-            #if DEBUG
-            DebugLog.write("[YT] \(id): no HLS manifest")
-            #endif
-        } catch {
-            #if DEBUG
-            DebugLog.write("[YT] \(id): \(error)")
-            #endif
-        }
-        // Not live (a premiere ended, or a VOD in a playlist): play it as a video.
-        return await resolve(id, muted: false)?.videoURL
-    }
-
-    /// `youtube.com/@name/live`, `/channel/UC…/live`: the page's canonical watch id.
-    private static func currentBroadcastID(_ page: String) async -> String? {
-        guard let url = URL(string: page) else { return nil }
-        var req = URLRequest(url: url)
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
-                     forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 10
-        guard let (data, _) = try? await URLSession.shared.data(for: req), let html = String(data: data, encoding: .utf8) else { return nil }
-        for pattern in [#"<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})""#, #""videoId":"([\w-]{11})""#] {
-            if let r = html.range(of: pattern, options: .regularExpression) {
-                let match = String(html[r])
-                if let idr = match.range(of: #"[\w-]{11}(?="$)"#, options: .regularExpression) { return String(match[idr]) }
-            }
-        }
-        return nil
-    }
-
     /// Tries each key in order until one resolves.
     static func resolveFirst(_ keys: [String], muted: Bool) async -> TrailerSource? {
         for k in keys {

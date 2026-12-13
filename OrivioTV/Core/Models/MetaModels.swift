@@ -302,14 +302,23 @@ struct MetaItem: Codable, Hashable, Identifiable {
     // MARK: Helpers
 
     var isSeries: Bool { type == "series" || type == "anime" || (!videos.isEmpty && videos.contains { $0.season != nil } && type != "movie") }
-    var isMovie: Bool { !isSeries && type != "tv" && type != "channel" }
+    /// Stremio types only. TMDB maps its TV results to "series" before creating a MetaItem.
+    static func isOnDemandType(_ type: String) -> Bool {
+        if type == "movie" || type == "series" || type == "anime" { return true }
+        switch type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "tv", "channel", "recording": return false
+        default: return true
+        }
+    }
+
+    var isOnDemand: Bool { Self.isOnDemandType(type) }
+    var isMovie: Bool { isOnDemand && !isSeries }
 
     var typeLabel: String {
         switch type {
         case "movie": return "Movie"
         case "series": return "TV Show"
         case "anime": return "Anime"
-        case "tv", "channel": return "Live"
         default: return type.capitalized
         }
     }

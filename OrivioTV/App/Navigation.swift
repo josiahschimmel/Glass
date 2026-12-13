@@ -3,7 +3,7 @@ import UIKit
 import GlassCore
 
 enum AppTab: String, CaseIterable, Identifiable, Hashable {
-    case search, home, discover, movies, shows, liveTV, library, settings
+    case search, home, discover, movies, shows, library, settings
     var id: String { rawValue }
 
     var title: String {
@@ -14,7 +14,6 @@ enum AppTab: String, CaseIterable, Identifiable, Hashable {
         case .movies: return "Movies"
         case .shows: return "TV Shows"
         case .library: return "Library"
-        case .liveTV: return "Live TV"
         case .settings: return "Settings"
         }
     }
@@ -27,14 +26,8 @@ enum AppTab: String, CaseIterable, Identifiable, Hashable {
         case .movies: return "film.fill"
         case .shows: return "play.tv.fill"
         case .library: return "books.vertical.fill"
-        case .liveTV: return "dot.radiowaves.left.and.right"
         case .settings: return "gearshape.fill"
         }
-    }
-
-    /// Apple puts Search first, then Home.
-    static func visible(liveTV: Bool) -> [AppTab] {
-        [.search, .home, .discover, .movies, .shows] + (liveTV ? [.liveTV] : []) + [.library, .settings]
     }
 }
 
@@ -81,7 +74,11 @@ final class Router: ObservableObject {
     }
 
     func push(_ route: Route) {
-        paths[tab, default: []].append(route)
+        switch route {
+        case .detail(let meta, _) where !meta.isOnDemand: return
+        case .streams(let request) where !request.meta.isOnDemand: return
+        default: paths[tab, default: []].append(route)
+        }
     }
 
     func pop() {
@@ -102,21 +99,16 @@ struct PlaybackRequest: Identifiable {
     var entry: StreamEntry
     var allEntries: [StreamEntry]
     var resumePosition: Double?
-    var forceDemuxer = false
     var shuffle = false
     /// Resolved playable URL (after debrid / TorrServer).
     var url: URL
     var headers: [String: String] = [:]
-    var isLive = false
-    /// Live TV: the list this channel was picked from (channel up/down, the mini guide).
-    var liveChannels: [LiveChannel]? = nil
     var trace: PlaybackTrace? = nil
 }
 
 @MainActor
 final class PlayerPresenter: ObservableObject {
     static let shared = PlayerPresenter()
-    /// VOD, Live TV, and sports all play here. AetherEngine is the only engine.
     @Published var request: PlaybackRequest?
     private weak var activeModel: PlayerViewModel?
     /// The view model kept alive while Picture in Picture runs.
@@ -147,7 +139,7 @@ final class PlayerPresenter: ObservableObject {
     }
 
     func present(_ r: PlaybackRequest) {
-        guard request?.id != r.id else { return }
+        guard r.meta.isOnDemand, request?.id != r.id else { return }
         endActiveSession()
         request = r
     }
@@ -331,14 +323,8 @@ final class NavGate: ObservableObject {
     func setBlocked(_ b: Bool) { if blocked != b { blocked = b } }
 }
 
-extension Notification.Name {
-    /// Left/Back inside a page's content: return focus to that page's own menu
-    /// instead of opening the app sidebar.
-    static let orivioReturnToTabMenu = Notification.Name("orivio.returnToTabMenu")
-}
-
 /// Pages with a second, in-page column on their left (Library's sections,
-/// Settings' categories, Live TV's list). A failed Left inside the right-hand
+/// Settings' categories). A failed Left inside the right-hand
 /// content must land on that column first; only a Left *from* the column may
 /// open the app's sidebar/rail. Without this, the focus engine's failed move
 /// went straight to the shell and the sidebar opened from the first poster.
@@ -519,4 +505,3 @@ enum FocusProbe {
         return false
     }
 }
-

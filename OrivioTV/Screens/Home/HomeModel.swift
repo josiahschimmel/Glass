@@ -85,7 +85,7 @@ enum HomeScope: String {
 
     func includes(type: String) -> Bool {
         switch self {
-        case .all: return true
+        case .all: return MetaItem.isOnDemandType(type)
         case .movies: return type == "movie"
         case .shows: return type == "series" || type == "anime"
         }
@@ -210,6 +210,7 @@ final class HomeModel: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             func prepare(_ raw: [MetaItem]) -> [MetaItem] {
                 HomeCatalogBatch.firstUnique(raw, limit: 30, id: \.id) { item in
+                    guard item.isOnDemand else { return nil } // Includes pre-update disk snapshots.
                     if home.hideUnreleased && item.isUnreleased { return nil }
                     return item.withPoster(banners: home.posterBanners)
                 }

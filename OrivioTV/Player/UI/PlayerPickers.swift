@@ -107,7 +107,7 @@ struct PickerRowStyle: ButtonStyle {
     }
 }
 
-/// Layer 11: Sources, Episodes, Speed, Channels (reached from the info sheet, Up Next or the error card).
+/// Layer 11: Sources, Episodes, Speed (reached from the info sheet, Up Next or the error card).
 struct PlayerPickers: View {
     @ObservedObject var vm: PlayerViewModel
     var focus: FocusState<PlayerFocus?>.Binding
@@ -123,35 +123,8 @@ struct PlayerPickers: View {
                 if let v = Float(id) { vm.setSpeed(v) }
                 back()
             }
-        case .channels:
-            InfusePicker(title: "Channels", rows: channelRows, focus: focus) { id in
-                if id == Self.startOverID { vm.startOver(); return }
-                guard let c = vm.liveChannels.first(where: { $0.id == id }) else { return }
-                if c.id == vm.meta.id { back() } else { vm.switchChannel(to: c) }
-            }
         default: EmptyView()
         }
-    }
-
-    static let startOverID = "__startover"
-
-    /// The mini guide: each channel with what's on now (and a Start Over row
-    /// when the current programme can be replayed from the archive).
-    private var channelRows: [InfuseRow] {
-        let now = Date()
-        var rows: [InfuseRow] = []
-        if let p = vm.startOverProgramme {
-            rows.append(InfuseRow(id: Self.startOverID, title: "Start Over", subtitle: "\(p.title) · from \(PlayerTransport.wall.string(from: p.start))"))
-        }
-        rows += vm.liveChannels.map { c in
-            let nn = EPGGuide.shared.nowNext(for: c, at: now)
-            let sub = nn.now.map { p in
-                "\(p.title) · \(PlayerTransport.wall.string(from: p.start))–\(PlayerTransport.wall.string(from: p.end))"
-                    + (nn.next.map { " · Next: \($0.title)" } ?? "")
-            }
-            return InfuseRow(id: c.id, title: c.name, subtitle: sub, checked: c.id == vm.meta.id)
-        }
-        return rows
     }
 
     private func back() {

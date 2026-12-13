@@ -35,7 +35,7 @@ struct DiscoverView: View {
 
     private var types: [String] {
         var seen = Set<String>()
-        return addons.enabled.flatMap { $0.manifest.catalogs.map(\.type) }.filter { seen.insert($0).inserted }
+        return addons.enabled.flatMap { $0.manifest.catalogs.map(\.type) }.filter { MetaItem.isOnDemandType($0) && seen.insert($0).inserted }
     }
 
     var body: some View {
@@ -86,7 +86,7 @@ struct DiscoverView: View {
         .background(ArtField(imageURL: items.first?.background).railBleed().ignoresSafeArea())
         .task {
             guard !didInit else { return }
-            type = initialType ?? "movie"
+            type = initialType.flatMap { MetaItem.isOnDemandType($0) ? $0 : nil } ?? "movie"
             // Prefer a catalog that offers the requested genre.
             if let g = initialGenre, let c = catalogs.first(where: { $0.1.genreOptions.contains(g) }) {
                 catalogKey = "\(c.0.manifestURL)|\(c.1.id)"
@@ -102,7 +102,6 @@ struct DiscoverView: View {
         switch t {
         case "movie": return "Movies"
         case "series": return "Shows"
-        case "tv", "channel": return "Live"
         default: return t.capitalized
         }
     }

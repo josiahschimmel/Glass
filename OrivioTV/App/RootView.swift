@@ -11,7 +11,6 @@ enum NavFocus: Hashable {
 struct RootView: View {
     @EnvironmentObject private var appearance: AppearanceStore
     @EnvironmentObject private var profiles: ProfileStore
-    @EnvironmentObject private var liveTV: LiveTVSettingsStore
     /// Held, NOT observed — `ToastOverlay` observes it itself. As an
     /// @EnvironmentObject here every toast re-ran the ROOT body twice (show,
     /// then hide 2.6 s later), player cover included. Same instance as the
@@ -31,7 +30,6 @@ struct RootView: View {
     /// `SyncHub.shared` themselves.
     private let sync = SyncHub.shared
     @ObservedObject private var trailers = TrailerPresenter.shared
-    @ObservedObject private var reminders = GuideReminders.shared
     @ObservedObject private var info = InfoPresenter.shared
 
     enum Phase { case onboarding, gate, main }
@@ -80,17 +78,10 @@ struct RootView: View {
                 .ignoresSafeArea()
                 .onExitCommand { trailers.request = nil }
         }
-        .fullScreenCover(item: $reminders.due) { r in
-            ReminderPrompt(reminder: r) { reminders.due = nil }
-                .withAppStores(AppStores.shared)
-                .environment(\.theme, theme)
-                .presentationBackground(.clear)
-        }
         .sheet(item: $info.meta) { m in
             InfoPopover(meta: m).environment(\.theme, theme)
         }
         .onAppear(perform: decidePhase)
-        .onAppear { GuideReminders.shared.start() }
         .onOpenURL { url in DeepLinks.handle(url, router: router) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             Task { await AppStores.shared.addons.refreshPlaceholders() }
@@ -156,7 +147,6 @@ struct RootView: View {
 
 struct MainShell: View {
     @EnvironmentObject private var appearance: AppearanceStore
-    @EnvironmentObject private var liveTV: LiveTVSettingsStore
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var focusRouter: ContentFocusRouter
     @EnvironmentObject private var edges: FocusEdgeObserver
@@ -192,7 +182,7 @@ struct MainShell: View {
     #else
     private static let debugRailHide = false
     #endif
-    private var tabs: [AppTab] { AppTab.visible(liveTV: liveTV.value.enabled) }
+    private var tabs: [AppTab] { AppTab.allCases }
 
     var body: some View {
         #if DEBUG
@@ -265,29 +255,10 @@ struct MainShell: View {
                let t = AppTab(rawValue: CommandLine.arguments[i + 1]) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { selectTab(t) }
             }
-            if let i = CommandLine.arguments.firstIndex(of: "-ytLive"), i + 1 < CommandLine.arguments.count {
-                let key = CommandLine.arguments[i + 1]
-                Task { DebugLog.write("YTLIVE \(key) -> \(await TrailerService.liveHLS(key)?.absoluteString ?? "nil")") }
-            }
             // `-navStyle sidebar|rail|topBar` switches the navigation style at launch.
             if let i = CommandLine.arguments.firstIndex(of: "-navStyle"), i + 1 < CommandLine.arguments.count,
                let st = NavigationStyle(rawValue: CommandLine.arguments[i + 1]) {
                 appearance.value.navigationStyle = st
-            }
-            // `-xtream http://host:port` points Live TV at a (test) Xtream provider.
-            if let i = CommandLine.arguments.firstIndex(of: "-xtream"), i + 1 < CommandLine.arguments.count {
-                liveTV.value.xtreamServer = CommandLine.arguments[i + 1]
-                liveTV.value.xtreamUsername = "test"
-                liveTV.value.xtreamPassword = "test"
-                liveTV.value.customPlaylistURL = ""
-            }
-            // `-clearTestProvider`: undo `-xtream` (only when it still points at the test server).
-            if CommandLine.arguments.contains("-clearTestProvider"), liveTV.value.xtreamUsername == "test",
-               liveTV.value.xtreamServer.contains(":8791") {
-                liveTV.value.xtreamServer = ""
-                liveTV.value.xtreamUsername = ""
-                liveTV.value.xtreamPassword = ""
-                liveTV.value.recentChannelIDs = []
             }
             // `-installAddon <manifest url>` (simulator tests), `-autoplayTest` turns on Auto-play best source.
             if let i = CommandLine.arguments.firstIndex(of: "-installAddon"), i + 1 < CommandLine.arguments.count {
@@ -355,9 +326,6 @@ struct MainShell: View {
                 focusRouter.land(tab: router.tab)
             }
         }
-        .onChange(of: liveTV.value.enabled) { _, on in
-            if !on, router.tab == .liveTV { selectTab(.home) }
-        }
     }
 
     // MARK: Sidebar (style A)
@@ -393,7 +361,7 @@ struct MainShell: View {
         case .sidebar:
             // Left opens the sidebar only at the *page* edge. Inside a page's
             // content it first returns to that page's own left column (Library's
-            // sections, Settings' categories, Live TV's list) — otherwise the
+            // sections or Settings' categories) — otherwise the
             // first poster's failed Left opened the sidebar instead.
             if heading.contains(.left), !navOpen, router.isAtRoot {
                 if returnToPageMenuIfNeeded() { return }
@@ -418,16 +386,11 @@ struct MainShell: View {
     /// A failed Left/Back inside a page that keeps its own left column lands on
     /// that column instead of leaving the page. True when focus moved.
     private func returnToPageMenuIfNeeded() -> Bool {
-        if router.tab == .liveTV {
-            if LiveTVMenuState.shared.inList { return false }
-            NotificationCenter.default.post(name: .orivioReturnToTabMenu, object: nil)
-            return true
-        }
         return PageMenuRouter.shared.landOnMenu(tab: router.tab)
     }
 
     /// The focused view sits against the left edge of the page (not a grid or
-    /// list inset beside Live TV's / Settings' own left column).
+    /// list inset beside Settings' own left column).
     private var focusedAtPageEdge: Bool {
         // Search's linear keyboard spans the page; nothing lies left of it.
         if FocusProbe.focusedInSystemSearch { return true }
@@ -638,7 +601,6 @@ struct TabRoot: View {
         case .discover: DiscoverTab()
         case .search: SearchView()
         case .library: LibraryView()
-        case .liveTV: LiveTVView()
         case .settings: SettingsView()
         }
     }

@@ -285,22 +285,6 @@ struct TorrentSettings: SettingsModel {
     var serverURL = "http://192.168.1.2:8090"
 }
 
-struct LiveTVSettings: SettingsModel {
-    var enabled = true
-    var country = ""
-    var language = ""
-    var customPlaylistURL = ""
-    var xtreamServer = ""
-    var xtreamUsername = ""
-    var xtreamPassword = ""
-    /// XMLTV guide URL; empty = the provider's / playlist's own guide.
-    var epgURL = ""
-    var livePreview = PerformanceProfile.isHighTier
-    var useAddonChannels = true
-    var homeChannelIDs: [String] = []
-    var recentChannelIDs: [String] = []
-}
-
 struct TrackerFlags: SettingsModel {
     var scrobble = true
     var syncHistory = true

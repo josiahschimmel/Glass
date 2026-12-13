@@ -81,14 +81,15 @@ enum AddonClient {
 
     static func catalog(_ addon: InstalledAddon, type: String, id: String, extras: [String: String] = [:],
                         timeout: TimeInterval = 20) async throws -> [MetaItem] {
+        guard MetaItem.isOnDemandType(type) else { return [] }
         guard let url = catalogURL(addon, type: type, id: id, extras: extras) else { throw HTTPError.badURL(addon.baseURL) }
         let key = url.absoluteString
         if let hit = catalogCache.get(key) { return hit }
         let response = try await HTTP.json(CatalogResponse.self, url: url, timeout: timeout)
-        let metas = response.metas.map { m -> MetaItem in
+        let metas = response.metas.compactMap { m -> MetaItem? in
             var m = m
             if m.type.isEmpty { m.type = type }
-            return m
+            return m.isOnDemand ? m : nil
         }
         catalogCache.set(key, metas)
         return metas
@@ -105,6 +106,7 @@ enum AddonClient {
         guard var meta = response.meta, !meta.id.isEmpty || !meta.name.isEmpty else { return nil }
         if meta.id.isEmpty { meta.id = id }
         if meta.type.isEmpty { meta.type = type }
+        guard meta.isOnDemand else { return nil }
         metaCache.set(key, meta)
         return meta
     }

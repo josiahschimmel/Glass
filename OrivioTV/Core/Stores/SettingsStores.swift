@@ -88,55 +88,10 @@ final class TorrentSettingsStore: SettingsStore<TorrentSettings> {
     init() { super.init(baseKey: "torrent.settings.v1", scope: .device) }
 }
 
-final class LiveTVSettingsStore: SettingsStore<LiveTVSettings> {
-    init() { super.init(baseKey: "livetv.settings.v1", scope: .device) }
-
-    func noteRecent(_ channelID: String) {
-        update { s in
-            s.recentChannelIDs.removeAll { $0 == channelID }
-            s.recentChannelIDs.insert(channelID, at: 0)
-            if s.recentChannelIDs.count > 20 { s.recentChannelIDs.removeLast(s.recentChannelIDs.count - 20) }
-        }
-    }
-
-    func toggleHome(_ channelID: String) -> Bool {
-        var added = false
-        update { s in
-            if s.homeChannelIDs.contains(channelID) { s.homeChannelIDs.removeAll { $0 == channelID } } else {
-                s.homeChannelIDs.append(channelID)
-                added = true
-            }
-        }
-        return added
-    }
-}
-
 final class TraktFlagsStore: SettingsStore<TrackerFlags> {
     init() { super.init(baseKey: "trakt.flags.v1", scope: .profile) }
 }
 
 final class SimklFlagsStore: SettingsStore<TrackerFlags> {
     init() { super.init(baseKey: "simkl.flags.v1", scope: .profile) }
-}
-
-/// Favourite live channels, per profile, with tombstones.
-@MainActor
-final class LiveChannelFavorites: ObservableObject, ProfileScoped {
-    @Published private(set) var ids: [String] = []
-    private let baseKey = "livetv.favorites.v1"
-
-    init() { reloadForActiveProfile() }
-
-    func reloadForActiveProfile() {
-        ids = Persistence.loadScoped([String].self, base: baseKey, profile: ProfileScope.current) ?? []
-    }
-
-    func contains(_ id: String) -> Bool { ids.contains(id) }
-
-    @discardableResult
-    func toggle(_ id: String) -> Bool {
-        if let i = ids.firstIndex(of: id) { ids.remove(at: i) } else { ids.append(id) }
-        Persistence.saveScoped(ids, base: baseKey, profile: ProfileScope.current)
-        return ids.contains(id)
-    }
 }

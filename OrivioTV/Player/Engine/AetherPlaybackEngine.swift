@@ -5,8 +5,7 @@ import UIKit
 import GlassPlayback
 import GlassCore
 
-/// The only playback engine. VOD, Live TV, and sports (including NFL and NBA
-/// channels, which arrive as live requests) all load through AetherEngine.
+/// The only playback engine for movies and episodes.
 ///
 /// TrueHD Atmos is rendered to a 5.1.2 bed (`objectAudioRendering: .render(.l512)`),
 /// which tvOS 27 sends to the Sonos Arc as Dolby MAT. E-AC-3 JOC stays a
