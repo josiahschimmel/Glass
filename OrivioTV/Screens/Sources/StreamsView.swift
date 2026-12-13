@@ -178,10 +178,6 @@ struct StreamsView: View {
 
     private func play(_ entry: StreamEntry, auto: Bool, fallback: (() -> Void)? = nil) {
         guard !launched else { return }
-        if entry.stream.isExternal, let ext = entry.stream.externalUrl, let url = URL(string: ext) {
-            UIApplication.shared.open(url)
-            return
-        }
         resolving = entry
         resolvingStatus = entry.stream.isTorrent ? "Resolving…" : "Opening…"
         if auto { autoAttempts += 1; autoStatus = "Finding the best source…" }
