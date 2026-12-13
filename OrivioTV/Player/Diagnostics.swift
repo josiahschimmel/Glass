@@ -149,40 +149,71 @@ enum ProbeGate {
 private final class ColorProbeServer: @unchecked Sendable {
     private static let queue = DispatchQueue(label: "glass.diagnostics", qos: .utility)
     private let slots = DispatchSemaphore(value: 256)
+    @Atomic private var dropped = 0
     private var archive = PlaybackLogArchive(directory: Persistence.cachesURL)
     private var listener: NWListener?
     private var clients: [ObjectIdentifier: NWConnection] = [:]
-    private var flushScheduled = false
+    private var lastFlush: DispatchTime?
+    private var flushScheduled: (deadline: DispatchTime, work: DispatchWorkItem)?
     private var stopped = false
 
     func record(_ line: String, urgent: Bool = false, engine: Bool = false) {
-        guard slots.wait(timeout: .now()) == .success else { return }
+        guard slots.wait(timeout: .now()) == .success else {
+            $dropped.mutate { $0 += 1 }
+            return
+        }
         let time = Date()
         let bounded = line.utf8.prefix(16_385).count > 16_384 ? "[oversize line omitted]" : line
         Self.queue.async { [self] in
             defer { slots.signal() }
             guard !stopped else { return }
+            var missed = 0
+            $dropped.mutate { missed = $0; $0 = 0 }
+            if missed > 0 { archive.append("[capture] dropped \(missed) lines") }
             let safe = engine ? "[engine] " + bounded : EngineLog.redacted(bounded)
             archive.append("\(time.timeIntervalSince1970) \(safe)")
             let lower = safe.lowercased()
             if urgent || lower.contains("error") || lower.contains("failed") || lower.contains("failure") {
-                try? archive.flush()
-                return
-            }
-            guard !flushScheduled else { return }
-            flushScheduled = true
-            Self.queue.asyncAfter(deadline: .now() + 1) { [weak self] in
-                guard let self, !self.stopped else { return }
-                self.flushScheduled = false
-                try? self.archive.flush()
+                let deadline = lastFlush.map { $0 + .milliseconds(250) } ?? .now()
+                if deadline <= .now() { flush() }
+                else { scheduleFlush(at: deadline) }
+            } else if flushScheduled == nil {
+                scheduleFlush(at: .now() + 1)
             }
         }
     }
 
+    private func scheduleFlush(at deadline: DispatchTime) {
+        // An urgent line can bring a normal batch forward without leaving a second write pending.
+        if let pending = flushScheduled {
+            guard deadline < pending.deadline else { return }
+            pending.work.cancel()
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.flush()
+        }
+        flushScheduled = (deadline, work)
+        Self.queue.asyncAfter(deadline: deadline, execute: work)
+    }
+
+    private func flush() {
+        try? archive.flush()
+        didFlush()
+    }
+
+    private func didFlush() {
+        lastFlush = .now()
+        flushScheduled?.work.cancel()
+        flushScheduled = nil
+    }
+
     func start(active: Bool) {
         Self.queue.async { [self] in
-            do { try archive.begin(active: active) }
-            catch { archive.append("[capture] Cache archive unavailable") }
+            do {
+                try archive.begin(active: active)
+                didFlush()
+            } catch { archive.append("[capture] Cache archive unavailable") }
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
             guard let listener = try? NWListener(using: params, on: 8123) else { return }
@@ -228,7 +259,9 @@ private final class ColorProbeServer: @unchecked Sendable {
         } else {
             // Flush and clear the marker before tvOS can suspend the process.
             Self.queue.sync {
-                if !stopped { try? archive.setActive(false) }
+                guard !stopped else { return }
+                try? archive.setActive(false)
+                didFlush()
             }
         }
     }
@@ -244,5 +277,6 @@ private final class ColorProbeServer: @unchecked Sendable {
         clients.values.forEach { $0.cancel() }
         clients.removeAll()
         archive.end(discard: discard)
+        if !discard { didFlush() }
     }
 }
