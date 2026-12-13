@@ -410,8 +410,10 @@ extension PlayerViewModel {
         playNext(auto: false, chosen: e)
     }
 
-    /// Opened from a CW session with no alternatives: fetch them.
-    func fetchAlternatives() {
+    /// Share the current title’s search between the Sources picker and failover.
+    @discardableResult
+    func fetchAlternatives() -> StreamSearch {
+        if let search = alternativesSearch, search.matches(meta: meta, video: video) { return search }
         let search = StreamSearch(meta: meta, video: video)
         search.onEntries = { [weak self, weak search] _ in
             guard let self, self.isActive, let search, self.alternativesSearch === search else { return }
@@ -420,6 +422,7 @@ extension PlayerViewModel {
         alternativesSearch?.cancel()
         alternativesSearch = search
         search.start()
+        return search
     }
 }
 

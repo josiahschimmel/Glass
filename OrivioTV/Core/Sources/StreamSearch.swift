@@ -28,6 +28,7 @@ final class StreamSearch: ObservableObject {
     let meta: MetaItem
     let video: MetaVideo?
     var onEntries: (([StreamEntry]) -> Void)?
+    var onProgress: (() -> Void)?
     private var task: Task<Void, Never>?
     private var revision: UInt64 = 0
 
@@ -54,9 +55,14 @@ final class StreamSearch: ObservableObject {
         return StreamSearch(meta: request.meta, video: request.video)
     }
 
+    /// A matching lookup can reuse a finished batch as well as a running search.
+    func matches(meta: MetaItem, video: MetaVideo?) -> Bool {
+        task != nil && startedKey == Self.key(meta: meta, video: video)
+    }
+
     /// A search adopted while running can finish between init and onAppear.
     func alreadyStarted(for request: StreamsRequest) -> Bool {
-        task != nil && startedKey == Self.key(meta: request.meta, video: request.video)
+        matches(meta: request.meta, video: request.video)
     }
 
     // Owned by one search. Include every input to the filtered list and avoid
@@ -140,6 +146,7 @@ final class StreamSearch: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.isComplete = true
+            self.onProgress?()
         }
     }
 
@@ -159,6 +166,7 @@ final class StreamSearch: ObservableObject {
             if !new.isEmpty {
                 entries.append(contentsOf: new)
                 onEntries?(new)
+                onProgress?()
             }
         case .failure(let e):
             states[i].status = .failed(Self.reason(e))

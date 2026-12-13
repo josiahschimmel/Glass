@@ -444,13 +444,45 @@ final class PlayerViewModel: ObservableObject {
         guard isActive, !isSwitchingSource, zapTargetIndex == nil else { return }
         let resumeAt = position ?? max(currentTime, sessionFloor, pendingResume ?? 0)
         triedLinks.insert(entry.rejectionKey)
-        let candidates = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey).filter { !triedLinks.contains($0.rejectionKey) }
-        if let next = candidates.first, triedLinks.count < 6 {
-            decisions.log("failover", next.sourceAddonName, "link failed: \(message)")
-            switchSource(to: next, at: resumeAt, label: "Trying another source…")
-            return
+        guard triedLinks.count < 6 else { overlay = .error(message); return }
+        if tryNextLink(message, at: resumeAt) { return }
+
+        // Byte-range refusal and the watchdog can report the same failure.
+        if case .error = overlay { return }
+        let search = fetchAlternatives()
+        guard !search.isComplete else { overlay = .error(message); return }
+        loadingStatus = "Finding another source..."
+        transition { [self] token in
+            // Wake on a batch or completion, including results delivered before this task started.
+            let (updates, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            search.onProgress = { signal.yield(()) }
+            signal.yield(())
+            let timeout = Task {
+                try? await Task.sleep(for: .seconds(15))
+                signal.finish()
+            }
+            defer {
+                timeout.cancel()
+                search.onProgress = nil
+                signal.finish()
+            }
+            for await _ in updates {
+                guard isActive, transitions.isCurrent(token), alternativesSearch === search else { return }
+                if tryNextLink(message, at: resumeAt) { return }
+                if search.isComplete { break }
+            }
+            guard isActive, transitions.isCurrent(token), alternativesSearch === search else { return }
+            if !search.isComplete { search.cancel() }
+            overlay = .error(message)
         }
-        overlay = .error(message)
+    }
+
+    private func tryNextLink(_ message: String, at position: Double) -> Bool {
+        let ranked = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey)
+        guard let next = ranked.first(where: { !triedLinks.contains($0.rejectionKey) }) else { return false }
+        decisions.log("failover", next.sourceAddonName, "link failed: \(message)")
+        switchSource(to: next, at: position, label: "Trying another source…")
+        return true
     }
 
     func switchSource(to e: StreamEntry, at position: Double? = nil, label: String = "Switching source…") {
