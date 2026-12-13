@@ -1,8 +1,91 @@
 # Glass v1 handoff
 
+## Awaiting architect approval
+
+[PR #18](https://github.com/josiahschimmel/Glass/pull/18) merged as [`637e37f`](https://github.com/josiahschimmel/Glass/commit/637e37f68d6ce220f4c01ec85522a91286898dc7). [Main CI](https://github.com/josiahschimmel/Glass/actions/runs/49162094821) passed both jobs and uploaded the unsigned IPA. Items 6–12 are proposals only. Glass line numbers refer to that commit. **AE** refers to [AetherEngine 7.82.0](https://github.com/superuser404notfound/AetherEngine/tree/422784f7f1309129537f307decddb29acb093062).
+
+### Player PR 2 — audio and startup
+
+Requires Grok’s approval before implementation and a listening test on the Apple TV 4K (3rd generation, tvOS 27) with the Sonos Arc 5.1.2 before acceptance.
+
+**6. Offer a lossless audio bridge in Settings → Playback**
+
+Add a default-off toggle in `OrivioTV/Core/Stores/SettingsModels.swift:198–207` and `OrivioTV/Screens/Settings/SettingsPages.swift:302–305`. Pass the choice through `OrivioTV/Player/PlayerViewModel.swift:276` to `OrivioTV/Player/Engine/AetherPlaybackEngine.swift:37–38,267–280`. Set `options.audioBridgeMode = .lossless` only when enabled. Preserve TrueHD Atmos rendering and DD+ Atmos stream copy.
+
+- **Evidence.** AE `Sources/AetherEngine/PlayerState.swift:847–860,1596` and `Sources/AetherEngine/Audio/AudioBridge.swift:15–32,66–74,93–111`. For bridged multichannel DTS, DTS-HD MA and non-Atmos TrueHD, the default `.surroundCompat` re-encodes to E-AC-3 at 128 kbps per channel (768 kbps for 5.1) and folds 7.1 to 5.1. Stereo already takes the lossless path.
+- **Risk and verification.** The lossless bridge uses FLAC or PCM and needs multichannel LPCM support. Legacy ARC can fall back to stereo. CI should build both settings paths and test old settings with the key absent. On eARC, compare both modes with 5.1 and 7.1 channel identification clips. Check the Sonos input, dialogue, surrounds and sync. Do not infer 7.1 output from the source.
+
+**7. Rank eligible audio tracks within the preferred language**
+
+Carry `TrackInfo.profile`, `isDTSX`, `isCommentary` and `isVisualImpaired` from AE `Sources/AetherEngine/PlayerState.swift:2034–2065,2088–2091` through `OrivioTV/Player/Engine/AetherPlaybackEngine.swift:348–357` into `EngineTrack` in `OrivioTV/Player/Engine/PlaybackEngine.swift:56–66`. Exclude commentary and audio description before building automatic language pools in `OrivioTV/Player/PlayerViewModel.swift:715–733`. Keep manual selection available at lines 698–703.
+
+- **Proposed order.** TrueHD Atmos > DTS:X (only with item 8) > DD+ Atmos > lossless (only with item 6 enabled) > DD+ > remaining tracks. Use the profile to distinguish DTS-HD MA from DTS core.
+- **Risk and verification.** Missing profiles and late confirmations can cause unwanted switches. In `Packages/GlassCore/Sources/GlassCore/AudioTrackRank.swift:3–42`, update the tier comparison and the hard-coded TrueHD Atmos tier together. Extend `Packages/GlassCore/Tests/GlassCoreTests/AudioTrackRankTests.swift:4–57` for both switches, exclusions, empty eligible pools, ties, late confirmation and manual override. On device, switch tracks manually and confirm the choice sticks.
+
+**8. Consider the optional `DTSXObjectAudio` trait**
+
+If approved, add the trait alongside the existing traits in `Packages/GlassPlayback/Package.swift:17–21`. No new package, pin change or `Package.resolved` edit. AE `Package.swift:28–43` describes the bundled decoder and warns that integrators are responsible for any third-party patent licensing. AE `Sources/AetherEngine/PlayerState.swift:853–867` defaults `rendersDTSXObjectAudio` to true. Glass already requests `.render(.l512)` in `OrivioTV/Player/Engine/AetherPlaybackEngine.swift:268`.
+
+- **Risk and verification.** Review licensing and the possibility of a channel-only fallback. CI should verify the unsigned app links with unchanged pins and run the ranking tests. On device, compare a known DTS:X height sequence with plain DTS-HD MA and recheck TrueHD Atmos. A DTS:X profile alone cannot prove height rendering.
+
+**9. Choose the first audio language at load and skip Matroska attachments**
+
+Feed the saved language and remembered fallback into `options.preferredAudioLanguages` in priority order and set `options.skipsContainerAttachments = true`. See `OrivioTV/Core/Stores/SettingsModels.swift:207`, `OrivioTV/Screens/Settings/SettingsPages.swift:323–325`, `OrivioTV/Player/PlayerViewModel.swift:276,715–728` and `OrivioTV/Player/Engine/AetherPlaybackEngine.swift:267–280`.
+
+- **Evidence.** AE `Sources/AetherEngine/PlayerState.swift:1255–1271,1286–1287,1633–1636` and `Sources/AetherEngine/AetherEngine.swift:6344–6364`. The initial probe can select the language. Matroska attachments normally load after first frame, so skipping them can save reads without necessarily improving startup.
+- **Risk and verification.** Initial selection can disagree with item 7. Embedded ASS fonts and cover art become unavailable. CI should test language ordering and missing preferences. On device, check first audible language, subsequent switches, styled English subtitles and artwork. Compare first-frame timings and additional reads on the same file.
+
+### CI PR 3 — workflow proposals
+
+Requires Grok’s approval for `.github/` changes. References point to existing integration sites. New jobs have no line numbers yet.
+
+**10. Add an independent tvOS simulator smoke job**
+
+Leave both existing jobs intact in `.github/workflows/build-tvos-ipa.yml:9–39,43–98`. Reuse the simulator selection approach at lines 57–80. Run the Debug `Glass` scheme’s `GlassUITests/RemoteScriptTests/testRunScript` (`Glass.xcodeproj/xcshareddata/xcschemes/Glass.xcscheme:40–70`). Supply `TEST_RUNNER_REMOTE_SCRIPT_TEXT` and pipe-separated `TEST_RUNNER_REMOTE_ARGS` using `-skipWelcome`, `-playTest` and a public sample URL only. See `OrivioTVUITests/RemoteScriptTests.swift:3–30,56–64` and `OrivioTV/App/RootView.swift:99–108,117–137`.
+
+- **Risk and verification.** Network timing can make this flaky. A missing script skips the test and remote presses alone do not assert playback. In CI require an executed test, capture launch, pause/resume and exit screenshots in the result bundle, and review them for player and return-to-Home state. Never use account credentials or private streams. HDMI and audio still need hardware.
+
+**11. Run Periphery on manual dispatch only**
+
+Use `workflow_dispatch` as the sole trigger for a separate report workflow. The current workflow also runs on pushes and PRs (`.github/workflows/build-tvos-ipa.yml:3–7`). Use the app, extension and test targets in `project.yml:25–35,121–128,157–182` and the artifact pattern at `.github/workflows/build-tvos-ipa.yml:26–31`.
+
+- **Risk and verification.** SwiftUI entry points and cross-target references can produce false positives. Dispatch once, download the findings artifact and spot-check known live symbols. Confirm ordinary pushes and PRs do not launch the scan. Findings are advisory and authorize no deletions. CI only.
+
+**12. Resolve the Node 20 deprecation warning**
+
+[GitHub’s build annotation](https://github.com/josiahschimmel/Glass/actions/runs/49162094821/job/151233141327) reports forced Node 24 execution for `actions/checkout@v4` and `actions/upload-artifact@v4`. Review upgrades to versions targeting Node 24 at `.github/workflows/build-tvos-ipa.yml:14,48` (checkout) and lines 27, 35 and 94 (uploads). Keep runner, signing flags and job behavior unchanged.
+
+- **Risk and verification.** New action versions may change checkout credentials or artifact handling. In CI confirm the warning disappears, both jobs pass, the unsigned IPA downloads and a controlled failing test still uploads diagnostics. No listening test required.
+
+### Open questions for the architect
+
+- Is the proposed item 7 order right, including the conditional lossless tier? Should item 8 enable DTS:X?
+- On December 13, four PR #18 attempts were cancelled with “not acquired by Runner of type hosted” ([two attempts](https://github.com/josiahschimmel/Glass/actions/runs/49135335608), [third](https://github.com/josiahschimmel/Glass/actions/runs/49142974539), [fourth](https://github.com/josiahschimmel/Glass/actions/runs/49145957622/attempts/1)). The [retry passed](https://github.com/josiahschimmel/Glass/actions/runs/49145957622/attempts/2). Keep `xcode-27` and retry manually, or add a fallback?
+- Simplify the remaining Live TV references or leave them alone?
+  - `AetherPlaybackEngine(isLive:)` always receives false (`OrivioTV/Player/PlayerViewModel.swift:276`, `OrivioTV/Player/Engine/AetherPlaybackEngine.swift:37–38,274`).
+  - Both callers of `ScrobblePolicy.allows` pass false for `isLive` and `isRecording` (`OrivioTV/Player/PlayerViewModel.swift:976`, `OrivioTV/Player/PlayerViewModel+Flow.swift:216`, `Packages/GlassCore/Sources/GlassCore/SyncState.swift:97–98`, `Packages/GlassCore/Tests/GlassCoreTests/SyncStateTests.swift:59–65`).
+  - `Palette.live` now colors only the `+N` new-episodes badge (`OrivioTV/Design/Tokens.swift:62`, `OrivioTV/Design/Components/Cards.swift:178`).
+
+## Device session checklist
+
+Record build SHA, tvOS version, HDMI/eARC settings, source format and observed results. Use `637e37f` as the baseline. Leave S05, S09 and Wave 2 on hold while collecting evidence.
+
+- [ ] **Upgrade and second launch.** Install over a build with Live TV configured, favorites in multiple profiles and a reminder. Check the first launch and a cold relaunch. Confirm no Live TV surfaces return and profiles, progress and playback preferences survive. If storage is accessible, verify the retired keys and three cache files are gone and the completion flag persists (`OrivioTV/App/OrivioTVApp.swift:54–99`). Keep credentials out of notes.
+- [ ] **Movie and episode.** Start both, switch audio and check the non-focusable top-left badge fades after five seconds. A late TrueHD Atmos confirmation should restart it once. Check Dolby Vision Profile 7 → 8.1 with a known sample.
+- [ ] **Arc listening.** Compare known TrueHD Atmos (5.1.2 render via Dolby MAT) and DD+ Atmos (HLS stream copy). Record the Sonos app’s input indication separately from the Glass badge. Listen for heights, surrounds, dialogue and sync after seeking and switching.
+- [ ] **Detail Start Over.** Resume a partially watched title, return to Detail and choose Start Over. Verify playback begins at zero on the intended movie or episode.
+- [ ] **Up Next and Still Watching.** Try countdown, Choose Source and cancellation. Reach the Still Watching threshold without shuffle. Confirm it waits for input and continues to the correct episode once, with no stale sources.
+- [ ] **Forced subtitles.** Turn subtitles off for one show with Prefer forced subtitles enabled. Check forced English dialogue, a show without a forced track, late OpenSubtitles results and a return to the first show. Check only English choices appear.
+- [ ] **Now Playing.** Check movie title, series title, episode number, artwork and refresh on advance. Try play, pause, toggle, skip and scrub. Compare the HUD and resume point, then verify exit clears the card.
+- [ ] **LAN diagnostics.** On a trusted LAN enable Settings → About → Advanced → Capture diagnostics. Read `http://<Apple TV IP>:8123/` in a browser. Check session IDs, search, resolve, engine load, startup stages, first frame and URL redaction. Keep capture enabled for the next check.
+- [ ] **Hybrid cache A/B.** Alternate Playback → Hybrid disk cache on and off for the same range-capable source, start position and network. Repeat each setting three times. Confirm the logged route is `proxy` versus `disabled` and label bypasses separately. Compare median Play-to-first-frame times, seek recovery and stalls. Save redacted results before disabling capture, then verify the server stops.
+- [ ] **S05 and S09.** Measure cold launch to interactive Home separately from playback startup. Sweep a long Home page up and down rapidly, recording focus jumps, placeholders and hitches.
+- [ ] **Wave 2.** Record loading-cover timing, paused and rapid seeks versus saved progress, HDMI recovery on exit, and keyboard/results focus after a failed search and retry.
+- [ ] **Top Shelf visual check.** With working App Group signing, inspect artwork, order, Next Up and resume targets. Advance episodes, switch profiles, lock/unlock a PIN and launch with empty history. Check for stale cards or artwork.
+
 ## On-demand playback only
 
-Branch `codex/remove-live-tv` from `main` at `0b4b931`, after #17 merged. Leave this PR unmerged for review.
+Branch `codex/remove-live-tv` from `main` at `0b4b931`, after #17 merged. Squash-merged in #18 as `637e37f`.
 
 - `7325ee9` removes Live TV, sports channels, guide reminders, provider services, settings, player controls and Xcode references. Catalogs, cached rows, history and deep links exclude channels. Movies, series and anime remain available. S12 (Live TV/EPG cache) is moot.
 - The one-time migration in `OrivioTV/App/OrivioTVApp.swift` and `OrivioTV/Core/Persistence/Persistence.swift` runs before the legacy key rename. It clears both `orivio.livetv.` and `nuvio.livetv.` from defaults, overflow storage and spill files. This covers provider settings, every profile’s favorites and guide reminders. M3U channel IDs could include credentials in the stream URL. It also deletes `epg-guide.json`, the channel list and the provider fingerprint. Missing files are harmless. Other file errors leave `migration.removeChannelProvider.v1` unset for retry on the next launch. No iCloud or KVS sync path was present.
