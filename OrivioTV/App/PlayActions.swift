@@ -14,18 +14,21 @@ struct PlayActions {
         router.push(.streams(StreamsRequest(meta: meta, video: video, mode: .manual)))
     }
 
-    func play(_ meta: MetaItem, video: MetaVideo?, mode: StreamsMode = .normal) {
-        router.push(.streams(StreamsRequest(meta: meta, video: video, mode: mode)))
+    func play(_ meta: MetaItem, video: MetaVideo?, mode: StreamsMode = .normal,
+              handoff: StreamSearch.Handoff? = nil) {
+        router.push(.streams(StreamsRequest(meta: meta, video: video, mode: mode, handoff: handoff)))
     }
 
-    /// Continue Watching resume: re-scrape, auto-play the matching link.
-    func resume(_ item: ContinueWatchingItem, fromStart: Bool = false) {
-        resume(meta: item.meta, video: item.video, hasProgress: item.progress != nil, fromStart: fromStart)
+    /// A focused Home card may have already started this exact lookup.
+    func resume(_ item: ContinueWatchingItem, fromStart: Bool = false, handoff: StreamSearch.Handoff? = nil) {
+        resume(meta: item.meta, video: item.video, hasProgress: item.progress != nil,
+               fromStart: fromStart, handoff: handoff)
     }
 
     /// Home cards and Top Shelf use the same source selection route.
-    func resume(meta: MetaItem, video: MetaVideo?, hasProgress: Bool, fromStart: Bool = false) {
-        play(meta, video: video, mode: hasProgress ? .resume(fromStart: fromStart) : .normal)
+    func resume(meta: MetaItem, video: MetaVideo?, hasProgress: Bool, fromStart: Bool = false,
+                handoff: StreamSearch.Handoff? = nil) {
+        play(meta, video: video, mode: hasProgress ? .resume(fromStart: fromStart) : .normal, handoff: handoff)
     }
 }
 
