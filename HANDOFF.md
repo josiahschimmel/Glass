@@ -4,6 +4,10 @@
 
 [PR #18](https://github.com/josiahschimmel/Glass/pull/18) merged as [`637e37f`](https://github.com/josiahschimmel/Glass/commit/637e37f68d6ce220f4c01ec85522a91286898dc7). [Main CI](https://github.com/josiahschimmel/Glass/actions/runs/49162094821) passed both jobs and uploaded the unsigned IPA. Items 6–12 are proposals only. Glass line numbers refer to that commit. **AE** refers to [AetherEngine 7.82.0](https://github.com/superuser404notfound/AetherEngine/tree/422784f7f1309129537f307decddb29acb093062).
 
+### `codex/codemagic-backup` · based on `cf2a514`
+
+`codemagic.yaml` adds manual `glass-ipa` and `glass-tests` workflows on Mac mini M2 with Xcode 27.2. The IPA uses the example configuration and existing unsigned build script. Tests use the GitHub job’s simulator selection and build flags. Verify the image is available, run both workflows manually and check the IPA artifact and simulator results before adopting this fallback.
+
 ### Player PR 2 — audio and startup
 
 Requires Grok’s approval before implementation and a listening test on the Apple TV 4K (3rd generation, tvOS 27) with the Sonos Arc 5.1.2 before acceptance.
