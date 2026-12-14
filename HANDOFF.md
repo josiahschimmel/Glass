@@ -13,6 +13,7 @@ Branch `codex/sources-reliability` from `main` at `cf2a514` (#19). Leave unmerge
    - App calls in `Core/Networking/AddonClient.swift:58–66,83–89,101–106,117–122`, transport in `Core/Networking/HTTP.swift:77–123` and deadline in `Core/Sources/StreamSearch.swift:135–137`. Core policy in `AddonRetry.swift:3–31`. Tests in `AddonRetryTests.swift:4–39`.
 4. **Manifest refresh** (`eee1a25`). Check the configured stream manifest on load and foreground. Persist the attempt time and URL digest per storage profile for a ten-minute cooldown, separate from the 60-second placeholder throttle. Only save a changed, valid, same-ID response if the original profile, URL and manifest still match. Save without marking sync dirty. Home now compares catalog type, ID and name in order.
    - App lifecycle and storage in `App/RootView.swift:86–90` and `Core/Stores/AddonManager.swift:15–43,172–227`. Home fingerprint in `Screens/Home/HomeModel.swift:171–180`. Core decisions in `ManifestRefresh.swift:3–18`. Tests in `ManifestRefreshTests.swift:4–34`.
+   - When a profile shares the primary profile’s add-ons, the `usesPrimaryProfile` property’s `didSet` in `Core/Stores/AddonManager.swift:15–18` reloads them once at launch, fixing a bug that left the profile using its own add-ons.
 
 Local Swift 6.1.2 on Linux passed all 103 GlassCore tests. Isolated Swift checks covered older settings, source selection, cancellation during retry and manifest refresh across profiles. The tvOS build and device checks are separate.
 
