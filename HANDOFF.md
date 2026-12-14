@@ -2,7 +2,7 @@
 
 ## Sources reliability
 
-Branch `codex/sources-reliability` from `main` at `cf2a514` (#19). Leave unmerged for review. Line numbers in this section refer to `eee1a25`. App paths start at `OrivioTV/`, core paths at `Packages/GlassCore/Sources/GlassCore/` and tests at `Packages/GlassCore/Tests/GlassCoreTests/`.
+[PR #22](https://github.com/josiahschimmel/Glass/pull/22) on `codex/sources-reliability-ci-retry` from `main` at `cf2a514` (#19). Leave unmerged for review. Line numbers in this section refer to `eee1a25`. App paths start at `OrivioTV/`, core paths at `Packages/GlassCore/Sources/GlassCore/` and tests at `Packages/GlassCore/Tests/GlassCoreTests/`.
 
 1. **Optional AIOStreams order** (`ef926b7`). Settings → Playback → Sources → Use AIOStreams order defaults off, including for older profiles. The playable index drives the opt-in order. Score weights, eligibility, resolution groups and caps stay intact. Both modes break ties by arrival.
    - App settings and entries in `Core/Stores/SettingsModels.swift:184–187`, `Screens/Settings/SettingsPages.swift:282–292` and `Core/Models/StreamModels.swift:108–135,198–200`. Lists, automatic picks and resume matches in `Core/Sources/StreamSearch.swift:159–162,254–298,320–379`. See also `Screens/Detail/DetailModel.swift:174–176` and `Player/PlayerViewModel+Flow.swift:174–190` for preview and episode ranking.
