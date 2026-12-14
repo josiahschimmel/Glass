@@ -2,9 +2,7 @@ import Foundation
 
 // MARK: - Stremio / Glass account
 
-/// What a signed-in account sync pulls. Light sync (during playback) is
-/// Continue Watching, watched history, and the library. A full sync adds
-/// profiles, the manifest list, and the rest of the account.
+/// Every account pull includes all scopes. Playback defers the whole pull.
 public enum AccountSyncScope: String, Equatable, Sendable, CaseIterable {
     case profiles
     case addons
@@ -18,11 +16,8 @@ public enum AccountSyncScope: String, Equatable, Sendable, CaseIterable {
 }
 
 public enum AccountSyncPlan {
-    public static func scopes(signedIn: Bool, busy: Bool, light: Bool) -> [AccountSyncScope] {
-        guard signedIn, !busy else { return [] }
-        let playback: [AccountSyncScope] = [.watchProgress, .watched, .library]
-        if light { return playback }
-        return [.profiles, .addons, .collections, .homeCatalog, .profileSettings, .providerCredentials] + playback
+    public static func scopes(signedIn: Bool, busy: Bool) -> [AccountSyncScope] {
+        signedIn && !busy ? AccountSyncScope.allCases : []
     }
 }
 

@@ -111,9 +111,9 @@ final class OrivioSync {
     // MARK: Full sync
 
     /// Per-store chains run concurrently; each flushes its dirty flag before its pull.
-    /// `light` (during playback): dirty flushes + progress/library/watched pulls only.
-    func syncNow(light: Bool = false) async {
-        let plan = AccountSyncPlan.scopes(signedIn: account.isSignedIn, busy: running, light: light)
+    func syncNow() async {
+        guard !PlayerPresenter.shared.hasPlayback else { return }
+        let plan = AccountSyncPlan.scopes(signedIn: account.isSignedIn, busy: running)
         guard !plan.isEmpty else { return }
         running = true
         defer { running = false }
@@ -152,10 +152,13 @@ final class OrivioSync {
         if let e = errors.first { report(e) } else { onError?(nil) }
     }
 
+    // An interrupted first library pull must not unlock a replace-with-empty push.
+    private enum PullDeferred: Error { case playback }
+
     private func chain(_ kind: SyncKind, _ p: Int, push: (Int) async throws -> Void, pull: (Int) async throws -> Void) async throws {
         if SyncSignals.isDirty(kind, profile: p) { try await push(p) }
-        guard p == pid else { return }
-        try await pull(p)
+        guard p == pid, !PlayerPresenter.shared.hasPlayback else { return }
+        do { try await pull(p) } catch PullDeferred.playback { return }
         pulledThisSession.insert("\(kind.rawValue).\(p)")
     }
 
@@ -188,6 +191,7 @@ final class OrivioSync {
     private func chainProfiles() async throws {
         if SyncSignals.isDirty(.profiles, profile: 1) { try await pushProfiles() }
         try await drainProfileDeletes()
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         try await pullProfiles()
     }
 
@@ -232,6 +236,7 @@ final class OrivioSync {
         if !remote.isEmpty, !SyncSignals.isDirty(.profiles, profile: 1) {
             SyncSignals.applyingRemote { stores.profiles.applyRemote(remote) }
         }
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         if let lockData = try? await account.rpc("sync_pull_profile_locks", [:]) {
             var locks: [Int: Bool] = [:]
             for r in Self.rows(lockData) { if let i = r["profile_index"] as? Int { locks[i] = r["pin_enabled"] as? Bool ?? false } }
@@ -412,6 +417,7 @@ final class OrivioSync {
         var page = 1
         let size = 900
         while true {
+            guard !PlayerPresenter.shared.hasPlayback else { throw PullDeferred.playback }
             let data = try await account.rpc("sync_pull_watched_items", ["p_profile_id": p, "p_page": page, "p_page_size": size])
             let (rowCount, items) = await Task.detached(priority: .utility) { () -> (Int, [WatchedItem]) in
                 let rows = Self.rows(data)
@@ -469,6 +475,7 @@ final class OrivioSync {
         var offset = 0
         let size = 500
         while true {
+            guard !PlayerPresenter.shared.hasPlayback else { throw PullDeferred.playback }
             let data = try await account.rpc("sync_pull_library", ["p_profile_id": p, "p_limit": size, "p_offset": offset])
             let (rowCount, items) = await Task.detached(priority: .utility) { () -> (Int, [LibraryItem]) in
                 let rows = Self.rows(data)
@@ -678,6 +685,10 @@ final class OrivioSync {
         if !manual, stores.badges.isConfigured || badgeFallbackTried.contains(p) { return "" }
         badgeFallbackTried.insert(p)
         for platform in ["tv"] + Self.otherBlobPlatforms {
+            guard !PlayerPresenter.shared.hasPlayback else {
+                badgeFallbackTried.remove(p)
+                return ""
+            }
             guard let data = try? await account.rpc("sync_pull_profile_settings_blob", ["p_profile_id": p, "p_platform": platform]),
                   p == pid,
                   let rules = Self.badgeRules(in: Self.blob(Self.rows(data).first?["settings_json"])),

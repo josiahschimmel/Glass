@@ -1,9 +1,10 @@
+import Combine
 import Foundation
+import GlassCore
 
-/// Coordinates every sync destination (Orivio account, Trakt).
-/// - `syncOnAppOpen`: 1.5 s after launch/foreground (3 s on A8/A10X), 15 s floor.
-/// - Auto-sync every 30 s (90 s on A8/A10X); light during playback.
-/// - Trakt every 5 min while signed in, skipped during playback.
+/// Pull account changes every 10 minutes while idle. Never start a pull while
+/// the player is presented or parked. Activation and the final player close
+/// each schedule one full account and Trakt sync after a short delay.
 @MainActor
 final class SyncHub: ObservableObject {
     static let shared = SyncHub()
@@ -15,12 +16,12 @@ final class SyncHub: ObservableObject {
     @Published private(set) var accountEmail: String?
 
     private let account = OrivioAccount.shared
-    private var timer: Timer?
-    private var lastAppOpenSync = Date.distantPast
-    private var lastTrackerSync = Date.distantPast
+    private var cadence = SyncCadence()
+    private var scheduled: Task<Void, Never>?
+    private var pendingFull = false
     private var started = false
-
-    private var isPlaying: Bool { PlayerPresenter.shared.isPresenting || PlayerPresenter.shared.parkedModel != nil }
+    private var player: PlayerPresenter { .shared }
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private init() {}
 
@@ -51,47 +52,78 @@ final class SyncHub: ObservableObject {
             OrivioSync.shared.signedOut()
         }
         if let uid = account.userID { OrivioSync.shared.accountChanged(to: uid) }
-        let interval: TimeInterval = PerformanceProfile.isConstrained ? 90 : 30
-        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.autoSync() }
-        }
-        RunLoop.main.add(t, forMode: .default)
-        timer = t
+        player.onPlaybackChanged = { [weak self] in self?.playbackChanged() }
         appBecameActive()
     }
 
+    private func decision(_ event: SyncCadence.Event) -> SyncCadence.Action {
+        cadence.action(for: event, at: now, presented: player.isPresenting, parked: player.parkedModel != nil)
+    }
+
     func appBecameActive() {
-        guard Date().timeIntervalSince(lastAppOpenSync) > 15 else { return }
-        lastAppOpenSync = Date()
-        let delay: UInt64 = PerformanceProfile.isConstrained ? 3_000_000_000 : 1_500_000_000
-        Task {
-            try? await Task.sleep(nanoseconds: delay)
-            await syncNow(trackers: true)
+        guard decision(.foreground) == .delayedFull else { return }
+        schedule(after: SyncCadence.startDelay(constrained: PerformanceProfile.isConstrained), full: true)
+    }
+
+    private func playbackChanged() {
+        let action = decision(.playbackChanged)
+        if player.hasPlayback {
+            scheduled?.cancel()
+            pendingFull = false
+        } else if action == .full {
+            // Let a synchronous handoff install its replacement before pulling.
+            schedule(after: .zero, full: true)
         }
     }
 
-    private func autoSync() async {
-        if account.isSignedIn { await runAccount(light: isPlaying) }
-        if !isPlaying, Date().timeIntervalSince(lastTrackerSync) > 300 { await syncTrackers() }
+    private func schedule(after delay: Duration, full: Bool) {
+        scheduled?.cancel()
+        scheduled = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled, !self.player.hasPlayback else { return }
+            self.scheduled = nil
+            if full {
+                await self.pull(trackers: true)
+            } else if self.decision(.periodic) == .account {
+                await self.pull(trackers: false)
+            } else {
+                self.scheduleIdle()
+            }
+        }
     }
 
-    /// "Sync now" — everything.
-    func syncNow(trackers: Bool = true) async {
-        if account.isSignedIn { await runAccount(light: false) }
-        if trackers, !isPlaying { await syncTrackers() }
+    private func scheduleIdle() {
+        guard !player.hasPlayback, scheduled == nil else { return }
+        schedule(after: .seconds(SyncCadence.interval), full: false)
     }
 
-    private func runAccount(light: Bool) async {
-        guard !isSyncing else { return }
+    /// Explicit account sync (Settings or interactive sign-in).
+    func syncNow() async {
+        guard decision(.manual) == .account else { return }
+        await pull(trackers: false)
+    }
+
+    private func pull(trackers: Bool) async {
+        guard !player.hasPlayback else { return }
+        guard !isSyncing else {
+            // A short playback session can end while an older pull is suspended.
+            if trackers { pendingFull = true }
+            return
+        }
         isSyncing = true
-        defer { isSyncing = false }
-        await OrivioSync.shared.syncNow(light: light)
-        if lastError == nil { lastSync = Date() }
-    }
-
-    func syncTrackers() async {
-        lastTrackerSync = Date()
-        await TraktSync.sync()
+        var includeTrackers = trackers
+        repeat {
+            pendingFull = false
+            cadence.beganPull(at: now)
+            if account.isSignedIn {
+                await OrivioSync.shared.syncNow()
+                if lastError == nil { lastSync = Date() }
+            }
+            if includeTrackers, !pendingFull, !player.hasPlayback { await TraktSync.sync() }
+            includeTrackers = true
+        } while pendingFull && !player.hasPlayback
+        isSyncing = false
+        scheduleIdle()
     }
 
     func signOut() { account.signOut() }
