@@ -5,7 +5,6 @@ import GlassCore
 final class DetailModel: ObservableObject {
     @Published var meta: MetaItem
     @Published private(set) var enrichment: TMDBEnrichment?
-    @Published private(set) var ratings: [ExternalRating] = []
     @Published private(set) var advisories: [ParentalAdvisory] = []
     @Published private(set) var comments: [TraktComment] = []
     @Published private(set) var collectionParts: [MetaItem] = []
@@ -135,9 +134,6 @@ final class DetailModel: ObservableObject {
             fallbackCast = await CastService.cast(for: meta)
         }
         if let imdb = meta.imdbID {
-            if stores.mdblist.value.isUsable {
-                ratings = await MDBListService.ratings(imdbID: imdb, isSeries: meta.isSeries, apiKey: stores.mdblist.value.apiKey)
-            }
             if stores.player.value.parentalGuide { advisories = await ParentalGuideService.guide(imdbID: imdb) }
         }
     }

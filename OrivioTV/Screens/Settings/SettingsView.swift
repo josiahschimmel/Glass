@@ -11,7 +11,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .appearance: return "Appearance"
         case .playback: return "Playback"
         case .subtitles: return "Subtitles & Audio"
-        case .trackers: return "Trakt & SIMKL"
+        case .trackers: return "Trakt"
         case .about: return "About"
         }
     }

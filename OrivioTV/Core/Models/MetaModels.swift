@@ -449,9 +449,12 @@ struct MetaItem: Codable, Hashable, Identifiable {
         return (parts.dropLast(2).joined(separator: ":"), s, e)
     }
 
-    /// Add-on "Up Next" ids (`simkl_upnext_tt…`) map back to the show id.
+    /// Add-on "Up Next" ids (`trakt_upnext_tt…`) map back to the show id.
     static func canonicalShowID(_ id: String) -> String {
-        for prefix in ["simkl_upnext_", "trakt_upnext_", "upnext_", "next_"] where id.hasPrefix(prefix) {
+        if let separator = id.firstIndex(of: "_"), id[separator...].hasPrefix("_upnext_") {
+            return String(id[separator...].dropFirst("_upnext_".count))
+        }
+        for prefix in ["upnext_", "next_"] where id.hasPrefix(prefix) {
             return String(id.dropFirst(prefix.count))
         }
         return id

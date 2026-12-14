@@ -70,13 +70,6 @@ final class TMDBSettingsStore: SettingsStore<TMDBSettings> {
     }
 }
 
-final class MDBListSettingsStore: SettingsStore<MDBListSettings> {
-    init() {
-        super.init(baseKey: "mdblist.settings.v1", scope: .profile)
-        onUserChange = { SyncSignals.markDirty(.profileSettings) }
-    }
-}
-
 final class DebridStore: SettingsStore<DebridSettings> {
     init() {
         super.init(baseKey: "debrid.keys.v1", scope: .profile)
@@ -90,8 +83,4 @@ final class TorrentSettingsStore: SettingsStore<TorrentSettings> {
 
 final class TraktFlagsStore: SettingsStore<TrackerFlags> {
     init() { super.init(baseKey: "trakt.flags.v1", scope: .profile) }
-}
-
-final class SimklFlagsStore: SettingsStore<TrackerFlags> {
-    init() { super.init(baseKey: "simkl.flags.v1", scope: .profile) }
 }
