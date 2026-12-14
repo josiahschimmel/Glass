@@ -21,6 +21,20 @@ final class SyncCadenceTests: XCTestCase {
         XCTAssertEqual(policy.action(for: .periodic, at: 1210, presented: false, parked: false), .account)
     }
 
+    func testPlaybackEndDelayAndRestart() {
+        XCTAssertEqual(SyncCadence.playbackEndDelay, .seconds(8))
+        var policy = SyncCadence()
+        func change(_ time: TimeInterval, playing: Bool) -> SyncCadence.Action {
+            policy.action(for: .playbackChanged, at: time, presented: playing, parked: false)
+        }
+        XCTAssertEqual(change(0, playing: true), .none)
+        XCTAssertEqual(change(1, playing: false), .full)
+        XCTAssertEqual(change(5, playing: true), .none)
+        XCTAssertEqual(change(9, playing: true), .none)
+        XCTAssertEqual(change(12, playing: false), .full)
+        XCTAssertEqual(change(13, playing: false), .none)
+    }
+
     func testOneFullSyncWhenPlayerFinallyCloses() {
         for restore in [false, true] {
             var policy = SyncCadence()

@@ -6,6 +6,8 @@ public struct SyncCadence {
     public enum Event { case foreground, playbackChanged, periodic, manual }
     public enum Action: Equatable { case none, delayedFull, full, account }
     public static let interval: TimeInterval = 600
+    public static let playbackEndDelay: Duration = .seconds(8)
+
     private var lastForeground: TimeInterval?
     private var lastPull: TimeInterval?
     private var playing = false

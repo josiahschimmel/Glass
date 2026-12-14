@@ -21,7 +21,7 @@ Removed SIMKL and MDBList services, stores and UI. Old settings and backups igno
 
 Stacked on `codex/remove-simkl-mdblist` (`9dd50fe`). Land that branch first. Trakt is the only tracker here. Settings → Sync Now still pulls only the account.
 
-`SyncHub` and GlassCore’s `SyncCadence` replace playback polling with a 600-second idle account cadence. Launch and foreground keep the 15-second floor and 1.5/3-second delay. Closing the last full-screen or parked player schedules one account and tracker pass. A synchronous handoff cancels that pending pass. Debounced pushes and scrobbling are unchanged. Verify foreground, PiP restore, PiP close and rapid player replacement on tvOS.
+`SyncHub` and GlassCore’s `SyncCadence` replace playback polling with a 600-second idle account cadence. Launch and foreground keep the 15-second floor and 1.5/3-second delay. Closing the last full-screen or parked player schedules one account and tracker pass eight seconds later, allowing HDMI and Home to settle. Restarting playback during the delay cancels the pending pass. Debounced pushes and scrobbling are unchanged. Verify foreground, PiP restore, PiP close and rapid player replacement on tvOS.
 
 ### Review note for the separate `codex/play-start` branch
 

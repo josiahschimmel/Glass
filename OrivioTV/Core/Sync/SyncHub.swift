@@ -71,8 +71,8 @@ final class SyncHub: ObservableObject {
             scheduled?.cancel()
             pendingFull = false
         } else if action == .full {
-            // Let a synchronous handoff install its replacement before pulling.
-            schedule(after: .zero, full: true)
+            // Give HDMI mode switching and the Home redraw time to finish.
+            schedule(after: SyncCadence.playbackEndDelay, full: true)
         }
     }
 
