@@ -6,7 +6,7 @@
 
 ### `codex/codemagic-backup` · based on `cf2a514`
 
-`codemagic.yaml` adds manual `glass-ipa` and `glass-tests` workflows on Mac mini M2 with Xcode 27.2. The IPA uses the example configuration and existing unsigned build script. Tests use the GitHub job’s simulator selection and build flags. Verify the image is available, run both workflows manually and check the IPA artifact and simulator results before adopting this fallback.
+`codemagic.yaml` adds manual `glass-ipa` and `glass-tests` workflows on Mac mini M2 with Xcode 27.2. The IPA uses the example configuration and existing unsigned build script. Tests use the GitHub job’s simulator selection and build flags. Codemagic collects the build logs and result bundle from `artifacts/GlassBuild` and the test log and result bundle from `artifacts/GlassTests`, including any files produced before a failure. Verify image availability and artifact downloads on Codemagic before adopting this fallback.
 
 ### Player PR 2 — audio and startup
 

@@ -8,9 +8,14 @@ workflows:
       - name: Prepare public configuration
         script: cp Secrets.example.swift OrivioTV/Secrets.swift
       - name: Build unsigned IPA
-        script: UNSIGNED=1 ./scripts/make-ipa.sh
+        script: |
+          set -euo pipefail
+          export GLASS_BUILD_RESULTS="$CM_BUILD_DIR/artifacts/GlassBuild"
+          mkdir -p "$GLASS_BUILD_RESULTS"
+          UNSIGNED=1 ./scripts/make-ipa.sh 2>&1 | tee "$GLASS_BUILD_RESULTS/make-ipa.log"
     artifacts:
       - ipa_out/Glass-tvOS-unsigned.ipa
+      - $CM_BUILD_DIR/artifacts/GlassBuild
 
   glass-tests:
     name: GlassCore tvOS tests
@@ -20,12 +25,11 @@ workflows:
     scripts:
       - name: Run GlassCore on the newest available Apple TV simulator
         script: |
-          cd Packages/GlassCore
-          export RUNNER_TEMP="$(mktemp -d)"
           set -euo pipefail
-          RESULTS="$RUNNER_TEMP/GlassTests"
+          RESULTS="$CM_BUILD_DIR/artifacts/GlassTests"
           mkdir -p "$RESULTS"
           exec > >(tee "$RESULTS/tests.log") 2>&1
+          cd "$CM_BUILD_DIR/Packages/GlassCore"
           UDID=$(python3 - <<'PY'
           import json, re, subprocess, sys
           raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
@@ -56,7 +60,9 @@ workflows:
             -resultBundlePath "$RESULTS/GlassCore.xcresult" \
             -scheme GlassCore \
             -destination "$DEST" \
-            -derivedDataPath "${RUNNER_TEMP}/GlassCoreDerived" \
+            -derivedDataPath "$CM_BUILD_DIR/GlassCoreDerived" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
+    artifacts:
+      - $CM_BUILD_DIR/artifacts/GlassTests
