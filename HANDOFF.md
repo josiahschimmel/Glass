@@ -1,5 +1,14 @@
 # Glass v1 handoff
 
+## Trakt on
+
+`codex/enable-trakt` (#31), stacked on `codex/fix-search-keyboard-focus` (#30) so one build covers both; rebased onto `main` once #30 merges. Third of the three UI PRs.
+
+1. **Keys from Codemagic** (`9afefdb`). `glass-ipa` references the environment group `trakt`; after `cp Secrets.example.swift OrivioTV/Secrets.swift` a step writes the secure variables `TRAKT_CLIENT_ID` and `TRAKT_CLIENT_SECRET` into `traktClientID` / `traktClientSecret`. It prints only which names it filled. Unset: left blank, build continues, Trakt stays off. The group must exist in Codemagic (Teams → Environment variables) with both variables marked secure. `.github/` is unchanged, so GitHub Actions IPAs have no Trakt.
+2. **T1, resume point** (`05df28d`). `ProgressStore.mergeFromTracker` now goes through `TrackerProgressMerge` (GlassCore). A local row keeps its resume seconds, duration and art unless Trakt's row is newer and more than 2 % away from it (progress made on another device); then Trakt's fraction is applied to the local duration. With no local row, Trakt's row is used unless a removal here is newer. Before, our own scrobble's echo (`paused_at` a moment after our save) replaced the exact resume point with Trakt runtime × percentage and dropped the logo, background, episode title and thumbnail.
+3. **T7, token refresh** (`94b9d7b`). Network errors are retried twice (1 s, 3 s). Only a 400/401 from `/oauth/token` (`TraktRefreshFailure`) sets `needsReconnect`; other failures keep the session, use the current token while it is valid and try again a minute later. A 401 from an API call still means signed out.
+
+GlassCore tests: 121 pass on Linux (6 new in `SyncStateTests`).
 ## Search keyboard focus
 
 `codex/fix-search-keyboard-focus` (#30) from `main` at `e69b99e` (#29). Second of the three UI PRs.
