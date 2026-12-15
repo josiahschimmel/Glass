@@ -114,6 +114,8 @@ final class PlayerViewModel: ObservableObject {
     private enum CacheRoute { case disabled, direct, proxy }
     private var cacheRoute: CacheRoute = .direct
     private let cacheOwner = UUID()
+    /// Numbers the seeks in the diagnostics capture.
+    private var seekCount = 0
     private var audioSelection = AudioTrackSelection()
     /// The engine opened on an acceptable track and the policy left it (logged once).
     private var keptEngineAudio = false
@@ -420,11 +422,21 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Watchdogs
 
-    /// Load 30 s (no ready) · first frame 25 s after the container opened → failover.
+    /// No bytes 8 s · load 30 s (no ready) · first frame 25 s after the container opened → failover.
     private func armWatchdog() {
         watchdog?.cancel()
         watchdog = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            // A source that has sent NOTHING in 8 s is not going to open; the
+            // next link gets the remaining time. The 30 s check below stays
+            // as the backstop for a source that trickles.
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled else { return }
+            if let self, let e = self.engine, !e.isReady, e.sourceBytes == .waiting {
+                self.decisions.log("watchdog", "no bytes", "nothing received in 8 s")
+                self.handleFailure("The stream sent nothing.")
+                return
+            }
+            try? await Task.sleep(nanoseconds: 22_000_000_000)
             guard let self, !Task.isCancelled else { return }
             if !(self.engine?.isReady ?? false) {
                 self.decisions.log("watchdog", "load", "no ready after 30 s")
@@ -669,7 +681,17 @@ final class PlayerViewModel: ObservableObject {
         if target < currentTime { sessionFloor = min(sessionFloor, target) }
         if let r = introRange, target < r.lowerBound { introDismissed = false }
         let stayPaused = keepPaused ?? isPaused
+        // `[seek] #n from=… target=… ms=… route=…` in the diagnostics capture
+        // (release builds too); the cache tags its serve lines with the same #n.
+        seekCount += 1
+        let seekID = seekCount
+        let from = currentTime
+        let route = cacheRoute == .proxy ? "proxy" : "direct"
+        let seekStarted = CFAbsoluteTimeGetCurrent()
+        if cacheRoute == .proxy { MediaCacheServer.shared.noteSeek(id: seekID) }
         e.seek(to: target) { [weak self, weak e] _ in
+            let ms = Int((CFAbsoluteTimeGetCurrent() - seekStarted) * 1000)
+            PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route)")
             guard let self, self.isActive, let e, self.engine === e else { return }
             if stayPaused { e.pause() }
             self.armSeekPlayWatch(for: e, expectPlaying: !stayPaused, from: target)
@@ -1231,6 +1253,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         guard isActive, e === engine, !firstFrameShown else { return }
         firstFrameShown = true
         watchdog?.cancel()
+        // The cache's startup hold lifts 4 s after this.
+        if cacheRoute == .proxy { MediaCacheServer.shared.noteFirstFrame(owner: cacheOwner) }
         loadingStatus = ""
         pendingResume = nil
         if isPaused { e.pause() }

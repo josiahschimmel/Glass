@@ -152,6 +152,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
         }
     }
     var downloadedBytes: Int64 { 0 }
+    /// From the startup ladder: `.sourceOpened` is "the first bytes arrived".
+    private(set) var sourceBytes: SourceByteState = .unknown
     var avPlayerLayer: AVPlayerLayer? { core?.nativePlayerLayer }
 
     var videoInfo: VideoFormatInfo {
@@ -246,6 +248,11 @@ final class AetherPlaybackEngine: PlaybackEngine {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] progress in
                 guard let self else { return }
+                if progress.checkpoint >= .sourceOpened {
+                    self.sourceBytes = .received
+                } else if self.sourceBytes == .unknown {
+                    self.sourceBytes = .waiting
+                }
                 let label: String
                 switch progress.stage {
                 case .connecting, .openingContainer: label = "Opening source"
@@ -266,6 +273,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         loadTask?.cancel()
         ready = false
         announcedFirstFrame = false
+        sourceBytes = .unknown
         delegate?.engine(self, state: .preparing)
         var options = LoadOptions()
         options.objectAudioRendering = .render(.l512)

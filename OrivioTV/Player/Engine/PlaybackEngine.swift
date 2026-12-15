@@ -114,6 +114,15 @@ struct AudioFormatInfo: Equatable {
     var output: String?
 }
 
+/// Whether the source has sent its first bytes during the current open.
+enum SourceByteState {
+    /// The engine reported nothing about this open (no failover on it).
+    case unknown
+    /// The open is under way and no bytes have arrived yet.
+    case waiting
+    case received
+}
+
 @MainActor
 protocol PlaybackEngineDelegate: AnyObject {
     func engine(_ e: PlaybackEngine, state: EngineState)
@@ -147,6 +156,8 @@ protocol PlaybackEngine: AnyObject {
     /// Seconds; positive = voices later.
     var audioDelay: Double { get set }
     var downloadedBytes: Int64 { get }
+    /// First bytes of the current open, for the 8 s no-bytes failover.
+    var sourceBytes: SourceByteState { get }
     /// Bridge for Picture in Picture on the native engine.
     var avPlayerLayer: AVPlayerLayer? { get }
 
