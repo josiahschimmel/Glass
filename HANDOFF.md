@@ -1,5 +1,18 @@
 # Glass v1 handoff
 
+## Source polish (ranking, 1440p, subtitle dedupe, redaction, episode numbering)
+
+`codex/source-polish`, stacked on `codex/playback-start` (#35).
+
+- **Ranking**: `StreamTraits.audioScore` follows `AudioTrackRank`: TrueHD Atmos 40 > E-AC-3 Atmos 30 > "Atmos" with no codec named 25 > TrueHD 20 > E-AC-3 10 > DTS-only 5 > other 0. It was DD+ +15, TrueHD +10, Atmos +20, so DD+ Atmos beat TrueHD Atmos. The 4K size band is 8–70 GB (was 60). `useAIOStreamsOrder`'s default is unchanged.
+- **1440p**: "1440p"/"1440P" and "2K" are `resolution == "1440p"` (`resolutionValue` 1440), with a 1440p tier in Sources between 4K and 1080p (after 720p on low-power boxes) and a 3–25 GB size band. S2 still holds.
+- **Subtitles**: `SubtitleController.rebuild` folds add-on rows with `SubtitleDedupe` (language + same URL, normalized label, or OpenSubtitles file number), first add-on wins. `AddonSubtitle.label` is decoded when an add-on sends one.
+- **Redaction**: `PlaybackLog.redact` (every Diagnostics line) also removes Location headers, host/path URLs with no scheme, bare `/stremio/…` paths, query values of 32+ characters and 32+ character key/base64 runs with letters and digits. `LogSecrets.fragments` registers each playback URL and every installed add-on's manifest URL with `EngineLog` whole and in parts (`ProbeGate.updateManifests`).
+- **Episode numbering**: search (#32) is safe: results carry IMDb ids, and Detail's episodes come from the meta add-on. Two paths could glue TMDB numbers to an IMDb id and are fixed:
+  - `TMDBService.episodes` (used when the meta add-on sends no episodes) built `tt…:S:E` from TMDB numbers; it now builds `tmdb:<show>:S:E`.
+  - `StreamSearch` rewrote a `tmdb:` episode as `tt…:S:E` with TMDB numbers; `StreamSearch.streamID` now maps it to the meta add-on's own episode by air date and title (`EpisodeNumbering`) or keeps the `tmdb:` id. Subtitle requests use the same id.
+  - Not changed (reported): Trakt rows (`TrackerSync.playback`, history) use Trakt's numbering in `tt…:S:E`; Detail's TMDB enrichment (stills, ratings) is keyed by episode number, so a double-episode season can show the neighbour's still or rating.
+
 ## Playback start (P1, P2, P4-P8, audio at open, hybrid cache, failover, seek diagnostics)
 
 `codex/playback-start`, stacked on `codex/audit-sync`. Fourth of four stacked PRs; the one Grok builds.
