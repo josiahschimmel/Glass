@@ -105,6 +105,7 @@ struct StreamEntry: Identifiable, Hashable {
     let displayDetail: String
     /// The complete release name (Settings → Full stream names).
     let fullName: String
+    let addonRank: Int
     let sourceScore: Int
 
     var resolutionLabel: String? { traits.resolution }
@@ -116,6 +117,7 @@ struct StreamEntry: Identifiable, Hashable {
         self.stream = stream
         self.addonName = addonName
         self.addonID = addonID
+        self.addonRank = index
         let traits = StreamTraits(allText: stream.allText, name: stream.name, videoSize: stream.behaviorHints?.videoSize)
         self.traits = traits
         let title = StreamTraits.unwrapped(stream.title ?? stream.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -195,16 +197,6 @@ struct StreamSignature: Codable, Hashable {
 
 enum StreamScoring {
     static let resolutionOrder: [String] = ["2160p", "1080p", "720p", "480p"]
-
-    static func resolutionValue(_ r: String?) -> Int {
-        switch r {
-        case "2160p": return 2160
-        case "1080p": return 1080
-        case "720p": return 720
-        case "480p": return 480
-        default: return 0
-        }
-    }
 }
 
 struct StreamsResponse: Decodable {

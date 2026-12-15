@@ -82,6 +82,7 @@ final class PlayerViewModel: ObservableObject {
     @Published var isFinished = false
     @Published private(set) var videoInfo = VideoFormatInfo()
     @Published private(set) var audioInfo = AudioFormatInfo()
+    @Published private(set) var audioRoute: AudioRoute?
     @Published private(set) var audioTracks: [EngineTrack] = []
     @Published private(set) var selectedAudioID: String?
     @Published var episodeList: [MetaVideo] = []
@@ -99,6 +100,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: Session bookkeeping
     private var tickTimer: Timer?
     var hideTask: Task<Void, Never>?
+    var displayResyncTask: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var stallSince: Date?
     private var rebufferTask: Task<Void, Never>?
@@ -198,13 +200,17 @@ final class PlayerViewModel: ObservableObject {
     func start() {
         guard isActive, !started else { return }
         started = true
-        DisplayModeManager.shared.beginPlayback()
         sessionStart = Date()
         loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
         openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0, trace: request.trace)
         startTick()
         computeNextEpisode()
         onNowPlayingChanged?(meta, video)
+        let session = AVAudioSession.sharedInstance()
+        for name in [AVAudioSession.renderingModeChangeNotification, AVAudioSession.routeChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(audioRouteChanged), name: name, object: session)
+        }
+        refreshAudioRoute()
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -245,6 +251,8 @@ final class PlayerViewModel: ObservableObject {
 
     /// Called for a replacement engine or actual exit, never for PiP parking.
     private func cancelPlaybackWork() {
+        displayResyncTask?.cancel()
+        displayResyncTask = nil
         cancelTransition()
         watchdog?.cancel()
         rebufferTask?.cancel()
@@ -478,7 +486,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func tryNextLink(_ message: String, at position: Double) -> Bool {
-        let ranked = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey)
+        let ranked = AutoSelect.rankedCandidates(after: entry, in: allEntries, titleKey: titleKey,
+                                                 ranking: settings.value.sourceRanking)
         guard let next = ranked.first(where: { !triedLinks.contains($0.rejectionKey) }) else { return false }
         decisions.log("failover", next.sourceAddonName, "link failed: \(message)")
         switchSource(to: next, at: position, label: "Trying another source…")
@@ -1078,6 +1087,19 @@ final class PlayerViewModel: ObservableObject {
         subtitles.engine = nil
         subtitles.reset()
         NotificationCenter.default.removeObserver(self)
+    }
+
+    // Session notifications can arrive off main. Teardown removes both selectors above.
+    @objc nonisolated private func audioRouteChanged() {
+        Task { @MainActor [weak self] in self?.refreshAudioRoute() }
+    }
+
+    private func refreshAudioRoute() {
+        guard isActive else { return }
+        let route = AudioRoute.current()
+        guard route != audioRoute else { return }
+        audioRoute = route
+        PlayerProbe.event("route", route.diagnosticLine)
     }
 
     @objc private func appWillResign() {

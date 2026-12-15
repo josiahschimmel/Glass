@@ -171,7 +171,13 @@ final class HomeModel: ObservableObject {
     private func makeFingerprint(stores: AppStores) -> String {
         let h = stores.home.value
         var parts: [String] = []
-        parts.append(stores.addons.enabled.map { "\($0.manifestURL)#\($0.manifest.catalogs.count)" }.joined(separator: ","))
+        for addon in stores.addons.enabled {
+            parts.append(addon.manifestURL)
+            for catalog in addon.manifest.catalogs {
+                // Length prefixes keep punctuation in provider-supplied names unambiguous.
+                parts.append([catalog.type, catalog.id, catalog.name].map { "\($0.utf8.count):\($0)" }.joined())
+            }
+        }
         parts.append(h.rows.map { "\($0.key)\($0.hidden)\($0.customTitle ?? "")\($0.numbered.map(String.init) ?? "")" }.joined())
         parts.append("\(h.hideUnreleased)\(h.posterBanners)\(h.heroSource ?? "")\(h.maxHomeRows)")
         parts.append(stores.collections.visible(for: stores.profiles.active).map { "\($0.id)\($0.folders.count)\($0.viewMode)\($0.pinToTop)" }.joined())

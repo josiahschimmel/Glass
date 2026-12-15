@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 enum HTTPError: LocalizedError {
     case badURL(String)
@@ -73,10 +74,36 @@ enum HTTP {
         return r
     }
 
-    @discardableResult
-    static func data(_ request: URLRequest, session: URLSession = HTTP.session) async throws -> (Data, HTTPURLResponse) {
+    /// Inspect the raw error and Retry-After before HTTPError.wrap drops this information.
+    /// The second request goes straight to URLSession, so it cannot trigger another retry.
+    private static func addonGET(_ request: URLRequest, session: URLSession) async throws -> (Data, URLResponse) {
+        let delay: TimeInterval
+        let code: Int
         do {
-            let (data, response) = try await session.data(for: request)
+            let result = try await session.data(for: request)
+            guard let http = result.1 as? HTTPURLResponse,
+                  let wait = AddonRetry.delay(status: http.statusCode,
+                                              retryAfter: http.value(forHTTPHeaderField: "Retry-After")) else { return result }
+            delay = wait
+            code = http.statusCode
+        } catch let error as URLError {
+            guard let wait = AddonRetry.delay(error: error) else { throw error }
+            delay = wait
+            code = error.code.rawValue
+        }
+
+        try await Task.sleep(for: .seconds(delay))
+        try Task.checkCancellation()
+        NSLog("Add-on GET retry %ld", code)
+        return try await session.data(for: request)
+    }
+
+    @discardableResult
+    static func data(_ request: URLRequest, session: URLSession = HTTP.session,
+                     retryAddonGET: Bool = false) async throws -> (Data, HTTPURLResponse) {
+        do {
+            let (data, response) = try await (retryAddonGET && request.httpMethod == "GET"
+                ? addonGET(request, session: session) : session.data(for: request))
             guard let http = response as? HTTPURLResponse else { throw HTTPError.other("No HTTP response") }
             guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
             return (data, http)
@@ -89,8 +116,9 @@ enum HTTP {
         try await data(request(url, headers: headers, fresh: fresh, timeout: timeout)).0
     }
 
-    static func json<T: Decodable>(_ type: T.Type, _ request: URLRequest, session: URLSession = HTTP.session) async throws -> T {
-        let (data, _) = try await data(request, session: session)
+    static func json<T: Decodable>(_ type: T.Type, _ request: URLRequest, session: URLSession = HTTP.session,
+                                   retryAddonGET: Bool = false) async throws -> T {
+        let (data, _) = try await data(request, session: session, retryAddonGET: retryAddonGET)
         do { return try JSONDecoder.orivio.decode(T.self, from: data) } catch { throw HTTPError.notJSON }
     }
 
