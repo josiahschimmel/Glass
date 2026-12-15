@@ -1,37 +1,25 @@
 import SwiftUI
 
-/// Welcome → Sign in (QR) → one AIOStreams manifest URL → profile picker.
+/// First launch: the one AIOStreams manifest URL. Accounts are never
+/// configured in this build, so there is no welcome or sign-in step.
 struct WelcomeFlow: View {
     let onDone: () -> Void
-    @ObservedObject private var account = OrivioAccount.shared
-    @ObservedObject private var hub = SyncHub.shared
     @EnvironmentObject private var addons: AddonManager
-    @State private var step: Step = .welcome
     @State private var posters: [String] = []
     @State private var fromPhone = false
     @State private var manifest = ""
     @State private var manifestStatus: String?
     @FocusState private var focus: String?
 
-    enum Step { case welcome, signIn, manifest }
-
     var body: some View {
         ZStack {
             Color.clear
             LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.85)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            switch step {
-            case .welcome: welcome.transition(.opacity)
-            case .signIn: signIn.transition(.opacity)
-            case .manifest: manifestStep.transition(.opacity)
-            }
+            manifestStep
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { PosterMosaic(posters: posters) }
-        .animation(Motion.pageOpen, value: step)
         .task { await loadPosters() }
-        .onChange(of: hub.isSignedIn) { _, signedIn in
-            if signedIn, step == .signIn { withAnimation { step = .manifest } }
-        }
         .fullScreenCover(isPresented: $fromPhone) {
             PhoneInputSheet(title: "AIOStreams", prompt: "Paste your AIOStreams manifest URL.", multiline: false) { text in
                 manifest = text
@@ -40,73 +28,7 @@ struct WelcomeFlow: View {
         }
     }
 
-    // MARK: Steps
-
-    private var welcome: some View {
-        VStack(spacing: 30) {
-            Spacer()
-            Text("Glass").font(.system(size: 110, weight: .heavy)).tracking(-2)
-            Text("Everything you watch, in one place.").font(.system(size: 34, weight: .medium)).foregroundStyle(.white.opacity(0.8))
-            HStack(spacing: 24) {
-                if account.isConfigured {
-                    Button("Sign In") {
-                        account.startQRLogin()
-                        step = .signIn
-                    }
-                    .buttonStyle(PrimaryCapsuleStyle(minWidth: 320))
-                    .focused($focus, equals: "signin")
-                }
-                Button("Continue Without Account") { step = .manifest }
-                    .buttonStyle(GlassCapsuleStyle(font: TypeStyle.button.font, horizontalPadding: 34, height: 64))
-                    .focused($focus, equals: "skip")
-            }
-            .padding(.top, 30)
-            if !account.isConfigured {
-                Text("Accounts aren't configured in this build. You can still use Glass without one.").textStyle(.cardBody)
-            }
-            Spacer().frame(height: 140)
-        }
-        .defaultFocus($focus, account.isConfigured ? "signin" : "skip")
-    }
-
-    private var signIn: some View {
-        VStack(spacing: 40) {
-            HStack(spacing: 90) {
-                Group {
-                    if let url = account.qrLogin?.webURL, let img = QRCode.image(url) {
-                        Image(uiImage: img).interpolation(.none).resizable().frame(width: 360, height: 360)
-                    } else {
-                        ProgressView().frame(width: 360, height: 360)
-                    }
-                }
-                .padding(28)
-                .background(RoundedRectangle(cornerRadius: 32, style: .continuous).fill(.white))
-                VStack(alignment: .leading, spacing: 24) {
-                    Text("Sign In to Glass").font(.system(size: 52, weight: .bold))
-                    Text("Scan the code with your phone, or go to").textStyle(.body, color: Palette.textSecondary)
-                    Text(account.qrLogin.map { URL(string: $0.webURL)?.host ?? $0.webURL } ?? "…").font(.system(size: 32, weight: .semibold))
-                    if let code = account.qrLogin?.code {
-                        Text("and enter the code below").textStyle(.body, color: Palette.textSecondary)
-                        Text(code).font(.system(size: 64, weight: .bold, design: .monospaced)).tracking(6)
-                    }
-                    HStack(spacing: 14) {
-                        ProgressView()
-                        Text(account.errorMessage ?? account.qrLogin?.status ?? "Getting a code…").textStyle(.meta)
-                    }
-                }
-                .frame(maxWidth: 760, alignment: .leading)
-            }
-            HStack(spacing: 24) {
-                Button("Skip for Now") { account.cancelQRLogin(); step = .manifest }
-                    .buttonStyle(GlassCapsuleStyle(font: TypeStyle.button.font, horizontalPadding: 34, height: 64))
-                if account.errorMessage != nil {
-                    Button("Get a New Code") { account.startQRLogin() }
-                        .buttonStyle(PrimaryCapsuleStyle(minWidth: 280))
-                }
-            }
-        }
-        .onExitCommand { account.cancelQRLogin(); step = .welcome }
-    }
+    // MARK: Manifest
 
     private var manifestStep: some View {
         VStack(spacing: 26) {
