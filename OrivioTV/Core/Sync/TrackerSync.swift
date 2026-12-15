@@ -89,8 +89,25 @@ enum TraktSync {
         let remoteIDs = Set(remote.map(\.id))
         watched.mergeFromTracker(remote)
 
-        // Push local marks Trakt doesn't have (imdb ids only).
-        let missing = watched.items.values.filter { !remoteIDs.contains($0.id) && $0.metaID.hasPrefix("tt") }
+        // Push local marks Trakt doesn't have (imdb ids only), each once (T2):
+        // Trakt never lists some back (specials, renumbered episodes, shows it
+        // only knows by TMDB id) and every POST adds another play there.
+        let profile = ProfileScope.current
+        let sent = TraktLedgers.load([String: Date].self, TraktLedgers.history, profile: profile) ?? [:]
+        let localMarks = watched.items.values.map { TraktHistoryLedger.Mark(id: $0.id, watchedAt: $0.watchedAt) }
+        let candidates = watched.items.values.filter { $0.metaID.hasPrefix("tt") }
+        let due = Set(TraktHistoryLedger.toSend(local: candidates.map { .init(id: $0.id, watchedAt: $0.watchedAt) },
+                                                remoteIDs: remoteIDs, sent: sent).map(\.id))
+        let missing = candidates.filter { due.contains($0.id) }
+        var posted: [TraktHistoryLedger.Mark] = []
+        defer {
+            // Only what Trakt accepted is remembered: a failed POST throws
+            // before `posted` is filled, so those marks go again next pass.
+            let next = TraktHistoryLedger.updated(sent: sent, posted: posted, local: localMarks)
+            if next != sent, ProfileScope.current == profile {
+                TraktLedgers.save(next, TraktLedgers.history, profile: profile)
+            }
+        }
         if !missing.isEmpty {
             var movieBody: [[String: Any]] = []
             var showMap: [String: [Int: [[String: Any]]]] = [:]
@@ -106,6 +123,7 @@ enum TraktSync {
                 ["ids": ["imdb": id], "seasons": seasons.map { ["number": $0.key, "episodes": $0.value] }]
             }
             try await TraktService.request("/sync/history", method: "POST", body: ["movies": movieBody, "shows": showBody])
+            posted = missing.map { .init(id: $0.id, watchedAt: $0.watchedAt) }
         }
         // Removals made here.
         let removed = watched.removed.ids.keys.filter { remoteIDs.contains($0) }
@@ -181,9 +199,18 @@ enum TraktSync {
             }
         }
         let remoteIDs = Set(remote.map(\.0.id))
+        // T6: a title Glass saw on the Trakt watchlist that is gone now was
+        // removed on trakt.tv. Remove it here (a normal removal, so the
+        // account hears too) instead of POSTing it back. Before the first
+        // pass nothing is taken for a removal.
+        let profile = ProfileScope.current
+        let known = TraktLedgers.load([String].self, TraktLedgers.watchlist, profile: profile).map(Set.init)
+        let plan = TraktWatchlistMerge.plan(local: library.items.map(\.meta.id), remote: remoteIDs, known: known)
+        for id in plan.removeHere { library.remove(id) }
         library.mergeFromTracker(remote)
         // Push additions made here.
-        let missing = library.items.filter { !remoteIDs.contains($0.meta.id) && $0.meta.id.hasPrefix("tt") }
+        let pushSet = Set(plan.push)
+        let missing = library.items.filter { pushSet.contains($0.meta.id) }
         if !missing.isEmpty {
             let movies = missing.filter { $0.meta.type == "movie" }.map { ["ids": ["imdb": $0.meta.id]] }
             let shows = missing.filter { $0.meta.type != "movie" }.map { ["ids": ["imdb": $0.meta.id]] }
@@ -194,6 +221,9 @@ enum TraktSync {
             let list = removed.map { ["ids": ["imdb": $0]] }
             try await TraktService.request("/sync/watchlist/remove", method: "POST", body: ["movies": list, "shows": list])
         }
+        guard ProfileScope.current == profile else { return }
+        let next = TraktWatchlistMerge.known(remote: remoteIDs, pushed: missing.map(\.meta.id), removedThere: Array(removed))
+        TraktLedgers.save(next.sorted(), TraktLedgers.watchlist, profile: profile)
     }
 
     // MARK: Ratings
@@ -208,14 +238,19 @@ enum TraktSync {
                 if let id = ids(item[key] as? [String: Any]), let r = item["rating"] as? Int { remote[id] = r }
             }
         }
-        // Local ratings Trakt lacks go up; Trakt's fill in the rest.
-        let local = store.ratings
-        let up = local.filter { remote[$0.key] != $0.value && $0.key.hasPrefix("tt") }
-        if !up.isEmpty {
-            let list = up.map { ["ids": ["imdb": $0.key], "rating": $0.value] as [String: Any] }
+        // T6: a rating changed or removed on trakt.tv (the local one still
+        // equals what both sides last agreed) is taken from Trakt; one
+        // changed here goes up; Trakt's fill in the rest.
+        let profile = ProfileScope.current
+        let agreed = TraktLedgers.load([String: Int].self, TraktLedgers.ratings, profile: profile)
+        let result = TraktRatingsMerge.reconcile(local: store.ratings, remote: remote, agreed: agreed)
+        if !result.push.isEmpty {
+            let list = result.push.map { ["ids": ["imdb": $0.key], "rating": $0.value] as [String: Any] }
             try await TraktService.request("/sync/ratings", method: "POST", body: ["movies": list, "shows": list])
         }
-        store.applyRemote(remote.merging(local) { _, l in l })
+        guard ProfileScope.current == profile else { return }
+        store.applyRemote(result.merged)
+        TraktLedgers.save(result.agreed(remote: remote), TraktLedgers.ratings, profile: profile)
     }
 
     private static func dropped() async throws {
@@ -223,5 +258,28 @@ enum TraktSync {
         let (obj, _) = try await TraktService.request("/users/hidden/dropped?type=show&limit=200")
         let dropped = Set((obj as? [[String: Any]] ?? []).compactMap { ids($0["show"] as? [String: Any]) })
         AppStores.shared.watched.droppedShows = dropped
+    }
+}
+
+/// Per-profile memory of what Glass last agreed with Trakt (T2, T6).
+/// Cleared when the profile's Trakt account changes or the profile is deleted.
+@MainActor
+enum TraktLedgers {
+    static let history = "trakt.historySent.v1"
+    static let watchlist = "trakt.watchlistKnown.v1"
+    static let ratings = "trakt.ratingsAgreed.v1"
+
+    static func load<T: Decodable>(_ type: T.Type, _ base: String, profile: Int) -> T? {
+        Persistence.load(type, key: Persistence.key(base, profile: profile))
+    }
+
+    static func save<T: Encodable>(_ value: T, _ base: String, profile: Int) {
+        Persistence.saveScoped(value, base: base, profile: profile)
+    }
+
+    static func clear(profile: Int) {
+        for base in [history, watchlist, ratings] {
+            Persistence.set(nil, forKey: Persistence.key(base, profile: profile))
+        }
     }
 }
