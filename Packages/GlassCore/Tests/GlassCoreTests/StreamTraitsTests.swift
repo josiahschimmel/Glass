@@ -23,7 +23,8 @@ final class StreamTraitsTests: XCTestCase {
         }
     }
 
-    // Expected values from the pre-extraction StreamTraits and StreamScoring rules.
+    // Expected values from the pre-extraction rules, with the audio part
+    // re-tuned to AudioTrackRank's order (TrueHD Atmos first).
     func testCachedTrueHDRemux() {
         let t = StreamTraits(allText: "[RD+]\nMovie.2160p.REMUX.DV.HEVC.TrueHD.Atmos\n💾 45 GiB 👤 0", name: "[RD+]")
         XCTAssertEqual(t.resolution, "2160p")
@@ -34,8 +35,8 @@ final class StreamTraitsTests: XCTestCase {
         XCTAssertTrue(t.hasAtmos)
         XCTAssertTrue(t.isDolbyVision)
         XCTAssertTrue(t.isHDR)
-        XCTAssertEqual(t.sourceScore(isLowPower: false), 1300)
-        XCTAssertEqual(t.sourceScore(isLowPower: true), 1140)
+        XCTAssertEqual(t.sourceScore(isLowPower: false), 1310)
+        XCTAssertEqual(t.sourceScore(isLowPower: true), 1150)
     }
 
     func testInterlacedDDPWithDecimalCommaAndUnicode() {
@@ -53,8 +54,8 @@ final class StreamTraitsTests: XCTestCase {
         XCTAssertTrue(t.isHDR10Plus)
         XCTAssertEqual(t.sizeBytes, 2_684_354_560)
         XCTAssertEqual(t.seeders, 20)
-        XCTAssertEqual(t.sourceScore(isLowPower: false), 75)
-        XCTAssertEqual(t.sourceScore(isLowPower: true), -75)
+        XCTAssertEqual(t.sourceScore(isLowPower: false), 70)
+        XCTAssertEqual(t.sourceScore(isLowPower: true), -80)
     }
 
     func testWrappedResolutionAndFilenameSizeOverride() {
@@ -65,8 +66,8 @@ final class StreamTraitsTests: XCTestCase {
         XCTAssertTrue(t.hasDTS)
         XCTAssertEqual(t.resolution, "720p")
         XCTAssertEqual(t.resolutionTag, "720p")
-        XCTAssertEqual(t.sourceScore(isLowPower: false), 153)
-        XCTAssertEqual(t.sourceScore(isLowPower: true), 178)
+        XCTAssertEqual(t.sourceScore(isLowPower: false), 150)
+        XCTAssertEqual(t.sourceScore(isLowPower: true), 175)
     }
 
     func testFractionalBytesTruncateBeforeExactConversion() {
@@ -97,13 +98,13 @@ final class StreamTraitsTests: XCTestCase {
         XCTAssertTrue(t.isDolbyVision)
         XCTAssertTrue(t.hasTrueHD)
         XCTAssertFalse(t.hasAtmos)
-        XCTAssertEqual(t.sourceScore(isLowPower: false), -60)
-        XCTAssertEqual(t.sourceScore(isLowPower: true), -220)
+        XCTAssertEqual(t.sourceScore(isLowPower: false), -50)
+        XCTAssertEqual(t.sourceScore(isLowPower: true), -210)
     }
 
     func testGradingAndReleaseTagHaveIndependentPriority() {
         let cases: [(String, String?, String?)] = [
-            ("720p 1440p 1080p", "1080p", "1440p"), ("1080p UHD", "1080p", "1080p"), ("UHD", "2160p", "4K"),
+            ("720p 1440p 1080p", "1440p", "1440p"), ("1080p UHD", "1080p", "1080p"), ("UHD", "2160p", "4K"),
             ("4k", "2160p", "4K"), ("576p", "480p", "576p"), ("SD", "480p", "SD"),
             ("480i", nil, "480i"), ("DVD rip", nil, "480p"), ("", nil, nil)
         ]
@@ -120,7 +121,7 @@ final class StreamTraitsTests: XCTestCase {
         XCTAssertTrue(t.hasDDP)
         XCTAssertTrue(t.hasTrueHD)
         XCTAssertTrue(t.hasDTS)
-        XCTAssertEqual(t.sourceScore(isLowPower: false), -385)
+        XCTAssertEqual(t.sourceScore(isLowPower: false), -380)
         let plain = StreamTraits(allText: "DVDrip AD Atmosphere", name: nil)
         XCTAssertNil(plain.debridShort)
         XCTAssertFalse(plain.isDolbyVision)
@@ -141,5 +142,80 @@ final class StreamTraitsTests: XCTestCase {
         XCTAssertEqual(StreamTraits(allText: "Movie.UHD.BluRay.REMUX.HEVC", name: nil).resolutionTag, "4K")
         XCTAssertEqual(StreamTraits(allText: "Movie 2160p UHD BluRay", name: nil).resolution, "2160p")
         XCTAssertEqual(StreamTraits(allText: "Movie 4K 1080p", name: nil).resolutionTag, "4K")
+    }
+
+    // MARK: - Audio order matches AudioTrackRank
+
+    private func score(_ audio: String, size: String = "40 GB") -> Int {
+        StreamTraits(allText: "Movie.2160p.REMUX.HEVC.\(audio) \(size)", name: nil).sourceScore(isLowPower: false)
+    }
+
+    func testAudioOrderFollowsAudioTrackRank() {
+        let order = ["TrueHD.Atmos", "DDP5.1.Atmos", "TrueHD.7.1", "DDP5.1", "DTS-HD.MA.7.1", "AAC2.0"]
+        let scores = order.map { score($0) }
+        for i in 1..<scores.count {
+            XCTAssertGreaterThan(scores[i - 1], scores[i], "\(order[i - 1]) should outrank \(order[i])")
+        }
+    }
+
+    func testTrueHDAtmosNowOutranksDDPlusAtmos() {
+        // Before: DD+ +15 and TrueHD +10, so DD+ Atmos won.
+        XCTAssertGreaterThan(score("TrueHD.Atmos"), score("DD+.Atmos"))
+        XCTAssertGreaterThan(score("TrueHD.Atmos"), score("EAC3.Atmos"))
+    }
+
+    func testDTSSitsBelowEAC3AndAboveNothing() {
+        XCTAssertGreaterThan(score("EAC3"), score("DTS-X"))
+        XCTAssertGreaterThan(score("DTS"), score("AAC"))
+        // A release that also carries TrueHD is graded on the TrueHD.
+        XCTAssertEqual(score("TrueHD.DTS"), score("TrueHD"))
+    }
+
+    func testAudioRankAndSourceScoreAgreeOnTheTopTwo() {
+        let trueHD = AudioTrackRank(codec: "truehd", isAtmos: true, channels: 8, isDefault: false)
+        let eac3 = AudioTrackRank(codec: "eac3", isAtmos: true, channels: 6, isDefault: false)
+        XCTAssertGreaterThan(trueHD, eac3)
+        XCTAssertGreaterThan(score("TrueHD.Atmos"), score("DDP.Atmos"))
+    }
+
+    // MARK: - 4K size band
+
+    func testRemuxUpToTheAIOStreamsCapIsNotPenalized() {
+        let at65 = score("TrueHD.Atmos", size: "65 GB")
+        let at40 = score("TrueHD.Atmos", size: "40 GB")
+        XCTAssertEqual(at65, at40, "65 GB is inside the 4K band now")
+        XCTAssertLessThan(score("TrueHD.Atmos", size: "75 GB"), at40, "past 70 GB is still marked down")
+    }
+
+    // MARK: - 1440p
+
+    func testAIOStreams1440PAnd2KAre1440p() {
+        for text in ["Movie 1440P WEB-DL", "Movie.1440p.WEB-DL", "Movie 2K WEB-DL", "Movie.2k.HDR"] {
+            let t = StreamTraits(allText: text, name: nil)
+            XCTAssertEqual(t.resolution, "1440p", text)
+            XCTAssertEqual(t.resolutionTag, "1440p", text)
+        }
+        XCTAssertEqual(StreamTraits.resolutionValue("1440p"), 1440)
+    }
+
+    func test1440pSitsBetween1080pAnd4KInFilters() {
+        let t = StreamTraits(allText: "Movie 1440P", name: nil)
+        XCTAssertTrue(t.passesLinkFilters(isTorrent: false, minimumResolution: "1080p", hideAV1: false,
+                                          hdrOnly: false, dolbyVisionOnly: false, cachedOnly: false))
+        XCTAssertFalse(t.passesLinkFilters(isTorrent: false, minimumResolution: "2160p", hideAV1: false,
+                                           hdrOnly: false, dolbyVisionOnly: false, cachedOnly: false))
+    }
+
+    func testNear2KWordsAreNot1440p() {
+        for text in ["Movie 2K22 1080p", "Movie.x2k.720p", "Movie 12K"] {
+            XCTAssertNotEqual(StreamTraits(allText: text, name: nil).resolution, "1440p", text)
+        }
+    }
+
+    func testS2StillHoldsAlongside1440p() {
+        XCTAssertEqual(StreamTraits(allText: "Movie 1080p UHD BluRay", name: nil).resolution, "1080p")
+        XCTAssertEqual(StreamTraits(allText: "Movie 1440p UHD", name: nil).resolution, "1440p")
+        XCTAssertEqual(StreamTraits(allText: "Movie UHD BluRay", name: nil).resolution, "2160p")
+        XCTAssertEqual(StreamTraits(allText: "Movie 2160p 2K", name: nil).resolution, "2160p")
     }
 }

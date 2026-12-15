@@ -44,7 +44,9 @@ public struct StreamTraits: Hashable, Sendable {
         /// "UHD" alone is weaker than an explicit resolution: "1080p.UHD.BluRay"
         /// is a 1080p encode of a UHD disc.
         static let uhdWord = compile(#"\buhd\b"#)
-        static let explicitHD = compile(#"(?<![0-9])(1080p|1080i|720p)\b"#)
+        static let explicitHD = compile(#"(?<![0-9])(1440p|1080p|1080i|720p)\b"#)
+        /// 1440p, which AIOStreams prints as "1440P", and "2K".
+        static let qhd = compile(#"((?<![0-9])1440p\b|\b2k\b)"#)
         static let fhd = compile(#"\bfhd\b"#)
         static let lowResolution = compile(#"(480p|576p|\bsd\b)"#)
         static let dvd = compile(#"\b(dvd ?rip|dvd5|dvd9|dvd)\b"#)
@@ -95,12 +97,15 @@ public struct StreamTraits: Hashable, Sendable {
             resolutionTag = "4K"
         } else {
             let fhd = matches(Pattern.fhd)
-            if lower.contains("1080p") || lower.contains("1080i") || fhd { resolution = "1080p" }
+            let qhd = matches(Pattern.qhd)
+            if qhd { resolution = "1440p" }
+            else if lower.contains("1080p") || lower.contains("1080i") || fhd { resolution = "1080p" }
             else if lower.contains("720p") { resolution = "720p" }
             else if matches(Pattern.lowResolution) { resolution = "480p" }
             else { resolution = nil }
 
             if let tag = Pattern.tags.first(where: { matches($0.1) }) { resolutionTag = tag.0 }
+            else if qhd { resolutionTag = "1440p" }
             else if fhd { resolutionTag = "1080p" }
             else if matches(Pattern.dvd) { resolutionTag = "480p" }
             else if matches(Pattern.sd) { resolutionTag = "SD" }
@@ -183,8 +188,8 @@ public struct StreamTraits: Hashable, Sendable {
         }
         if isDolbyVision { s += 35 }
         if isHDR10Plus { s += 30 } else if isHDR { s += 25 }
-        if hasAtmos { s += 20 }
-        if hasDDP { s += 15 } else if hasTrueHD { s += 10 } else if hasDTS { s += 8 }
+        s += audioScore
+        if hasDTS && !hasTrueHD && !hasDDP { s += Self.dtsScore }
         if !isCached, let seeds = seeders {
             if seeds == 0 { s -= 300 } else if seeds >= 20 { s += 20 } else if seeds >= 5 { s += 10 }
         }
@@ -192,7 +197,9 @@ public struct StreamTraits: Hashable, Sendable {
             let gb = Double(size) / 1_073_741_824
             let range: ClosedRange<Double>
             switch res {
-            case "2160p": range = 8...60
+            // 70, not 60: remuxes up to the 65 GB AIOStreams cap are normal.
+            case "2160p": range = 8...70
+            case "1440p": range = 3...25
             case "1080p": range = 2...15
             case "720p": range = 0.7...6
             default: range = 0.2...3
@@ -201,12 +208,32 @@ public struct StreamTraits: Hashable, Sendable {
         }
         return s
     }
+
+    /// The audio part of `sourceScore`, in `AudioTrackRank`'s order:
+    /// TrueHD Atmos > E-AC-3 Atmos > TrueHD > E-AC-3 > everything else.
+    /// DTS sits below E-AC-3: the Arc can't take it, so Glass converts it.
+    /// Atmos belongs to TrueHD when the release names TrueHD, else to E-AC-3;
+    /// "Atmos" with neither codec named sits between E-AC-3 Atmos and TrueHD.
+    public var audioScore: Int {
+        if hasAtmos {
+            if hasTrueHD { return 40 }
+            if hasDDP { return 30 }
+            return 25
+        }
+        if hasTrueHD { return 20 }
+        if hasDDP { return 10 }
+        return 0
+    }
+
+    /// DTS-only audio (DTS, DTS-HD MA, DTS:X): above plain AAC/AC-3, below E-AC-3.
+    static let dtsScore = 5
 }
 
 extension StreamTraits {
     public static func resolutionValue(_ r: String?) -> Int {
         switch r {
         case "2160p": return 2160
+        case "1440p": return 1440
         case "1080p": return 1080
         case "720p": return 720
         case "480p": return 480

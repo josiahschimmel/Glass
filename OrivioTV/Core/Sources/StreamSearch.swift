@@ -315,7 +315,7 @@ enum SourceFilters {
                 return SourceGroup(addonName: name, tiers: [SourceTier(label: "", entries: Array(sorted.prefix(40)))])
             }
             var tierOrder = StreamScoring.resolutionOrder + ["Other"]
-            if PerformanceProfile.isLowPower { tierOrder = ["1080p", "720p", "2160p", "480p", "Other"] }
+            if PerformanceProfile.isLowPower { tierOrder = ["1080p", "720p", "1440p", "2160p", "480p", "Other"] }
             let buckets = Dictionary(grouping: list) { $0.resolutionLabel ?? "Other" }
             let tiers = tierOrder.compactMap { label -> SourceTier? in
                 guard let bucket = buckets[label] else { return nil }
