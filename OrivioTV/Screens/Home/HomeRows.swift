@@ -14,6 +14,7 @@ struct FocusRow<Item: Identifiable, Card: View>: View where Item.ID == String {
     let items: [Item]
     var spacing: CGFloat = 36
     var verticalPadding: CGFloat = 40
+    var onFocusLost: (() -> Void)? = nil
     var onFocus: ((Item, Int) -> Void)? = nil
     @ViewBuilder let card: (Item, Int) -> Card
 
@@ -106,7 +107,10 @@ struct FocusRow<Item: Identifiable, Card: View>: View where Item.ID == String {
             #endif
             frames.focused = id
             if let id { frames.held = id }
-            guard let id, let i = items.firstIndex(where: { $0.id == id }) else { return }
+            guard let id, let i = items.firstIndex(where: { $0.id == id }) else {
+                onFocusLost?()
+                return
+            }
             focusRouter.noteFocus(tab: tab, rowID: rowKey, index: i)
             focusRouter.focusedMidX = frames.all[id]?.midX
             focusRouter.focusedFrame = frames.all[id]
@@ -141,14 +145,30 @@ struct ContinueWatchingRow: View {
     @EnvironmentObject private var watched: WatchedStore
     @EnvironmentObject private var progress: ProgressStore
 
-    private func resumeIfEligible(_ item: ContinueWatchingItem) {
+    @State private var focusedID: String?
+    @State private var preview: StreamSearch?
+
+    private func clearPreview() {
+        preview?.cancel()
+        preview = nil
+        focusedID = nil
+    }
+
+    private func resumeIfEligible(_ item: ContinueWatchingItem, fromStart: Bool = false) {
         guard item.allowsActions(watched: watched, progress: progress) else { return }
-        PlayActions(router: router).resume(item)
+        let handoff = preview?.handoff(meta: item.meta, video: item.video)
+        if handoff != nil { preview = nil }
+        clearPreview()
+        PlayActions(router: router).resume(item, fromStart: fromStart, handoff: handoff)
     }
 
     var body: some View {
+        let target = items.first { $0.id == focusedID }
         FocusRow(rowKey: "cw", title: "Continue Watching", items: items, spacing: 40,
+                 onFocusLost: clearPreview,
                  onFocus: { item, _ in
+                     clearPreview()
+                     focusedID = item.id
                      focus.focusedItem = item.meta
                      focus.focusedRowKey = "cw"
                      if !focus.inRows { withAnimation(Motion.pageScroll) { focus.inRows = true } }
@@ -168,8 +188,21 @@ struct ContinueWatchingRow: View {
             .modifier(ContinueWatchingHoldMenu(item: item,
                                                onPlayManually: { actions.playManually(item.meta, video: item.video) },
                                                onDetails: { actions.openDetail(item.meta) },
-                                               onStartOver: { actions.resume(item, fromStart: true) }))
+                                               onStartOver: { resumeIfEligible(item, fromStart: true) }))
         }
+        .task(id: target) { @MainActor in
+            guard !Task.isCancelled else { return }
+            preview?.cancel()
+            preview = nil
+            guard let target else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled, focusedID == target.id,
+                  target.allowsActions(watched: watched, progress: progress) else { return }
+            let search = StreamSearch(meta: target.meta, video: target.video)
+            preview = search
+            search.start()
+        }
+        .onDisappear(perform: clearPreview)
     }
 }
 

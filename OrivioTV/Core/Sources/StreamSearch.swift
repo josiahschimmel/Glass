@@ -37,7 +37,15 @@ final class StreamSearch: ObservableObject {
     typealias Handoff = StreamSearchHandoff<Key, StreamSearch>
     private var startedKey: Key?
     private(set) var startedAt = ContinuousClock.now
-    var activeKey: Key? { task != nil && !isComplete ? startedKey : nil }
+    private var completedAt: ContinuousClock.Instant?
+    private var activeKey: Key? { task == nil ? nil : startedKey }
+
+    /// Detach the preview callback before handing ownership to a navigation route.
+    func handoff(meta: MetaItem, video: MetaVideo?) -> Handoff? {
+        guard let key = activeKey, key == Self.key(meta: meta, video: video) else { return nil }
+        onEntries = nil
+        return Handoff(key: key, search: self)
+    }
 
     static func key(meta: MetaItem, video: MetaVideo?) -> Key {
         let stores = AppStores.shared
@@ -51,7 +59,9 @@ final class StreamSearch: ObservableObject {
     static func forSources(_ request: StreamsRequest) -> StreamSearch {
         if let handoff = request.handoff,
            let search = handoff.take(matching: key(meta: request.meta, video: request.video),
-                                     activeKey: { $0.activeKey }) {
+                                     activeKey: { $0.activeKey },
+                                     completedAge: { $0.completedAt?.duration(to: .now) },
+                                     usable: { !$0.entries.isEmpty }) {
             return search
         }
         return StreamSearch(meta: request.meta, video: request.video)
@@ -100,6 +110,7 @@ final class StreamSearch: ObservableObject {
         entries = []
         states = []
         skipped = []
+        completedAt = nil
         isComplete = false
         cachedList = nil
         let key = Self.key(meta: meta, video: video)
@@ -149,6 +160,7 @@ final class StreamSearch: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.trace?.mark("search complete")
+            self.completedAt = .now
             self.isComplete = true
             self.onProgress?()
         }

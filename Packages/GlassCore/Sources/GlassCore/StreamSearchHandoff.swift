@@ -25,11 +25,10 @@ public struct StreamSearchKey<Provider: Equatable>: Equatable {
     }
 }
 
-/// A navigation route can claim a running producer once. The route never
-/// keeps the producer or its completed links alive. Identity stays stable
-/// when SwiftUI copies the route or hashes it after a claim.
+/// Keep the producer alive across navigation, including after it finishes.
+/// Claiming the route consumes it even if the lookup or freshness check fails.
 public final class StreamSearchHandoff<Key: Equatable, Search: AnyObject>: Hashable {
-    private weak var search: Search?
+    private var search: Search?
     private let key: Key
 
     public init(key: Key, search: Search) {
@@ -38,9 +37,14 @@ public final class StreamSearchHandoff<Key: Equatable, Search: AnyObject>: Hasha
     }
 
     @MainActor
-    public func take(matching requested: Key, activeKey: (Search) -> Key?) -> Search? {
+    public func take(matching requested: Key, activeKey: (Search) -> Key?,
+                     completedAge: (Search) -> Duration? = { _ in nil },
+                     usable: (Search) -> Bool = { _ in true }) -> Search? {
         defer { self.search = nil }
         guard requested == key, let search, activeKey(search) == key else { return nil }
+        if let age = completedAge(search) {
+            guard UpNextPrefetch.canReuse(age: age, complete: true, usable: usable(search)) else { return nil }
+        }
         return search
     }
 

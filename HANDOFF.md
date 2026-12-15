@@ -21,6 +21,10 @@ Local Swift 6.1.2 on Linux passed all 103 GlassCore tests. Isolated Swift checks
 
 [PR #18](https://github.com/josiahschimmel/Glass/pull/18) merged as [`637e37f`](https://github.com/josiahschimmel/Glass/commit/637e37f68d6ce220f4c01ec85522a91286898dc7). [Main CI](https://github.com/josiahschimmel/Glass/actions/runs/49162094821) passed both jobs and uploaded the unsigned IPA. Items 6–12 are proposals only. Glass line numbers refer to that commit. **AE** refers to [AetherEngine 7.82.0](https://github.com/superuser404notfound/AetherEngine/tree/422784f7f1309129537f307decddb29acb093062).
 
+### `codex/play-start` · based on `cf2a514`
+
+Sources can claim a running search or a usable result completed less than 30 minutes ago, once and only for an exact target match. Continue Watching starts a lookup after 700 ms of settled focus and cancels unclaimed work on focus loss. Ranking and auto-selection are unchanged. On Apple TV, check fast focus moves, resume, Start Over and switching episodes while a preview is loading.
+
 ### `codex/remove-simkl-mdblist` · based on `cf2a514`
 
 Removed SIMKL and MDBList services, stores and UI. Old settings and backups ignore retired fields. Account v2 preserves those two opaque fields for older readers. Verify Trakt, TMDB, account sync and importing an older backup on tvOS.

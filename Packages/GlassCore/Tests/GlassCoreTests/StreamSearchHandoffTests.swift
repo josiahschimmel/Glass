@@ -49,7 +49,7 @@ final class StreamSearchHandoffTests: XCTestCase {
     }
 
     @MainActor
-    func testCompletionCancellationOrReplacementDuringNavigation() async {
+    func testCancellationOrReplacementDuringNavigation() async {
         let target = key()
         let search = Search(target)
         let route = StreamSearchHandoff(key: target, search: search)
@@ -63,13 +63,37 @@ final class StreamSearchHandoffTests: XCTestCase {
     }
 
     @MainActor
-    func testRouteDoesNotRetainSearchResults() async {
+    func testCompletedResultSurvivesNavigationUntilClaim() async {
         let target = key()
         var search: Search? = Search(target)
         weak var observed = search
         let route = StreamSearchHandoff(key: target, search: search!)
         search = nil
-        XCTAssertNil(observed)
+        XCTAssertNotNil(observed)
+        var claimed = route.take(matching: target, activeKey: \.activeKey,
+                                 completedAge: { _ in .milliseconds(1_799_999) })
+        XCTAssertTrue(claimed === observed)
         XCTAssertNil(route.take(matching: target, activeKey: \.activeKey))
+        claimed = nil
+        XCTAssertNil(observed)
+    }
+
+    @MainActor
+    func testStaleEmptyOrMismatchedCompletionRequiresNewLookup() async {
+        let target = key()
+        for (requested, seconds, usable) in [(target, 1800, true), (target, 2000, true),
+                                               (target, 5, false), (key(episode: 2), 5, true)] {
+            let route = StreamSearchHandoff(key: target, search: Search(target))
+            XCTAssertNil(route.take(matching: requested, activeKey: \.activeKey,
+                                    completedAge: { _ in .seconds(seconds) }, usable: { _ in usable }))
+        }
+    }
+
+    @MainActor
+    func testRunningProducerCanBeClaimedBeforeFirstBatch() async {
+        let target = key()
+        let route = StreamSearchHandoff(key: target, search: Search(target))
+        XCTAssertNotNil(route.take(matching: target, activeKey: \.activeKey,
+                                   completedAge: { _ in nil }, usable: { _ in false }))
     }
 }
