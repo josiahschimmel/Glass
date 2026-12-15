@@ -2,14 +2,26 @@ import SwiftUI
 import GlassCore
 
 /// Box-style grid keyboard on the left, live Movie/TV results on the right.
-/// The session waits 300 ms, skips queries under 2 characters, cancels the
-/// request still in flight, and keeps an in-memory cache for this visit.
+/// The session waits 300 ms, skips queries under 2 characters, drops answers
+/// to an older query, and caches answered (never failed) queries for this
+/// visit. TMDB answers when a key is set; Cinemeta is the only fallback.
 @MainActor
 final class SearchModel: ObservableObject {
+    enum Phase: Equatable {
+        /// Under 2 characters: Trending.
+        case idle
+        /// A query of 2+ characters is waiting for its answer.
+        case searching
+        /// `movies` / `shows` hold the answer (possibly empty: "No results").
+        case results
+        /// No source answered: offer a retry, never "No results".
+        case failed
+    }
+
     @Published var query = ""
     @Published private(set) var movies: [MetaItem] = []
     @Published private(set) var shows: [MetaItem] = []
-    @Published private(set) var searching = false
+    @Published private(set) var phase: Phase = .idle
     @Published private(set) var searchedQuery = ""
     @Published private(set) var trending: [MetaItem] = []
 
@@ -22,36 +34,39 @@ final class SearchModel: ObservableObject {
     }
 
     func queryChanged() {
-        let normalized = PredictiveSearchSession.normalize(query)
-        if normalized.count < PredictiveSearchSession.minimumCharacters {
-            movies = []
-            shows = []
-            searching = false
-            searchedQuery = ""
-        } else if normalized != searchedQuery {
-            searching = true
-            movies = []
-            shows = []
-        }
         session.submit(query) { [weak self] delivery in
             self?.apply(delivery)
         }
     }
+
+    /// "Try Again" after a failed search: failures are never cached, so this asks the network again.
+    func retry() { queryChanged() }
 
     private func apply(_ delivery: SearchDelivery) {
         switch delivery.source {
         case .tooShort:
             movies = []
             shows = []
-            searching = false
             searchedQuery = ""
+            phase = .idle
+        case .pending:
+            movies = []
+            shows = []
+            searchedQuery = delivery.query
+            phase = .searching
+        case .failed:
+            movies = []
+            shows = []
+            searchedQuery = delivery.query
+            phase = .failed
         case .cached, .fresh:
             var movies: [MetaItem] = []
             var shows: [MetaItem] = []
             var seen = Set<String>()
-            let sorted = delivery.hits.sorted { a, b in
-                (a.title.lowercased() == delivery.query) && (b.title.lowercased() != delivery.query)
-            }
+            let sorted = delivery.hits.enumerated().sorted { a, b in
+                let ea = a.element.title.lowercased() == delivery.query, eb = b.element.title.lowercased() == delivery.query
+                return ea != eb ? ea : a.offset < b.offset
+            }.map(\.element)
             for hit in sorted where seen.insert(hit.id).inserted {
                 let item = MetaItem(id: hit.id, type: hit.kind, name: hit.title, poster: hit.poster, background: hit.background)
                 if hit.kind == "movie" { movies.append(item) } else { shows.append(item) }
@@ -59,30 +74,36 @@ final class SearchModel: ObservableObject {
             self.movies = movies
             self.shows = shows
             searchedQuery = delivery.query
-            searching = false
+            phase = .results
         }
     }
 
-    private static func fetch(_ query: String) async -> [SearchHit] {
-        let catalogs = AppStores.shared.addons.searchCatalogs
-        let banners = AppStores.shared.home.value.posterBanners
-        return await withTaskGroup(of: [SearchHit].self) { group in
-            for (addon, cat) in catalogs {
-                group.addTask {
-                    let items = (try? await AddonClient.catalog(addon, type: cat.type, id: cat.id, extras: ["search": query], timeout: 15)) ?? []
-                    return items.compactMap { item -> SearchHit? in
-                        let kind: String
-                        if item.type == "movie" { kind = "movie" }
-                        else if item.type == "series" || item.type == "anime" { kind = "series" }
-                        else { return nil }
-                        let posted = item.withPoster(banners: banners)
-                        return SearchHit(id: item.id, title: item.name, kind: kind, poster: posted.poster, background: item.background)
-                    }
-                }
-            }
-            var hits: [SearchHit] = []
-            for await batch in group { hits.append(contentsOf: batch) }
-            return hits
+    /// TMDB (6 s), then Cinemeta only. The old version fanned out to every
+    /// add-on search catalog, waited for all of them (15 s each), and turned
+    /// failures into an empty, cached "No results".
+    private static func fetch(_ query: String) async -> SearchFetchResult {
+        let stores = AppStores.shared
+        let banners = stores.home.value.posterBanners
+        let cinemetaBase = stores.addons.enabled.first(where: \.isCinemeta)?.baseURL ?? AddonClient.cinemetaBase
+        var tmdb: SearchSourceChain.Source?
+        if stores.tmdb.value.isUsable {
+            tmdb = { q in hits(try await TMDBService.searchTitles(q), banners: banners) }
+        }
+        let outcome = await SearchSourceChain.run(query: query, primary: tmdb, fallback: { q in
+            hits(try await AddonClient.cinemetaSearch(q, base: cinemetaBase), banners: banners)
+        })
+        PlayerProbe.event("search", "chars=\(query.count) " + outcome.logLine)
+        return outcome.result
+    }
+
+    private nonisolated static func hits(_ items: [MetaItem], banners: Bool) -> [SearchHit] {
+        items.compactMap { item -> SearchHit? in
+            let kind: String
+            if item.type == "movie" { kind = "movie" }
+            else if item.type == "series" || item.type == "anime" { kind = "series" }
+            else { return nil }
+            let posted = item.withPoster(banners: banners)
+            return SearchHit(id: item.id, title: item.name, kind: kind, poster: posted.poster, background: item.background)
         }
     }
 
@@ -204,20 +225,26 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var results: some View {
-        if model.searchedQuery.isEmpty {
+        switch model.phase {
+        case .idle:
             posterGrid(title: "Trending", items: model.trending, empty: "Type at least 2 letters")
-        } else if model.searching && model.movies.isEmpty && model.shows.isEmpty {
+        case .searching:
             VStack(spacing: 18) {
                 ProgressView()
                 Text("Searching").font(.system(size: 28, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
+        case .failed:
+            OrivioEmptyState(icon: "wifi.exclamationmark", title: "Couldn't reach search, try again",
+                             actionTitle: "Try Again") { model.retry() }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 80)
+        case .results:
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 36) {
                     if !model.movies.isEmpty { posterGrid(title: "Movies", items: model.movies, empty: nil) }
                     if !model.shows.isEmpty { posterGrid(title: "TV", items: model.shows, empty: nil) }
-                    if !model.searching && model.movies.isEmpty && model.shows.isEmpty {
+                    if model.movies.isEmpty && model.shows.isEmpty {
                         OrivioEmptyState(icon: "magnifyingglass", title: "No results", message: "Nothing matched “\(model.searchedQuery)”.")
                             .frame(maxWidth: .infinity)
                             .padding(.top, 80)

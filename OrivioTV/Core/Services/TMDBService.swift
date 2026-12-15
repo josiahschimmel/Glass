@@ -347,6 +347,53 @@ enum TMDBService {
         return (d[key] as? [[String: Any]])?.compactMap { metaFromResult($0, defaultTV: tv) } ?? []
     }
 
+    // MARK: Search tab
+
+    /// Movie and TV title search for the Search tab. Throws when TMDB can't
+    /// answer (no key, network, HTTP error) so Search can fall back to
+    /// Cinemeta; an empty array is a real "no results".
+    static func searchTitles(_ query: String) async throws -> [MetaItem] {
+        async let movies = call("/search/movie", ["query": query, "include_adult": "false"])
+        async let shows = call("/search/tv", ["query": query, "include_adult": "false"])
+        let (m, t) = try await (movies, shows)
+        let ms = (m["results"] as? [[String: Any]] ?? []).prefix(20).compactMap { metaFromResult($0, defaultTV: false) }
+        let ts = (t["results"] as? [[String: Any]] ?? []).prefix(20).compactMap { metaFromResult($0, defaultTV: true) }
+        return await withIMDbIDs(Array(ms) + Array(ts))
+    }
+
+    /// Swaps `tmdb:` ids for IMDb ids (what add-ons answer streams for), all
+    /// lookups at once and for at most `limit`. Anything still unresolved
+    /// keeps its `tmdb:` id, which Detail and Sources resolve on open.
+    static func withIMDbIDs(_ items: [MetaItem], within limit: Duration = .seconds(2)) async -> [MetaItem] {
+        let pending = items.enumerated().compactMap { i, m in m.tmdbID.map { (i, $0, m.isSeries) } }
+        guard !pending.isEmpty else { return items }
+        var found: [Int: String] = [:]
+        await withTaskGroup(of: (Int, String?)?.self) { group in
+            for (i, tid, tv) in pending {
+                group.addTask { (i, await imdbID(tmdbID: tid, isTV: tv)) }
+            }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return nil
+            }
+            var remaining = pending.count
+            for await next in group {
+                guard let next else { break }   // the deadline fired first
+                let (i, imdb) = next
+                if let imdb, imdb.hasPrefix("tt") { found[i] = imdb }
+                remaining -= 1
+                if remaining == 0 { break }
+            }
+            group.cancelAll()
+        }
+        return items.enumerated().map { i, m in
+            guard let imdb = found[i] else { return m }
+            var copy = m
+            copy.id = imdb
+            return copy
+        }
+    }
+
     static func searchPeople(_ query: String) async -> [TMDBPerson] {
         guard let d = try? await call("/search/person", ["query": query]) else { return [] }
         return (d["results"] as? [[String: Any]])?.prefix(12).compactMap { r in
