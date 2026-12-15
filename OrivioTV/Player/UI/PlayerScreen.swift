@@ -51,8 +51,8 @@ struct PlayerScreen: View {
             // 2. Video view.
             VideoHost(engineView: vm.engine?.view, vm: vm)
             // 3. Subtitles.
-            SubtitleLayer(parts: vm.subtitles.parts, settings: playerSettings.value,
-                          bottomInset: 84 + (vm.overlay.transportVisible ? 240 : 0))
+            SubtitleOverlay(subtitles: vm.subtitles, settings: playerSettings.value,
+                            bottomInset: 84 + (vm.overlay.transportVisible ? 240 : 0))
                 .allowsHitTesting(false)
             // 5. Remote catchers + the invisible focusable catcher button.
             RemoteInputLayer(vm: vm).allowsHitTesting(false)
@@ -228,6 +228,22 @@ struct VideoHost: UIViewRepresentable {
     let engineView: UIView?
     @ObservedObject var vm: PlayerViewModel
 
+    /// What was last applied to the engine view (P7): the gravity and the
+    /// transform are set again only when one of these changes, not on every
+    /// body pass.
+    struct Applied: Equatable {
+        var view: ObjectIdentifier
+        var zoom: VideoScaling
+        var aspect: AspectChoice
+        var shift: VerticalShift
+        var natural: CGSize
+        var bounds: CGSize
+    }
+
+    final class Coordinator { var applied: Applied? }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> UIView {
         let v = UIView()
         v.backgroundColor = .black
@@ -248,13 +264,18 @@ struct VideoHost: UIViewRepresentable {
         } else if engineView == nil {
             host.subviews.forEach { $0.removeFromSuperview() }
         }
-        guard let ev = engineView else { return }
+        guard let ev = engineView else { context.coordinator.applied = nil; return }
+        let natural = vm.engine?.naturalSize ?? .zero
+        let state = Applied(view: ObjectIdentifier(ev), zoom: vm.zoom, aspect: vm.aspect, shift: vm.shift,
+                            natural: natural, bounds: host.bounds.size)
+        guard state != context.coordinator.applied else { return }
+        context.coordinator.applied = state
         switch vm.zoom {
         case .normal: vm.engine?.setContentMode(.scaleAspectFit)
         case .crop: vm.engine?.setContentMode(.scaleAspectFill)
         case .stretch: vm.engine?.setContentMode(.scaleToFill)
         }
-        ev.transform = transform(natural: vm.engine?.naturalSize ?? .zero, bounds: host.bounds.size)
+        ev.transform = transform(natural: natural, bounds: host.bounds.size)
     }
 
     private func transform(natural: CGSize, bounds: CGSize) -> CGAffineTransform {

@@ -352,7 +352,10 @@ final class PlayerViewModel: ObservableObject {
         if abs(t - currentTime) > 0.05 { currentTime = t }
         let d = e.duration
         if d > 0, abs(d - duration) > 0.5 { duration = d }
-        bufferedTime = e.bufferedTime
+        // P7: only a visible change. Publishing every 0.25 s re-ran the whole
+        // PlayerScreen body and VideoHost all session, paused included.
+        let buffered = e.bufferedTime
+        if abs(buffered - bufferedTime) >= 1 { bufferedTime = buffered }
         if t > sessionFloor, firstFrameShown { sessionFloor = max(sessionFloor, min(t, duration)) }
         subtitles.tick(time: t)
         if firstFrameShown { subtitles.autoPickIfNeeded(settings: settings.value) }
