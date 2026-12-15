@@ -59,6 +59,10 @@ final class TraktStore: ObservableObject, ProfileScoped {
 
 enum TraktService {
     static let base = "https://api.trakt.tv"
+    /// Every OAuth route (device code, device token, token refresh) lives on
+    /// auth.trakt.tv; Trakt enforces it from February 1, 2027. Everything else
+    /// stays on api.trakt.tv.
+    static let authBase = "https://auth.trakt.tv"
     static var clientID: String { Secrets.traktClientID }
     static var isConfigured: Bool { !clientID.isEmpty }
 
@@ -124,7 +128,8 @@ enum TraktService {
 
     @discardableResult
     static func request(_ path: String, method: String = "GET", body: Any? = nil, auth: Bool = true) async throws -> (Any, HTTPURLResponse) {
-        guard isConfigured, let url = URL(string: base + path) else { throw HTTPError.other("Trakt not configured") }
+        let host = path.hasPrefix("/oauth/") ? authBase : base
+        guard isConfigured, let url = URL(string: host + path) else { throw HTTPError.other("Trakt not configured") }
         var tok: String?
         if auth {
             tok = await token()
@@ -161,9 +166,10 @@ enum TraktService {
         while Date() < info.expiresAt {
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: UInt64(info.interval * 1_000_000_000))
-            guard let url = URL(string: base + "/oauth/device/token") else { throw HTTPError.badURL("") }
-            let body = try JSONSerialization.data(withJSONObject: ["code": info.deviceCode, "client_id": clientID,
-                                                                    "client_secret": Secrets.traktClientSecret])
+            guard let url = URL(string: authBase + "/oauth/device/token") else { throw HTTPError.badURL("") }
+            var fields: [String: Any] = ["code": info.deviceCode, "client_id": clientID]
+            addClientSecret(to: &fields)
+            let body = try JSONSerialization.data(withJSONObject: fields)
             let req = HTTP.request(url, method: "POST", headers: headers(nil), body: body, fresh: true)
             let (data, resp) = try await HTTP.ephemeral.data(for: req)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -173,6 +179,13 @@ enum TraktService {
             if [404, 409, 410, 418].contains(status) { throw HTTPError.other("The code expired or was denied.") }
         }
         throw HTTPError.other("The code expired.")
+    }
+
+    /// Trakt no longer issues a client secret to new apps; send one only when
+    /// this build has it, and leave the key out otherwise.
+    private static func addClientSecret(to fields: inout [String: Any]) {
+        let secret = Secrets.traktClientSecret
+        if !secret.isEmpty { fields["client_secret"] = secret }
     }
 
     private static func parseTokens(_ d: [String: Any]) -> TraktTokens? {
@@ -185,10 +198,11 @@ enum TraktService {
     /// Refreshes the access token. Network errors are retried twice (1 s, then
     /// 3 s apart); only a 400/401 from Trakt means the refresh token is dead.
     private static func refreshTokens(_ refresh: String) async -> RefreshResult {
-        guard let url = URL(string: base + "/oauth/token"),
-              let body = try? JSONSerialization.data(withJSONObject: [
-                  "refresh_token": refresh, "client_id": clientID, "client_secret": Secrets.traktClientSecret,
-                  "redirect_uri": "urn:ietf:wg:oauth:2.0:oob", "grant_type": "refresh_token"])
+        var fields: [String: Any] = ["refresh_token": refresh, "client_id": clientID,
+                                     "redirect_uri": "urn:ietf:wg:oauth:2.0:oob", "grant_type": "refresh_token"]
+        addClientSecret(to: &fields)
+        guard let url = URL(string: authBase + "/oauth/token"),
+              let body = try? JSONSerialization.data(withJSONObject: fields)
         else { return .failed(.transient) }
         let req = HTTP.request(url, method: "POST", headers: headers(nil), body: body, fresh: true)
         let delays: [UInt64] = [1, 3]
