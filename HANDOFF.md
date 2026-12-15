@@ -1,5 +1,14 @@
 # Glass v1 handoff
 
+## AetherEngine 7.83.1
+
+`codex/aetherengine-7.83.1`, stacked on `codex/source-polish`. Architect-approved: the exact pin in `Packages/GlassPlayback/Package.swift` moves from `7.83.0` to `7.83.1` ([`83ca751`](https://github.com/superuser404notfound/AetherEngine/tree/83ca75107dd41c6925bcefb479accccac3ded7d7), [release](https://github.com/superuser404notfound/AetherEngine/releases/tag/7.83.1)). LibTrueHD stays `3.2.1` (AetherEngine's own requirement is unchanged). `Package.resolved` is untouched. Build only after #35 passes device testing.
+
+- No API changes forced a fix: between the tags the only public change is `AetherEngine.version`. AetherEngine's `Package.swift` and trait names are unchanged.
+- PR #1282: after a seek onto cached video the producer restarts at the gap after the cached band, so playback no longer freezes about 50 s later or refetches the band.
+- AE#1284: on tvOS, a `pause` that arrives while paused during the Atmos silent stream's 60 s grace is performed as `play` and reaches `nowPlayingCommandInterceptor` as `.play`; Glass's handler already resumes on `.play` when paused.
+- AE#1281: a `#1281 subtitle decoder refused` diagnostic line (no behaviour change).
+
 ## Source polish (ranking, 1440p, subtitle dedupe, redaction, episode numbering)
 
 `codex/source-polish`, stacked on `codex/playback-start` (#35).
@@ -428,7 +437,7 @@ Update this file at the end of every step, including the new commit SHA.
 
 ### Step 3 — AetherEngine only
 
-- Local package `Packages/GlassPlayback` pins AetherEngine **exact `7.83.0`** with traits `.defaults`, `TrueHDObjectAudio`, and `DolbyVisionFelCurves`. It `@_exported import`s `AetherEngine`. The app does not link the `TrueHD` product.
+- Local package `Packages/GlassPlayback` pins AetherEngine **exact `7.83.1`** with traits `.defaults`, `TrueHDObjectAudio`, and `DolbyVisionFelCurves`. It `@_exported import`s `AetherEngine`. The app does not link the `TrueHD` product.
 - `OrivioTV/Player/Engine/AetherPlaybackEngine.swift` is the only `PlaybackEngine`. Movies and episodes use `PlayerScreen` with `isLive: false`.
 - Load options actually passed: `objectAudioRendering = .render(.l512)`, `foldsDolbyVisionFEL = true`, `dolbyVisionHandling = .automatic`, `panelPresentsDolbyVision = true`, `preferDualLayerDolbyVision = false`, `isLive`, `httpHeaders`.
 - Removed: `OrivioTV/ClassicPlayer/`, `OrivioTV/Player/Engine/KSEngine.swift`, `VLCEngine.swift`, `OrivioTV/Player/Engine/DV/`, `OrivioTV/Core/Services/ExternalPlayers.swift`, `Vendor/KSPlayer`, `Vendor/libdovi.xcframework`. Infuse / external-player settings and hold-menu actions are gone. `EnginePreference` cases stay so saved settings still decode; playback ignores them.

@@ -28,12 +28,12 @@ Pin these versions. Tags have no `v` prefix.
 
 | Package | Tag | Product | Role |
 |---|---|---|---|
-| [AetherEngine](https://github.com/superuser404notfound/AetherEngine) | `7.83.0` (`d32ebee2efa25a607039a3432cd42571bb85a8b8`) | `AetherEngine` | Demux, decode, HLS fMP4, AVPlayer / software host |
+| [AetherEngine](https://github.com/superuser404notfound/AetherEngine) | `7.83.1` (`83ca75107dd41c6925bcefb479accccac3ded7d7`) | `AetherEngine` | Demux, decode, HLS fMP4, AVPlayer / software host |
 | [LibTrueHD](https://github.com/superuser404notfound/LibTrueHD) | `3.2.1` (`75d2090039f09a52ac7bcc81e78fb2dafb1371af`) | `TrueHD` | TrueHD Atmos object decoder. Linked only when the `TrueHDObjectAudio` trait is on |
 
 Enable these package traits on the AetherEngine dependency. Both are off by
 default; without them the matching `LoadOptions` fields compile and do nothing.
-Glass turns them on in `Packages/GlassPlayback` (exact `7.83.0`) and links that
+Glass turns them on in `Packages/GlassPlayback` (exact `7.83.1`) and links that
 local product. The app does not link the `TrueHD` product itself.
 
 - `TrueHDObjectAudio` — links LibTrueHD and the bed regression.
@@ -82,7 +82,7 @@ Milestone 1 — core engine, rebrand, and the unsigned `.ipa` workflow:
 - `AGENTS.md` and `HANDOFF.md`.
 - Display name, bundle id prefix `com.josiahschimmel.glass`, schemes, and
   primary user-facing strings say Glass.
-- AetherEngine `7.83.0` + LibTrueHD `3.2.1` only, with the traits and load
+- AetherEngine `7.83.1` + LibTrueHD `3.2.1` only, with the traits and load
   options above for movies and episodes.
 - GitHub Actions `runs-on: xcode-27` builds an unsigned Release tvOS `.ipa`
   (`CODE_SIGNING_ALLOWED=NO`) and uploads `Glass-tvOS-unsigned.ipa`.
@@ -124,7 +124,7 @@ sources still live in the `OrivioTV/` directory.
 - After each milestone step, commit and push to the branch `HANDOFF.md` names,
   then update `HANDOFF.md` with the files and the commit SHA.
 - Inspect the real AetherEngine / LibTrueHD tag before writing a new call.
-  SwiftPM trait and symbol names in this file were read from tag `7.83.0`
+  SwiftPM trait and symbol names in this file were read from tag `7.83.1`
   and tag `3.2.1`, not from memory.
 - Do not commit `NuvioTV/Secrets.swift` or any provider key.
 - Keep commits atomic: one step, one subject, a body that says why.
