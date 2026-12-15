@@ -169,7 +169,7 @@ final class DetailModel: ObservableObject {
             guard let self, let search else { return }
             let settings = AppStores.shared.player.value
             let filtered = SourceFilters.apply(search.entries, settings: settings)
-            self.previewSources = SourceRanking.preview(filtered, score: \.sourceScore)
+            self.previewSources = settings.sourceRanking.preview(filtered)
             var badges: [String] = []
             if search.entries.contains(where: { $0.resolutionLabel == "2160p" }) { badges.append("4K") }
             if search.entries.contains(where: { $0.traits.isDolbyVision }) { badges.append("Dolby Vision") }

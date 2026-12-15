@@ -199,18 +199,86 @@ public struct StreamTraits: Hashable, Sendable {
     }
 }
 
-public enum SourceRanking {
-    /// Keep only the three displayed links. Strict comparison places a new
-    /// tie behind earlier arrivals, including at the cutoff.
-    public static func preview<Entry>(_ entries: [Entry], score: KeyPath<Entry, Int>) -> [Entry] {
-        var best: [Entry] = []
-        for entry in entries {
-            let value = entry[keyPath: score]
-            let index = best.firstIndex { $0[keyPath: score] < value } ?? best.count
-            guard index < 3 else { continue }
-            if best.count == 3 { best.removeLast() }
-            best.insert(entry, at: index)
+extension StreamTraits {
+    public static func resolutionValue(_ r: String?) -> Int {
+        switch r {
+        case "2160p": return 2160
+        case "1080p": return 1080
+        case "720p": return 720
+        case "480p": return 480
+        default: return 0
         }
-        return best
+    }
+
+    /// Keep untagged releases when a minimum resolution is configured.
+    public func passesLinkFilters(isTorrent: Bool, minimumResolution: String?, hideAV1: Bool,
+                                  hdrOnly: Bool, dolbyVisionOnly: Bool, cachedOnly: Bool) -> Bool {
+        if let sizeBytes, sizeBytes > 0, sizeBytes < 250 * 1_048_576 { return false }
+        if let minimumResolution, let resolution,
+           Self.resolutionValue(resolution) < Self.resolutionValue(minimumResolution) { return false }
+        if hideAV1 && isAV1 { return false }
+        if hdrOnly && !isHDR { return false }
+        if dolbyVisionOnly && !isDolbyVision { return false }
+        return !(cachedOnly && isTorrent && !isCached)
+    }
+}
+
+/// Supply the add-on rank to use provider order instead of Glass's score.
+/// Read the selected key once per entry, and break ties by input position.
+public struct SourceRanking<Entry> {
+    private let key: KeyPath<Entry, Int>
+    private let ascending: Bool
+    private typealias RankedIndex = (index: Int, value: Int)
+
+    public init(score: KeyPath<Entry, Int>, addonRank: KeyPath<Entry, Int>? = nil) {
+        key = addonRank ?? score
+        ascending = addonRank != nil
+    }
+
+    private func precedes(_ lhs: RankedIndex, _ rhs: RankedIndex) -> Bool {
+        if lhs.value == rhs.value { return lhs.index < rhs.index }
+        return ascending ? lhs.value < rhs.value : lhs.value > rhs.value
+    }
+
+    public func ordered(_ entries: [Entry]) -> [Entry] {
+        let keys = entries.indices.map { (index: $0, value: entries[$0][keyPath: key]) }
+        return keys.sorted(by: precedes).map { entries[$0.index] }
+    }
+
+    public func best(_ entries: [Entry]) -> Entry? {
+        let keys = entries.indices.lazy.map { (index: $0, value: entries[$0][keyPath: key]) }
+        return keys.min(by: precedes).map { entries[$0.index] }
+    }
+
+    /// Keep the Detail preview linear, with room for only three candidates.
+    public func preview(_ entries: [Entry]) -> [Entry] {
+        var best: [RankedIndex] = []
+        for index in entries.indices {
+            let candidate = (index: index, value: entries[index][keyPath: key])
+            let slot = best.firstIndex { precedes(candidate, $0) } ?? best.count
+            guard slot < 3 else { continue }
+            if best.count == 3 { best.removeLast() }
+            best.insert(candidate, at: slot)
+        }
+        return best.map { entries[$0.index] }
+    }
+}
+
+extension SourceRanking where Entry: Identifiable {
+    /// Four groups of ready links followed by the same four groups of uncached torrents.
+    /// With no known resolution to match, only provider affinity affects the group.
+    public func failover(after current: Entry, in entries: [Entry], addon: KeyPath<Entry, String>,
+                         resolution: KeyPath<Entry, String?>, isUncachedTorrent: (Entry) -> Bool,
+                         excluding: (Entry) -> Bool) -> [Entry] {
+        let provider = current[keyPath: addon]
+        let quality = current[keyPath: resolution]
+        var groups = Array(repeating: [Entry](), count: 8)
+        for entry in entries where entry.id != current.id && !excluding(entry) {
+            let sameAddon = entry[keyPath: addon] == provider
+            let sameResolution = quality != nil && entry[keyPath: resolution] == quality
+            let group = (isUncachedTorrent(entry) ? 4 : 0) + (sameAddon ? 0 : 2) + (sameResolution ? 0 : 1)
+            groups[group].append(entry)
+        }
+        return groups.flatMap { ordered($0) }
     }
 }

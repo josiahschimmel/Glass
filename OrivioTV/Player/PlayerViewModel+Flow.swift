@@ -180,12 +180,12 @@ extension PlayerViewModel {
             let bounded = pool.filter { allowed.contains($0.sourceAddonName) }
             if !bounded.isEmpty { pool = bounded }
         }
-        let byScore = pool.sorted { $0.sourceScore > $1.sourceScore }
-        guard settings.value.keepSameSourceForNext else { return byScore }
+        let ranked = settings.value.sourceRanking.ordered(pool)
+        guard settings.value.keepSameSourceForNext else { return ranked }
         let group = entry.stream.behaviorHints?.bingeGroup
-        let sameGroup = group.map { g in byScore.filter { $0.stream.behaviorHints?.bingeGroup == g } } ?? []
-        let sameAddon = byScore.filter { $0.sourceAddonName == entry.sourceAddonName && !sameGroup.contains($0) }
-        let rest = byScore.filter { !sameGroup.contains($0) && !sameAddon.contains($0) }
+        let sameGroup = group.map { g in ranked.filter { $0.stream.behaviorHints?.bingeGroup == g } } ?? []
+        let sameAddon = ranked.filter { $0.sourceAddonName == entry.sourceAddonName && !sameGroup.contains($0) }
+        let rest = ranked.filter { !sameGroup.contains($0) && !sameAddon.contains($0) }
         return sameGroup + sameAddon + rest
     }
 
@@ -248,10 +248,15 @@ extension PlayerViewModel {
             playPauseStamps = playPauseStamps.filter { now.timeIntervalSince($0) < 2 } + [now]
             if let (at, src) = lastPlayPause, src != source, now.timeIntervalSince(at) < 0.1 { return }
             lastPlayPause = (now, source)
-            if playPauseStamps.count >= 3 {
+            if playPauseStamps.count >= 3, isActive {
                 playPauseStamps = []
-                DisplayModeManager.shared.blindResync()
-                showToast("Re-syncing display")
+                if let restore = DisplayModeManager.shared.blindResync() {
+                    displayResyncTask?.cancel()
+                    displayResyncTask = restore
+                    showToast("Re-syncing display")
+                } else {
+                    showToast("Nothing to re-sync")
+                }
                 return
             }
             guard transportInputAllowed() else { return }

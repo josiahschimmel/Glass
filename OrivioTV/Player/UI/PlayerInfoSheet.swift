@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import AVFoundation
+import GlassCore
 
 /// §7.13 swipe-down info sheet: Info · Video · Audio · Subtitles pills over one
 /// wide glass card. Rows become focusable on Down from a pill; Up from any row
@@ -263,7 +264,8 @@ struct PlayerInfoSheet: View {
     // MARK: Audio tab
 
     private var audioTab: some View {
-        HStack(alignment: .top, spacing: 40) {
+        let route = vm.audioRoute ?? AudioRoute.current()
+        return HStack(alignment: .top, spacing: 40) {
             column("Tracks", width: 520) {
                 if vm.audioTracks.isEmpty {
                     Text("No tracks in this stream").font(.system(size: 25)).foregroundStyle(.white.opacity(0.6))
@@ -285,7 +287,7 @@ struct PlayerInfoSheet: View {
                 InfoRow(id: "sync", label: "Audio Sync", value: AudioSync.label(vm.audioSync), focus: focus) {
                     openPicker(.audioSync, from: "sync")
                 }
-                InfoRow(id: "speaker", label: "Speaker", value: AudioRoute.name, focus: focus) {
+                InfoRow(id: "speaker", label: "Speaker", value: route.name, focus: focus) {
                     AudioRoute.presentPicker()
                 }
             }
@@ -294,9 +296,10 @@ struct PlayerInfoSheet: View {
                 ReadRow(label: "Codec", value: a.codec.map(AudioRoute.codecName))
                 ReadRow(label: "Source layout", value: a.layout)
                 ReadRow(label: "Atmos", value: a.atmos ?? "Unconfirmed")
-                ReadRow(label: "Output", value: a.output ?? AudioRoute.outputDescription)
-                ReadRow(label: "Route", value: AudioRoute.name)
-                if let ch = a.channels, ch > 2, AudioRoute.maxChannels <= 2 {
+                ReadRow(label: "Output", value: a.output ?? route.outputDescription)
+                ReadRow(label: route.isHDMI ? "HDMI output" : "System output", value: route.renderingLabel)
+                ReadRow(label: "Route", value: route.name)
+                if let ch = a.channels, ch > 2, route.maxChannels <= 2 {
                     ReadRow(label: "Downmix", value: "Folded to stereo in app")
                     ReadRow(label: "Route Limit", value: "Sink advertising stereo")
                     ReadRow(label: "Fix", value: "Power-cycle the receiver")
@@ -565,21 +568,44 @@ struct WrapLayout: Layout {
     }
 }
 
-/// The current audio route (Speaker row) and the AirPlay route picker.
-@MainActor
-enum AudioRoute {
-    static var name: String {
-        let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
-        guard let out else { return "TV" }
-        return out.portType == .HDMI ? "TV" : out.portName
+/// A snapshot for the sheet and diagnostics. Only the sheet uses the speaker's name.
+struct AudioRoute: Equatable {
+    let name: String
+    let isHDMI: Bool
+    let maxChannels: Int
+    private let mode: AudioRenderingMode
+    private let outputChannels: Int
+    private let portTypes: [String]
+
+    @MainActor static func current() -> AudioRoute {
+        let session = AVAudioSession.sharedInstance()
+        let outputs = session.currentRoute.outputs
+        let isHDMI = outputs.contains { $0.portType == .HDMI }
+        let mode: AudioRenderingMode
+        switch session.renderingMode {
+        case .dolbyAtmos: mode = .dolbyAtmos
+        case .dolbyAudio: mode = .dolbyAudio
+        case .surround: mode = .surround
+        case .monoStereo: mode = .monoStereo
+        case .spatialAudio: mode = .spatialAudio
+        case .notApplicable: mode = .notApplicable
+        @unknown default: mode = .unknown
+        }
+        return AudioRoute(name: isHDMI ? "TV" : (outputs.first?.portName ?? "TV"), isHDMI: isHDMI,
+                          maxChannels: session.maximumOutputNumberOfChannels, mode: mode,
+                          outputChannels: session.outputNumberOfChannels, portTypes: outputs.map(\.portType.rawValue))
     }
 
-    static var maxChannels: Int { AVAudioSession.sharedInstance().maximumOutputNumberOfChannels }
+    var renderingLabel: String? { mode.label(outputChannels: outputChannels) }
 
-    static var outputDescription: String {
-        let ch = maxChannels
-        let port = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType == .HDMI ? "HDMI" : name
-        return ch > 2 ? "Multichannel PCM → \(port)" : "Stereo PCM → \(port)"
+    var outputDescription: String {
+        if let renderingLabel { return renderingLabel }
+        let port = isHDMI ? "HDMI" : name
+        return maxChannels > 2 ? "Multichannel PCM → \(port)" : "Stereo PCM → \(port)"
+    }
+
+    var diagnosticLine: String {
+        "rendering=\(mode.rawValue) output=\(outputChannels) max=\(maxChannels) ports=\(portTypes.joined(separator: ","))"
     }
 
     static func codecName(_ c: String) -> String {
@@ -593,10 +619,10 @@ enum AudioRoute {
         }
     }
 
-    private static var routeView: AVRoutePickerView?
+    @MainActor private static var routeView: AVRoutePickerView?
 
     /// Opens the system AirPlay picker from a plain row.
-    static func presentPicker() {
+    @MainActor static func presentPicker() {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
         let v = routeView ?? AVRoutePickerView(frame: CGRect(x: -100, y: -100, width: 1, height: 1))
         routeView = v
