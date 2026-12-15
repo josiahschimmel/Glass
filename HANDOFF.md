@@ -1,5 +1,22 @@
 # Glass v1 handoff
 
+## Sources reliability
+
+[PR #22](https://github.com/josiahschimmel/Glass/pull/22) on `codex/sources-reliability-ci-retry` from `main` at `cf2a514` (#19). Leave unmerged for review. Line numbers in this section refer to `eee1a25`. App paths start at `OrivioTV/`, core paths at `Packages/GlassCore/Sources/GlassCore/` and tests at `Packages/GlassCore/Tests/GlassCoreTests/`.
+
+1. **Optional AIOStreams order** (`ef926b7`). Settings → Playback → Sources → Use AIOStreams order defaults off, including for older profiles. The playable index drives the opt-in order. Score weights, eligibility, resolution groups and caps stay intact. Both modes break ties by arrival.
+   - App settings and entries in `Core/Stores/SettingsModels.swift:184–187`, `Screens/Settings/SettingsPages.swift:282–292` and `Core/Models/StreamModels.swift:108–135,198–200`. Lists, automatic picks and resume matches in `Core/Sources/StreamSearch.swift:159–162,254–298,320–379`. See also `Screens/Detail/DetailModel.swift:174–176` and `Player/PlayerViewModel+Flow.swift:174–190` for preview and episode ranking.
+   - Core filters and ranking in `StreamTraits.swift:202–265`. Tests in `SourceRankingTests.swift:4–48` and `StreamTraitsTests.swift:16–24`.
+2. **Same-resolution failover** (`71e43c1`). Prefer the same add-on with matching resolution, then its other links, matching resolution elsewhere and finally the rest. Unknown quality gives no preference. Rank within each group, skip rejected links and defer uncached torrents until all ready groups are exhausted.
+   - App wiring in `Player/PlayerViewModel.swift:480–483` and `Core/Sources/StreamSearch.swift:381–388`. Core groups in `StreamTraits.swift:267–284`. Tests in `SourceFailoverTests.swift:4–43`.
+3. **One transient GET retry** (`6331d0e`). Only manifest, catalog, metadata and stream reads opt in. Retry HTTP 429/502/503/504 or a lost connection, failed connect, missing host or DNS lookup failure. Wait 0.5 seconds by default, honor Retry-After up to two seconds, and log only the numeric code. Cancellation during backoff prevents a second request. Both stream attempts share the original search deadline.
+   - App calls in `Core/Networking/AddonClient.swift:58–66,83–89,101–106,117–122`, transport in `Core/Networking/HTTP.swift:77–123` and deadline in `Core/Sources/StreamSearch.swift:135–137`. Core policy in `AddonRetry.swift:3–31`. Tests in `AddonRetryTests.swift:4–39`.
+4. **Manifest refresh** (`eee1a25`). Check the configured stream manifest on load and foreground. Persist the attempt time and URL digest per storage profile for a ten-minute cooldown, separate from the 60-second placeholder throttle. Only save a changed, valid, same-ID response if the original profile, URL and manifest still match. Save without marking sync dirty. Home now compares catalog type, ID and name in order.
+   - App lifecycle and storage in `App/RootView.swift:86–90` and `Core/Stores/AddonManager.swift:15–43,172–227`. Home fingerprint in `Screens/Home/HomeModel.swift:171–180`. Core decisions in `ManifestRefresh.swift:3–18`. Tests in `ManifestRefreshTests.swift:4–34`.
+   - When a profile shares the primary profile’s add-ons, the `usesPrimaryProfile` property’s `didSet` in `Core/Stores/AddonManager.swift:15–18` reloads them once at launch, fixing a bug that left the profile using its own add-ons.
+
+Local Swift 6.1.2 on Linux passed all 103 GlassCore tests. Isolated Swift checks covered older settings, source selection, cancellation during retry and manifest refresh across profiles. The tvOS build and device checks are separate.
+
 ## Awaiting architect approval
 
 [PR #18](https://github.com/josiahschimmel/Glass/pull/18) merged as [`637e37f`](https://github.com/josiahschimmel/Glass/commit/637e37f68d6ce220f4c01ec85522a91286898dc7). [Main CI](https://github.com/josiahschimmel/Glass/actions/runs/49162094821) passed both jobs and uploaded the unsigned IPA. Items 6–12 are proposals only. Glass line numbers refer to that commit. **AE** refers to [AetherEngine 7.82.0](https://github.com/superuser404notfound/AetherEngine/tree/422784f7f1309129537f307decddb29acb093062).
@@ -63,6 +80,10 @@ Use `workflow_dispatch` as the sole trigger for a separate report workflow. The 
 
 ### Open questions for the architect
 
+- Should **Use AIOStreams order** become the default?
+- Should Glass score TrueHD above DD+ to align with item 7’s proposed audio order? `Packages/GlassCore/Sources/GlassCore/StreamTraits.swift:183` gives DD+ 15 points and TrueHD 10.
+- May Sources reuse a finished Detail preview search or a Continue Watching prefetch for up to ten minutes? S02 currently requires a fresh lookup after completion. Up Next already reuses eligible completed searches for up to 30 minutes.
+- If the hybrid-cache A/B favors direct loading, should Glass call `AetherEngine.prewarm(url:)` for the Up Next pick during credits and for the resume link? AE 7.82.0 documents exact URL and header requirements in `Sources/AetherEngine/AetherEngine+Prewarm.swift:62–78`.
 - Is the proposed item 7 order right, including the conditional lossless tier? Should item 8 enable DTS:X?
 - On December 13, four PR #18 attempts were cancelled with “not acquired by Runner of type hosted” ([two attempts](https://github.com/josiahschimmel/Glass/actions/runs/49135335608), [third](https://github.com/josiahschimmel/Glass/actions/runs/49142974539), [fourth](https://github.com/josiahschimmel/Glass/actions/runs/49145957622/attempts/1)). The [retry passed](https://github.com/josiahschimmel/Glass/actions/runs/49145957622/attempts/2). Keep `xcode-27` and retry manually, or add a fallback?
 - Simplify the remaining Live TV references or leave them alone?
@@ -74,6 +95,9 @@ Use `workflow_dispatch` as the sole trigger for a separate report workflow. The 
 
 Record build SHA, tvOS version, HDMI/eARC settings, source format and observed results. Use `637e37f` as the baseline. Leave S05, S09 and Wave 2 on hold while collecting evidence.
 
+- [ ] **AIOStreams order.** Enable Use AIOStreams order and compare Sources with the provider’s own order within each resolution tier. Check the flat list with Link filters off. Confirm the first entry is a playable release and no information or statistics entry wins.
+- [ ] **4K failover.** With another eligible, ready 4K link from the same add-on and a 1080p alternative, force the current 4K source to fail. Verify the next link is 4K in both ordering modes.
+- [ ] **Catalog refresh.** Rename, replace or reorder a visible catalog in AIOStreams without changing the total count. Background Glass and reopen it once ten minutes have elapsed since the last attempt. Confirm Home reflects the change without saving the URL again.
 - [ ] **Upgrade and second launch.** Install over a build with Live TV configured, favorites in multiple profiles and a reminder. Check the first launch and a cold relaunch. Confirm no Live TV surfaces return and profiles, progress and playback preferences survive. If storage is accessible, verify the retired keys and three cache files are gone and the completion flag persists (`OrivioTV/App/OrivioTVApp.swift:54–99`). Keep credentials out of notes.
 - [ ] **Movie and episode.** Start both, switch audio and check the non-focusable top-left badge fades after five seconds. A late TrueHD Atmos confirmation should restart it once. Check Dolby Vision Profile 7 → 8.1 with a known sample.
 - [ ] **Arc listening.** Compare known TrueHD Atmos (5.1.2 render via Dolby MAT) and DD+ Atmos (HLS stream copy). Record the Sonos app’s input indication separately from the Glass badge. Listen for heights, surrounds, dialogue and sync after seeking and switching.

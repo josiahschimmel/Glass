@@ -84,6 +84,7 @@ struct RootView: View {
         .onAppear(perform: decidePhase)
         .onOpenURL { url in DeepLinks.handle(url, router: router) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            Task { await AppStores.shared.addons.refreshStreamManifestIfDue() }
             Task { await AppStores.shared.addons.refreshPlaceholders() }
             sync.appBecameActive()
         }

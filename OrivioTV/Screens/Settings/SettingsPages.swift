@@ -280,6 +280,7 @@ private struct PlaybackSettings: View {
             ToggleRow(label: "AniSkip for anime", isOn: $player.value.aniSkip)
         }
         SettingsGroup(header: "Sources") {
+            ToggleRow(label: "Use AIOStreams order", isOn: $player.value.useAIOStreamsOrder)
             ToggleRow(label: "Link filters", isOn: $player.value.linkFilters)
             PickerRow(label: "Links per resolution", options: [2, 4, 6, 8, 10, 20], selection: $player.value.linksPerResolution) { "\($0)" }
             PickerRow(label: "Source search patience", options: [15, 30, 45, 60, 90], selection: $player.value.sourceSearchPatience) { "\($0) s" }
