@@ -183,6 +183,7 @@ struct PlayerSettings: SettingsModel {
     // Sources
     var linkFilters = true
     var linksPerResolution = 6
+    var useAIOStreamsOrder = false
     var sourceSearchPatience = 45
     var minimumResolution: String?
     var hideAV1 = false

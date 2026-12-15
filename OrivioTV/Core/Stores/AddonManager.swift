@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import GlassCore
 
 /// Installed add-ons per profile (order + enabled). Manifests are persisted
@@ -11,7 +12,10 @@ final class AddonManager: ObservableObject, ProfileScoped {
 
     private let baseKey = "addons.v1"
     private var lastRefresh: Date = .distantPast
-    var usesPrimaryProfile: () -> Bool = { false }
+    var usesPrimaryProfile: () -> Bool = { false } {
+        // AppStores supplies the sharing policy after this store's initial load.
+        didSet { if storageProfile != ProfileScope.current { load() } }
+    }
 
     init() {
         load()
@@ -20,13 +24,21 @@ final class AddonManager: ObservableObject, ProfileScoped {
     private var storageProfile: Int { usesPrimaryProfile() ? 1 : ProfileScope.current }
 
     private func load() {
-        if let stored = Persistence.loadScoped([InstalledAddon].self, base: baseKey, profile: storageProfile) {
+        let profile = storageProfile
+        if let stored = Persistence.loadScoped([InstalledAddon].self, base: baseKey, profile: profile) {
             addons = stored
         } else {
             addons = DefaultAddons.all.map { url in
                 InstalledAddon(manifestURL: url, manifest: .placeholder(name: url.contains("cinemeta") ? "Cinemeta" : "OpenSubtitles v3"))
             }
-            Task { await refreshPlaceholders() }
+        }
+        Task {
+            guard profile == storageProfile else { return }
+            if let url = streamManifestURL, addon(id: url)?.manifest.isPlaceholder == false {
+                await refreshStreamManifestIfDue()
+            } else {
+                await refreshPlaceholders()
+            }
         }
     }
 
@@ -157,6 +169,36 @@ final class AddonManager: ObservableObject, ProfileScoped {
         save()
     }
 
+    // MARK: Manifest refresh
+
+    /// Persist only a digest and time, never another copy of the configured URL.
+    private struct ManifestAttempt: Codable {
+        let digest: Data
+        let date: Date
+    }
+
+    func refreshStreamManifestIfDue() async {
+        guard let url = streamManifestURL, let original = addons.first(where: { $0.manifestURL == url })?.manifest,
+              !original.isPlaceholder else { return }
+        let profile = storageProfile
+        let key = Persistence.key("addons.manifestAttempt.v1", profile: profile)
+        let digest = Data(SHA256.hash(data: Data(url.utf8)))
+        let last = Persistence.load(ManifestAttempt.self, key: key)
+        let now = Date()
+        guard ManifestRefresh.isDue(lastAttempt: last?.digest == digest ? last?.date : nil, now: now) else { return }
+        // Reserve the interval before suspension so overlapping foreground events coalesce.
+        Persistence.save(ManifestAttempt(digest: digest, date: now), key: key, compressed: false)
+
+        guard let updated = try? await AddonClient.fetchManifest(url), !Task.isCancelled,
+              storageProfile == profile, streamManifestURL == url,
+              let index = addons.firstIndex(where: { $0.manifestURL == url }),
+              addons[index].manifest == original,
+              ManifestRefresh.shouldReplace(original, with: updated, id: \.id, isPlaceholder: \.isPlaceholder)
+        else { return }
+        addons[index].manifest = updated
+        save(markDirty: false)
+    }
+
     // MARK: Placeholders
 
     /// Re-resolves placeholder manifests (captive portal / WAF answered at
@@ -164,15 +206,18 @@ final class AddonManager: ObservableObject, ProfileScoped {
     func refreshPlaceholders(force: Bool = false) async {
         guard force || Date().timeIntervalSince(lastRefresh) > 60 else { return }
         lastRefresh = Date()
+        let profile = storageProfile
         let targets = addons.filter { force || $0.manifest.isPlaceholder }
         guard !targets.isEmpty else { return }
         let results = await boundedConcurrentMap(targets, limit: 4) { addon -> (String, AddonManifest?) in
             let m = try? await AddonClient.fetchManifest(addon.manifestURL)
             return (addon.manifestURL, m)
         }
+        guard profile == storageProfile, !Task.isCancelled else { return }
         var changed = false
         for (url, manifest) in results {
-            guard let manifest, !manifest.isPlaceholder, let i = addons.firstIndex(where: { $0.manifestURL == url }) else { continue }
+            guard let manifest, !manifest.isPlaceholder, let i = addons.firstIndex(where: { $0.manifestURL == url }),
+                  force || addons[i].manifest.isPlaceholder else { continue }
             if addons[i].manifest != manifest {
                 addons[i].manifest = manifest
                 changed = true
