@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import GlassCore
 
 /// A settings struct with defaults. Stored JSON is merged over the encoded
 /// defaults, so adding/removing fields never loses the rest of a user's
@@ -129,7 +130,11 @@ class SettingsStore<T: SettingsModel>: ObservableObject, ProfileScoped {
     }
 
     /// Replace the value without firing `onUserChange` (used by sync pulls).
+    /// An identical value is ignored: every full sync hands all eight
+    /// settings stores back, and re-applying one still published, wrote to
+    /// disk on the main thread and redrew RootView/Home (SY1).
     func applyRemote(_ newValue: T) {
+        guard RemoteApply.shouldApply(current: value, incoming: newValue) else { return }
         isLoading = true
         value = newValue
         isLoading = false

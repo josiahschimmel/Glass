@@ -243,8 +243,16 @@ final class AddonManager: ObservableObject, ProfileScoped {
             }
         }
         guard !result.isEmpty else { return }
-        addons = result
-        save(markDirty: false)
+        // The same list in the same order (most passes): keep it. Reassigning
+        // redrew Home, Sources and Discover, re-encoded ~270 KB of manifests
+        // and posted orivioAddonsChanged on every sync (SY1b).
+        let changed = RemoteApply.addonListChanged(
+            current: addons.map { .init(url: $0.manifestURL, enabled: $0.enabled) },
+            incoming: result.map { .init(url: $0.manifestURL, enabled: $0.enabled) })
+        if changed {
+            addons = result
+            save(markDirty: false)
+        }
         await refreshPlaceholders(force: false)
     }
 
