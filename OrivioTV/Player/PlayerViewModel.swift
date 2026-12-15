@@ -1009,6 +1009,9 @@ final class PlayerViewModel: ObservableObject {
         teardown()
     }
 
+    /// The animated exit in flight, so a deep link can wait for it (P6).
+    private(set) var exitTask: Task<Void, Never>?
+
     /// Keep the cover up while detaching video and waiting for the menu display mode.
     func exit() {
         guard isActive else { return }
@@ -1022,7 +1025,7 @@ final class PlayerViewModel: ObservableObject {
         exitCover = true
         tickTimer?.invalidate()
         cancelPlaybackWork()
-        Task {
+        exitTask = Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !isTornDown else { return }
             engine?.pause()

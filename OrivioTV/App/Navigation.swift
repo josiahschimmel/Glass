@@ -139,7 +139,15 @@ final class PlayerPresenter: ObservableObject {
         if let parked, parked !== active { parked.endForHandoff() }
     }
 
-    func dismissForDeepLink() {
+    /// P6: leave through the normal exit (progress saved, display released
+    /// and the panel's mode switch waited out under the black cover) before
+    /// the link opens anything. Ending the session directly reset the display
+    /// with no wait, the grey-screen risk the exit path exists for.
+    func dismissForDeepLink() async {
+        if let active = activeModel, !active.isTornDown, request?.id == active.currentRequest.id {
+            if active.isActive { active.exit() }
+            await active.exitTask?.value
+        }
         endActiveSession()
         request = nil
     }
