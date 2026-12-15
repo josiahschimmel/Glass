@@ -34,10 +34,6 @@ struct WelcomeFlow: View {
         VStack(spacing: 26) {
             Image(systemName: "link").font(.system(size: 60))
             Text("AIOStreams").font(.system(size: 52, weight: .bold))
-            Text("Paste one manifest URL. Glass uses it for catalogs and streams. OpenSubtitles stays on for English subtitles. You can point this at a LAN or Tailscale address later in Settings.")
-                .textStyle(.body, color: Palette.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 900)
             TextField("https://aiostreams.fortheweak.cloud/…/manifest.json", text: $manifest)
                 .keyboardType(.URL)
                 .autocorrectionDisabled()
@@ -53,8 +49,6 @@ struct WelcomeFlow: View {
                     .focused($focus, equals: "phone")
                 Button("Save") { Task { await saveManifest(manifest) } }
                     .buttonStyle(GlassCapsuleStyle(font: TypeStyle.button.font, horizontalPadding: 40, height: 64))
-                Button("Skip") { onDone() }
-                    .buttonStyle(GlassCapsuleStyle(font: TypeStyle.button.font, horizontalPadding: 40, height: 64))
             }
             .padding(.top, 12)
         }
@@ -66,7 +60,8 @@ struct WelcomeFlow: View {
 
     private func saveManifest(_ raw: String) async {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { onDone(); return }
+        // A manifest is required: there is nothing to browse or play without one.
+        guard !trimmed.isEmpty else { manifestStatus = "Enter your AIOStreams manifest URL."; return }
         switch await addons.setSingleManifest(trimmed) {
         case .success:
             manifestStatus = "Saved"
