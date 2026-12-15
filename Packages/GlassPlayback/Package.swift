@@ -16,7 +16,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/superuser404notfound/AetherEngine",
-            exact: "7.82.0",
+            exact: "7.83.0",
             traits: [.defaults, "TrueHDObjectAudio", "DolbyVisionFelCurves"]
         ),
     ],

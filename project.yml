@@ -11,7 +11,7 @@ options:
     tvOS: "17.4"
   createIntermediateGroups: true
 packages:
-  # Pins AetherEngine 7.82.0 with TrueHDObjectAudio and DolbyVisionFelCurves.
+  # Pins AetherEngine 7.83.0 with TrueHDObjectAudio and DolbyVisionFelCurves.
   GlassPlayback:
     path: Packages/GlassPlayback
   # Manifest URL, English subtitles, search session, sync decisions. No engine.
