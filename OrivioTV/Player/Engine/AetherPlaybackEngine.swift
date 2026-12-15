@@ -33,6 +33,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private var objectLayout: String?
     private var subtitles: [EngineTrack] = []
     private let bootError: String?
+    /// Ordered audio languages for the next load's single probe, so the first
+    /// frame opens on the right track instead of reloading after `.ready`.
+    var preferredAudioLanguages: [String] = []
 
     init(isLive: Bool) {
         self.live = isLive
@@ -273,6 +276,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         options.generatesBackgroundScrubPreviews = false
         options.isLive = live
         options.httpHeaders = headers
+        options.preferredAudioLanguages = preferredAudioLanguages
         let resume = startAt > 0.5 ? startAt : nil
         loadTask = Task { [weak self] in
             do {

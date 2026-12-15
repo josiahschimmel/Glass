@@ -115,6 +115,8 @@ final class PlayerViewModel: ObservableObject {
     private var cacheRoute: CacheRoute = .direct
     private let cacheOwner = UUID()
     private var audioSelection = AudioTrackSelection()
+    /// The engine opened on an acceptable track and the policy left it (logged once).
+    private var keptEngineAudio = false
     private var triedLinks: Set<String> = []
     private var sessionStart: Date = Date()
     private var sessionFloor: Double = 0
@@ -296,6 +298,7 @@ final class PlayerViewModel: ObservableObject {
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
         audioSelection = AudioTrackSelection()
+        keptEngineAudio = false
         audioInfo = AudioFormatInfo()
         videoInfo = VideoFormatInfo()
         engineState = .preparing
@@ -330,6 +333,13 @@ final class PlayerViewModel: ObservableObject {
             }
             return true
         }
+        // Open on the right audio language: the engine resolves it from its one
+        // probe. Picking after `.ready` is a select(audio:), a full reload
+        // (a 50 GB file opened on Portuguese, then reloaded to English).
+        let languages = AudioAtOpen.preferredLanguages(settings: settings.value.preferredAudioLanguage,
+                                                       remembered: PlaybackMemory.get(titleKey).audioLanguage)
+        e.preferredAudioLanguages = languages
+        if !languages.isEmpty { decisions.log("audio", languages.joined(separator: ", "), "languages handed to the open") }
         e.start(url: playbackURL, headers: headers, startAt: startAt)
         e.audioDelay = audioSync
         armWatchdog()
@@ -752,6 +762,15 @@ final class PlayerViewModel: ObservableObject {
         func rank(_ track: EngineTrack) -> AudioTrackRank {
             AudioTrackRank(codec: track.codec, isAtmos: track.isAtmos,
                            channels: track.channels, isDefault: track.isDefault)
+        }
+        // The engine already opened on one of these (preferredAudioLanguages):
+        // keep it. Switching here is a full 1.2-1.4 s reload.
+        if AudioAtOpen.keepsEnginePick(selected: e.selectedAudio?.id, acceptable: pool.map(\.id)) {
+            if !keptEngineAudio, let current = e.selectedAudio {
+                keptEngineAudio = true
+                decisions.log("audio", current.displayName, "opened on it — no reload")
+            }
+            return
         }
         guard let best = audioSelection.pick(from: pool, rank: rank) else { return }
         if best.id != e.selectedAudio?.id {
