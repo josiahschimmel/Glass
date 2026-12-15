@@ -1,5 +1,14 @@
 # Glass v1 handoff
 
+## Search live results
+
+`codex/search-live-results`, stacked on `codex/enable-trakt` (#31). First of four stacked PRs (search, sources, sync, playback start).
+
+- Search asks TMDB directly when a key is set (`TMDBService.searchTitles`: search/movie + search/tv, IMDb ids via external_ids in parallel, 2 s cap; unresolved keep `tmdb:`). Cinemeta (`AddonClient.cinemetaSearch`) is the only fallback, when TMDB is off, errors or passes 6 s (`SearchSourceChain`, GlassCore). No other add-on catalog is asked.
+- `PredictiveSearchSession` delivers `.pending` at once for 2+ characters, drops stale generations, never caches a failure and delivers `.failed`, which shows "Couldn't reach search, try again" with Try Again. `SearchModel.Phase` drives the results pane.
+- Diagnostics: `[search] chars=N source=tmdb|cinemeta|none … ms=… tmdb=… cinemeta=…`.
+- Keyboard/focus code from #30, the 300 ms debounce and the 2-character minimum are unchanged.
+
 ## Trakt on
 
 `codex/enable-trakt` (#31) from `main` at `d578dab` (#30). Third of the three UI PRs.
