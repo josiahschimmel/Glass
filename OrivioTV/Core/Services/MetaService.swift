@@ -31,7 +31,7 @@ enum MetaService {
         if result.isSeries, result.videos.isEmpty, AppStores.shared.tmdb.value.isUsable,
            let (tid, isTV) = await TMDBService.resolve(result), isTV {
             let seasons = await TMDBService.seasonCount(tvID: tid)
-            result.videos = await TMDBService.episodes(tvID: tid, imdbID: result.imdbID, seasons: seasons)
+            result.videos = await TMDBService.episodes(tvID: tid, seasons: seasons)
             result.tmdbID = tid
         }
         return result

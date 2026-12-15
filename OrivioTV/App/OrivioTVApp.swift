@@ -29,7 +29,7 @@ struct OrivioTVApp: App {
         // Diagnostics stay off in every build until the viewer opts in.
         ProbeGate.configureFromDefaults()
         stores = AppStores.shared
-        ProbeGate.updateManifest(stores.addons.streamManifestURL)
+        ProbeGate.updateManifests(stores.addons.addons.map(\.manifestURL))
         #if DEBUG
         DebugLog.launchMark("stores", since: t0)
         #endif
@@ -41,7 +41,7 @@ struct OrivioTVApp: App {
                 .withAppStores(stores)
                 .preferredColorScheme(.dark)
                 .onReceive(NotificationCenter.default.publisher(for: .orivioAddonsChanged)) { _ in
-                    ProbeGate.updateManifest(stores.addons.streamManifestURL)
+                    ProbeGate.updateManifests(stores.addons.addons.map(\.manifestURL))
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     if phase == .active { ProbeGate.setActive(true) }

@@ -484,12 +484,15 @@ struct AddonSubtitle: Codable, Hashable, Identifiable {
     var url: String
     var lang: String
     var addonName: String?
+    /// The release name some add-ons send; used to fold duplicates.
+    var label: String?
 
-    init(id: String, url: String, lang: String, addonName: String? = nil) {
+    init(id: String, url: String, lang: String, addonName: String? = nil, label: String? = nil) {
         self.id = id
         self.url = url
         self.lang = lang
         self.addonName = addonName
+        self.label = label
     }
 
     init(from decoder: Decoder) throws {
@@ -498,6 +501,7 @@ struct AddonSubtitle: Codable, Hashable, Identifiable {
         id = c.string(AnyKey("id")) ?? url
         lang = c.string(AnyKey("lang")) ?? "und"
         addonName = c.string(AnyKey("addonName"))
+        label = c.string(AnyKey("label"))
     }
 }
 
