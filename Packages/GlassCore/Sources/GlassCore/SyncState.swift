@@ -133,6 +133,21 @@ public enum TrackerSyncPlan {
     }
 }
 
+/// What a failed Trakt token refresh means.
+public enum TraktRefreshFailure: Equatable, Sendable {
+    /// Network trouble, a timeout, rate limiting or a Trakt outage: try again
+    /// later and keep the session.
+    case transient
+    /// Trakt refused the refresh token (400/401): the viewer has to sign in again.
+    case signedOut
+
+    /// `status` is the HTTP status, or nil when no response arrived.
+    public static func classify(status: Int?) -> TraktRefreshFailure {
+        guard let status else { return .transient }
+        return status == 400 || status == 401 ? .signedOut : .transient
+    }
+}
+
 public enum ScrobblePolicy {
     public static func allows(signedIn: Bool, enabled: Bool, isLive: Bool, isRecording: Bool, duration: Double) -> Bool {
         signedIn && enabled && !isLive && !isRecording && duration > 0

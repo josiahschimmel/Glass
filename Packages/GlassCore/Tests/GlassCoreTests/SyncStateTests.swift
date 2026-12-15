@@ -68,6 +68,15 @@ final class SyncStateTests: XCTestCase {
         XCTAssertEqual(TrackerProgressMerge.merge(incoming: trakt, local: local, removedAt: nil), trakt)
     }
 
+    func testTraktRefreshFailureOnlySignsOutOnARefusedToken() {
+        XCTAssertEqual(TraktRefreshFailure.classify(status: 400), .signedOut)
+        XCTAssertEqual(TraktRefreshFailure.classify(status: 401), .signedOut)
+        XCTAssertEqual(TraktRefreshFailure.classify(status: nil), .transient)
+        for status in [403, 408, 429, 500, 502, 503, 504, 520] {
+            XCTAssertEqual(TraktRefreshFailure.classify(status: status), .transient, "HTTP \(status)")
+        }
+    }
+
     func testWatchedAndWatchlistMerges() {
         XCTAssertTrue(WatchedMerge.shouldAdd(alreadyLocal: false, removed: false))
         XCTAssertFalse(WatchedMerge.shouldAdd(alreadyLocal: true, removed: false))
