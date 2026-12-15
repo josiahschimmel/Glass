@@ -40,7 +40,11 @@ public struct StreamTraits: Hashable, Sendable {
         static let bluRay = compile(#"(blu-?ray|bdrip|brrip)"#)
         static let webDL = compile(#"web-?dl"#)
         static let webRip = compile(#"web-?rip"#)
-        static let uhd = compile(#"(2160p|\b4k\b|\buhd\b)"#)
+        static let uhd = compile(#"(2160p|\b4k\b)"#)
+        /// "UHD" alone is weaker than an explicit resolution: "1080p.UHD.BluRay"
+        /// is a 1080p encode of a UHD disc.
+        static let uhdWord = compile(#"\buhd\b"#)
+        static let explicitHD = compile(#"(?<![0-9])(1080p|1080i|720p)\b"#)
         static let fhd = compile(#"\bfhd\b"#)
         static let lowResolution = compile(#"(480p|576p|\bsd\b)"#)
         static let dvd = compile(#"\b(dvd ?rip|dvd5|dvd9|dvd)\b"#)
@@ -86,7 +90,7 @@ public struct StreamTraits: Hashable, Sendable {
             regex.firstMatch(in: nameLower, range: nameRange) != nil
         }
 
-        if matches(Pattern.uhd) {
+        if matches(Pattern.uhd) || (matches(Pattern.uhdWord) && !matches(Pattern.explicitHD)) {
             resolution = "2160p"
             resolutionTag = "4K"
         } else {
@@ -282,3 +286,4 @@ extension SourceRanking where Entry: Identifiable {
         return groups.flatMap { ordered($0) }
     }
 }
+
