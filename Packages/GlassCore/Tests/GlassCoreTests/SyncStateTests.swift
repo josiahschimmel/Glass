@@ -24,6 +24,50 @@ final class SyncStateTests: XCTestCase {
         XCTAssertTrue(ContinueWatchingMerge.shouldAdopt(incomingUpdatedAt: later, localUpdatedAt: nil, removedAt: nil))
     }
 
+    private typealias Point = TrackerProgressMerge.Point
+
+    func testTraktProgressFillsAMissingRow() {
+        let trakt = Point(position: 900, duration: 2_700, updatedAt: later)
+        XCTAssertEqual(TrackerProgressMerge.merge(incoming: trakt, local: nil, removedAt: nil), trakt)
+        // A removal here newer than Trakt's row keeps it out.
+        XCTAssertNil(TrackerProgressMerge.merge(incoming: trakt, local: nil, removedAt: later.addingTimeInterval(1)))
+    }
+
+    func testTraktEchoOfOurOwnScrobbleKeepsTheLocalRow() {
+        // 52-minute file paused at 20:00; Trakt lists the episode at 45 minutes
+        // and its paused_at is a moment after our save.
+        let local = Point(position: 1_200, duration: 3_120, updatedAt: earlier)
+        let echo = Point(position: 0.3846 * 2_700, duration: 2_700, updatedAt: earlier.addingTimeInterval(2))
+        XCTAssertNil(TrackerProgressMerge.merge(incoming: echo, local: local, removedAt: nil))
+        // Rounding on Trakt's side stays an echo.
+        let rounded = Point(position: 0.39 * 2_700, duration: 2_700, updatedAt: later)
+        XCTAssertNil(TrackerProgressMerge.merge(incoming: rounded, local: local, removedAt: nil))
+    }
+
+    func testTraktProgressFromAnotherDeviceMovesTheLocalResumePoint() {
+        let local = Point(position: 1_200, duration: 3_120, updatedAt: earlier)
+        // Watched on to 60 % elsewhere: Trakt's fraction on the real file's duration.
+        let elsewhere = Point(position: 0.6 * 2_700, duration: 2_700, updatedAt: later)
+        let merged = TrackerProgressMerge.merge(incoming: elsewhere, local: local, removedAt: nil)
+        XCTAssertEqual(merged?.duration, 3_120)
+        XCTAssertEqual(merged?.position ?? 0, 0.6 * 3_120, accuracy: 0.001)
+        XCTAssertEqual(merged?.updatedAt, later)
+    }
+
+    func testOlderTraktProgressNeverReplacesTheLocalRow() {
+        let local = Point(position: 1_200, duration: 3_120, updatedAt: later)
+        let older = Point(position: 2_000, duration: 2_700, updatedAt: earlier)
+        XCTAssertNil(TrackerProgressMerge.merge(incoming: older, local: local, removedAt: nil))
+        XCTAssertNil(TrackerProgressMerge.merge(incoming: Point(position: 2_000, duration: 2_700, updatedAt: later),
+                                                local: local, removedAt: nil))
+    }
+
+    func testTraktProgressReplacesALocalRowWithoutADuration() {
+        let local = Point(position: 0, duration: 0, updatedAt: earlier)
+        let trakt = Point(position: 900, duration: 2_700, updatedAt: later)
+        XCTAssertEqual(TrackerProgressMerge.merge(incoming: trakt, local: local, removedAt: nil), trakt)
+    }
+
     func testWatchedAndWatchlistMerges() {
         XCTAssertTrue(WatchedMerge.shouldAdd(alreadyLocal: false, removed: false))
         XCTAssertFalse(WatchedMerge.shouldAdd(alreadyLocal: true, removed: false))

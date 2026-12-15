@@ -306,14 +306,31 @@ final class ProgressStore: ObservableObject, ProfileScoped {
     }
 
     /// Merge from a tracker (Trakt/Stremio). Requests a push.
+    ///
+    /// A row already here keeps its own resume seconds, duration and art
+    /// (`TrackerProgressMerge`): Trakt only knows a percentage of its own
+    /// runtime, and its newest row is usually the echo of our own scrobble.
+    /// Progress made on another device moves the resume point, at Trakt's
+    /// fraction of the local (real file) duration.
     func mergeFromTracker(_ rows: [WatchProgress]) {
         var changed = false
         for r in rows {
-            guard ContinueWatchingMerge.shouldAdopt(incomingUpdatedAt: r.updatedAt, localUpdatedAt: progress(for: r.id)?.updatedAt, removedAt: removed.ids[r.metaID]) else { continue }
+            let local = progress(for: r.id)
+            guard let point = TrackerProgressMerge.merge(
+                incoming: .init(position: r.position, duration: r.duration, updatedAt: r.updatedAt),
+                local: local.map { .init(position: $0.position, duration: $0.duration, updatedAt: $0.updatedAt) },
+                removedAt: removed.ids[r.metaID]) else { continue }
             var copy = r
-            if let local = entries[r.id] {
-                copy.signature = local.signature
-                copy.lastLink = local.lastLink
+            if let local {
+                copy = local
+                copy.position = point.position
+                copy.duration = point.duration
+                copy.updatedAt = point.updatedAt
+                // Only fill what the local row lacks.
+                if copy.name.isEmpty { copy.name = r.name }
+                if copy.poster == nil { copy.poster = r.poster }
+                if copy.background == nil { copy.background = r.background }
+                if copy.episodeTitle == nil { copy.episodeTitle = r.episodeTitle }
             }
             entries[r.id] = copy
             changed = true
