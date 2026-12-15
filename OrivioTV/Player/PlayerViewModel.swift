@@ -280,7 +280,12 @@ final class PlayerViewModel: ObservableObject {
                             trace: PlaybackTrace? = nil) {
         guard isActive else { return }
         cancelPlaybackWork()
-        engine?.stop()
+        // P5: a replacement, never an exit. AetherEngine's default stop resets
+        // preferredDisplayCriteria, so every episode advance, source switch,
+        // failover and retry bounced the TV DV/24p -> menu mode -> DV/24p (two
+        // HDMI handshakes, black, a possible Arc audio drop). The real exit
+        // still releases the display (`exit()` -> `releaseForExit()`).
+        engine?.stop(resetDisplayCriteria: false)
         let e = AetherPlaybackEngine(isLive: false)
         e.delegate = self
         engine = e

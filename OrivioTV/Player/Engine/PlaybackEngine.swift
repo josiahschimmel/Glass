@@ -159,7 +159,15 @@ protocol PlaybackEngine: AnyObject {
     func select(subtitle: EngineTrack?)
     func subtitleParts(at time: Double) -> [SubtitlePart]
     func setContentMode(_ mode: UIView.ContentMode)
-    func stop()
+    /// `resetDisplayCriteria: false` between items (episode advance, source
+    /// switch, failover, retry): the next engine takes over the display pin
+    /// instead of the panel bouncing to the menu mode and back.
+    func stop(resetDisplayCriteria: Bool)
+}
+
+extension PlaybackEngine {
+    /// The final stop, after the exit path has released the display.
+    func stop() { stop(resetDisplayCriteria: true) }
 }
 
 /// Every engine-selection branch logs a line here; shown in the info panel.

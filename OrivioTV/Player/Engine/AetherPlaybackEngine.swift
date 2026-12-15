@@ -330,7 +330,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         }
     }
 
-    func stop() {
+    func stop(resetDisplayCriteria: Bool) {
         artworkTask?.cancel()
         artworkTask = nil
         core?.nowPlayingCommandInterceptor = nil
@@ -338,7 +338,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         loadTask?.cancel()
         loadTask = nil
         bag.removeAll()
-        core?.stop()
+        core?.stop(resetDisplayCriteria: resetDisplayCriteria)
         registeredSecrets.forEach { EngineLog.unregisterSecret($0) }
         registeredSecrets.removeAll()
     }
