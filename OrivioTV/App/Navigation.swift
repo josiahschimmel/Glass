@@ -343,14 +343,31 @@ final class PageMenuRouter {
         var isMenuFocused: () -> Bool
         /// Move focus onto the page's menu.
         var focusMenu: () -> Void
+        /// A menu that is itself several columns wide (Search's keyboard): move
+        /// one step left inside it. True when focus moved; false at its first
+        /// column, where Left belongs to the app's nav.
+        var stepLeft: (() -> Bool)?
     }
 
     private var entries: [AppTab: Entry] = [:]
 
     func register(_ tab: AppTab,
                   isMenuFocused: @escaping () -> Bool,
-                  focusMenu: @escaping () -> Void) {
-        entries[tab] = Entry(isMenuFocused: isMenuFocused, focusMenu: focusMenu)
+                  focusMenu: @escaping () -> Void,
+                  stepLeft: (() -> Bool)? = nil) {
+        entries[tab] = Entry(isMenuFocused: isMenuFocused, focusMenu: focusMenu, stepLeft: stepLeft)
+    }
+
+    /// The page's own menu holds focus.
+    func isMenuFocused(tab: AppTab) -> Bool {
+        entries[tab]?.isMenuFocused() ?? false
+    }
+
+    /// A Left the focus engine refused inside a multi-column menu, carried out
+    /// by the page. True when focus moved.
+    func stepLeft(tab: AppTab) -> Bool {
+        guard let entry = entries[tab], entry.isMenuFocused(), let step = entry.stepLeft else { return false }
+        return step()
     }
 
     func unregister(_ tab: AppTab) {
@@ -480,34 +497,5 @@ enum FocusProbe {
             }
             MainActor.assumeIsolated { focusedFrame = frame }
         }
-    }
-
-    /// Focus sits in the system search UI (`.searchable`'s field or keyboard).
-    /// The linear keyboard is one `UIKeyboard` strip across the whole top of
-    /// the page, so its frame never passes a "left edge of the page" test even
-    /// though nothing lies to its left. Asked of UIKit at the moment of the
-    /// press: focus can land in the keyboard without a focus-update
-    /// notification (opening the tab), which would leave a cached answer stale.
-    static var focusedInSystemSearch: Bool {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        guard let window = windows.first(where: \.isKeyWindow) ?? windows.first,
-              let item = UIFocusSystem.focusSystem(for: window)?.focusedItem else { return false }
-        return isSystemSearchInput(item)
-    }
-
-    private static func isSystemSearchInput(_ item: UIFocusItem) -> Bool {
-        var env: UIFocusEnvironment? = item
-        var depth = 0
-        while let e = env, depth < 40 {
-            if e is UISearchBar { return true }
-            // UIKit's own classes only (`UIKeyboard`, `UIKBFocusVCView`,
-            // `_UISearchControllerTVKeyboardContainerView` …) — never a match
-            // inside a SwiftUI generic type name.
-            let name = String(describing: type(of: e))
-            if ["UIKeyboard", "_UIKeyboard", "UIKB", "_UIKB", "_UISearchController"].contains(where: name.hasPrefix) { return true }
-            env = e.parentFocusEnvironment
-            depth += 1
-        }
-        return false
     }
 }

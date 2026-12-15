@@ -332,14 +332,19 @@ struct MainShell: View {
         SidebarPanel(tabs: tabs, current: router.tab, navFocus: $navFocus,
                      select: selectTab, close: closeNav)
             .padding(40)
-            // Parked off-screen while closed — visible and enabled, like the rail.
-            // A panel switched from hidden/disabled at open time wasn't yet a focus
-            // target, and every request into it was refused (a frozen remote).
-            .offset(x: navOpen ? 0 : -480)
-            .animation(Motion.sidebar, value: navOpen)
             .disabled(!navOpen)
+            // The focus section and its default go on BEFORE the offset. `.offset`
+            // moves only what is drawn, not the frame later modifiers see, so with
+            // them after it the closed panel's focus area stayed at x 0–420 over
+            // the page and swallowed Left moves into it — Search's keyboard
+            // stuck on its 5th column (5/T/G/B), whose keys start at x 376.
             .focusSection()
             .defaultFocus($navFocus, .tab(router.tab), priority: .userInitiated)
+            // Parked off-screen while closed — still mounted, like the rail.
+            // A panel inserted at open time wasn't yet a focus target, and every
+            // request into it was refused (a frozen remote).
+            .offset(x: navOpen ? 0 : -480)
+            .animation(Motion.sidebar, value: navOpen)
     }
 
     // MARK: Behaviour
@@ -353,7 +358,7 @@ struct MainShell: View {
             // sections or Settings' categories) — otherwise the
             // first poster's failed Left opened the sidebar instead.
             if heading.contains(.left), !navOpen, router.isAtRoot {
-                if returnToPageMenuIfNeeded() { return }
+                if returnToPageMenuIfNeeded() || stepLeftInPageMenu() { return }
                 if focusedAtPageEdge { openNav() }
             } else if heading.contains(.right), navOpen { closeNav() }
         case .rail:
@@ -362,12 +367,13 @@ struct MainShell: View {
             // Left at the edge of the page opens it (not on Detail's card, where
             // Left pages to the previous title). A page's own column comes first.
             else if heading.contains(.left), navFocus == nil, !gate.blocked, router.isAtRoot {
-                if returnToPageMenuIfNeeded() { return }
+                if returnToPageMenuIfNeeded() || stepLeftInPageMenu() { return }
                 revealRail(attempt: 0)
             }
         case .topBar:
             // No rail on this side, but a two-pane page still owns Left.
-            if heading.contains(.left), navFocus == nil, router.isAtRoot, returnToPageMenuIfNeeded() { return }
+            if heading.contains(.left), navFocus == nil, router.isAtRoot,
+               returnToPageMenuIfNeeded() || stepLeftInPageMenu() { return }
             if heading.contains(.down), navFocus != nil { leaveNav() }
         }
     }
@@ -378,11 +384,16 @@ struct MainShell: View {
         return PageMenuRouter.shared.landOnMenu(tab: router.tab)
     }
 
+    /// A failed Left inside a page's own column that has more of itself to the
+    /// left (Search's keyboard) moves one step there instead of opening the nav.
+    /// True when focus moved.
+    private func stepLeftInPageMenu() -> Bool {
+        PageMenuRouter.shared.stepLeft(tab: router.tab)
+    }
+
     /// The focused view sits against the left edge of the page (not a grid or
     /// list inset beside Settings' own left column).
     private var focusedAtPageEdge: Bool {
-        // Search's linear keyboard spans the page; nothing lies left of it.
-        if FocusProbe.focusedInSystemSearch { return true }
         guard let f = FocusProbe.focusedFrame else { return true }
         // The right edge filters full-width ScrollView containers (they report
         // x=0 even when the focused tile is in the middle of the page).
@@ -402,7 +413,10 @@ struct MainShell: View {
         if returnToPageMenuIfNeeded() { return }
         switch style {
         case .sidebar:
-            if focusedAtPageEdge { openNav() }
+            // From the page's own column (Search's keyboard, Settings' categories,
+            // Library's sections) Back opens the sidebar wherever in it focus is:
+            // most of Search's keys sit right of the frame test's 180 pt.
+            if focusedAtPageEdge || PageMenuRouter.shared.isMenuFocused(tab: router.tab) { openNav() }
         case .rail:
             revealRail(attempt: 0)
         case .topBar:

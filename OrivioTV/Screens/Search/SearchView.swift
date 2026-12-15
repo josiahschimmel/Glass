@@ -116,8 +116,11 @@ struct SearchView: View {
     @StateObject private var model = SearchModel()
     @EnvironmentObject private var router: Router
     @FocusState private var keyFocus: String?
+    @Environment(\.currentTab) private var tab
+    /// The key focus last sat on: Left or Back out of the results lands there.
+    @State private var lastKey = "q"
 
-    private let rows: [[SearchKey]] = [
+    private static let rows: [[SearchKey]] = [
         "1234567890".map { .char(String($0)) },
         "qwertyuiop".map { .char(String($0)) },
         "asdfghjkl".map { .char(String($0)) },
@@ -140,6 +143,35 @@ struct SearchView: View {
         .onChange(of: model.query) { _, _ in model.queryChanged() }
         .task { await model.loadIdle() }
         .defaultFocus($keyFocus, "q")
+        .onChange(of: keyFocus) { _, key in if let key { lastKey = key } }
+        .onChange(of: lastKey) { _, _ in registerMenu() }
+        .onAppear { registerMenu() }
+        .onDisappear { PageMenuRouter.shared.unregister(tab) }
+    }
+
+    /// The keyboard is this page's own left column, as Settings' categories
+    /// are: Left or Back out of the results lands on it, Back on it opens the
+    /// app's nav, and a Left the focus engine refuses inside it steps one key
+    /// left (only the first column's Left goes to the nav).
+    private func registerMenu() {
+        let target = lastKey
+        PageMenuRouter.shared.register(tab,
+                                       isMenuFocused: { keyFocus != nil },
+                                       focusMenu: { keyFocus = target },
+                                       stepLeft: {
+            guard let key = keyFocus, let left = Self.key(leftOf: key) else { return false }
+            keyFocus = left
+            return true
+        })
+    }
+
+    /// The key left of `id` on its row; nil on the first column.
+    private static func key(leftOf id: String) -> String? {
+        for row in rows {
+            guard let i = row.firstIndex(where: { $0.id == id }) else { continue }
+            return i > 0 ? row[i - 1].id : nil
+        }
+        return nil
     }
 
     private var keyboard: some View {
@@ -158,9 +190,9 @@ struct SearchView: View {
                     }
             }
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(rows.indices, id: \.self) { index in
+                ForEach(Self.rows.indices, id: \.self) { index in
                     HStack(spacing: 12) {
-                        ForEach(rows[index]) { key in
+                        ForEach(Self.rows[index]) { key in
                             Button { press(key) } label: { keyLabel(key) }
                                 .buttonStyle(SearchKeyStyle())
                                 .focused($keyFocus, equals: key.id)
