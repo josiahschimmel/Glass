@@ -32,7 +32,6 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 /// §16.12: Library's two-pane grammar — categories left (account card on
 /// top), inset-grouped glass lists right, pickers pushed in the right pane.
 struct SettingsView: View {
-    @EnvironmentObject private var profiles: ProfileStore
     @ObservedObject private var hub = SyncHub.shared
     @StateObject private var nav = SettingsNav()
     @State private var category: SettingsCategory = .appearance
@@ -185,13 +184,12 @@ struct SettingsView: View {
     }
 
     private var accountCard: some View {
-        let p = profiles.active
-        return HStack(spacing: 18) {
-            // The profile's picture (it showed only initials here).
-            AvatarView(profile: p, size: 64)
+        HStack(spacing: 18) {
+            Image(systemName: "person.crop.circle.fill")
+                .font(.system(size: 52))
                 .frame(width: 64, height: 64)
             VStack(alignment: .leading, spacing: 4) {
-                Text(p.name).font(.system(size: 28, weight: .bold)).lineLimit(1)
+                Text("Account").font(.system(size: 28, weight: .bold)).lineLimit(1)
                 Text(hub.isSignedIn ? "Glass account · Signed in" : "Glass account · Not signed in")
                     .font(.system(size: 19, weight: .medium)).opacity(0.65)
             }

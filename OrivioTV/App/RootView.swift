@@ -3,14 +3,10 @@ import UIKit
 
 enum NavFocus: Hashable {
     case tab(AppTab)
-    case profileHeader
-    case profile(Int)
-    case addProfile
 }
 
 struct RootView: View {
     @EnvironmentObject private var appearance: AppearanceStore
-    @EnvironmentObject private var profiles: ProfileStore
     /// Held, NOT observed — `ToastOverlay` observes it itself. As an
     /// @EnvironmentObject here every toast re-ran the ROOT body twice (show,
     /// then hide 2.6 s later), player cover included. Same instance as the
@@ -32,10 +28,12 @@ struct RootView: View {
     @ObservedObject private var trailers = TrailerPresenter.shared
     @ObservedObject private var info = InfoPresenter.shared
 
-    enum Phase { case onboarding, gate, main }
+    /// There is no "Who's watching?" gate: Glass runs on one hidden default
+    /// profile (`ProfileScope.current`), so its stores and caches carry over.
+    enum Phase { case onboarding, main }
     /// nil until `decidePhase` runs: the first frame used to draw the main shell
-    /// (its grey side rail) and only then switch to "Who's watching?" — a grey
-    /// bar flashing at the left on launch, long enough to see on an A10X box.
+    /// (its grey side rail) and only then switch to onboarding — a grey bar
+    /// flashing at the left on launch, long enough to see on an A10X box.
     @State private var phase: Phase?
     @State private var didDecidePhase = false
 
@@ -46,12 +44,6 @@ struct RootView: View {
             switch phase {
             case .onboarding:
                 WelcomeFlow { advanceFromOnboarding() }
-            case .gate:
-                ProfileGateView(cancellable: false) { id in
-                    profiles.switchTo(id)
-                    withAnimation(Motion.pageOpen) { phase = .main }
-                }
-                .transition(.opacity)
             case .main:
                 MainShell()
                     .transition(.opacity.combined(with: .scale(scale: 1.04)))
@@ -109,8 +101,6 @@ struct RootView: View {
         #endif
         if args.contains("-welcomeDemo") || !Persistence.bool(forKey: Persistence.key("onboarding.completed.v1")) {
             phase = .onboarding
-        } else if args.contains("-profileGateDemo") || profiles.needsGateAtLaunch {
-            phase = .gate
         } else {
             phase = .main
         }
@@ -140,7 +130,7 @@ struct RootView: View {
 
     private func advanceFromOnboarding() {
         Persistence.set(true, forKey: Persistence.key("onboarding.completed.v1"))
-        withAnimation(Motion.pageOpen) { phase = profiles.needsGateAtLaunch ? .gate : .main }
+        withAnimation(Motion.pageOpen) { phase = .main }
     }
 }
 
@@ -155,7 +145,7 @@ struct MainShell: View {
 
     @State private var mounted: Set<AppTab> = [.home]
     @State private var navOpen = false
-    /// After a tab switch or the profile gate the nav is briefly unfocusable so
+    /// After a tab switch or onboarding the nav is briefly unfocusable so
     /// focus seeds into content — Back force-enables it.
     @State private var navSuppressed = true
     @State private var navHoldGeneration = 0
@@ -164,7 +154,6 @@ struct MainShell: View {
     @State private var gate = NavGate()
     /// Auto-hidden rail: shown while focus is being moved into it.
     @State private var railRevealing = false
-    @State private var profileStripOpen = false
     #if DEBUG
     @State private var debugPhoneSheet = CommandLine.arguments.contains("-phoneTest")
     #endif
@@ -221,7 +210,7 @@ struct MainShell: View {
             if style == .sidebar {
                 sidebarChrome
             } else if style == .rail {
-                SideRail(tabs: tabs, expanded: navFocus != nil || railRevealing, profileStripOpen: $profileStripOpen,
+                SideRail(tabs: tabs, expanded: navFocus != nil || railRevealing,
                          // Never a fallback target: when the focused view goes away (a page
                          // pushed or popped, the player or the link list opening), tvOS
                          // handed focus to the rail and it started to open. It takes focus
@@ -232,7 +221,7 @@ struct MainShell: View {
                          select: selectTab, close: leaveNav)
                     .opacity(navLeaving ? 0 : 1)
             } else {
-                TopBar(tabs: tabs, navFocus: $navFocus, profileStripOpen: $profileStripOpen, select: selectTab, close: leaveNav)
+                TopBar(tabs: tabs, navFocus: $navFocus, select: selectTab, close: leaveNav)
                     // Briefly unfocusable at launch / after a tab switch so focus seeds into the page.
                     .disabled(navLeaving || navSuppressed)
                     .opacity(navLeaving ? 0 : 1)
@@ -243,9 +232,9 @@ struct MainShell: View {
         .environmentObject(topBarVisibility)
         .onAppear {
             FocusProbe.start()
-            // Arriving from "Who's watching?" the shell fades/zooms in for ~0.7 s:
-            // keep the nav unfocusable past that and seed focus into the page, or
-            // the gate's vanishing button handed focus to the rail (seen on device).
+            // Arriving from onboarding the shell fades/zooms in for ~0.7 s: keep the
+            // nav unfocusable past that and seed focus into the page, or the
+            // vanishing button handed focus to the rail (seen on device).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                 if navFocus != nil { leaveNav() } else { focusRouter.land(tab: router.tab) }
                 navSuppressed = false
@@ -323,7 +312,6 @@ struct MainShell: View {
         .onChange(of: navFocus) { old, new in
             // Focus left the rail/top bar into content → land on the last row.
             if old != nil, new == nil, style != .sidebar, !navOpen {
-                profileStripOpen = false
                 focusRouter.land(tab: router.tab)
             }
         }
@@ -341,7 +329,7 @@ struct MainShell: View {
             .animation(Motion.sidebar, value: navOpen)
         Color.black.opacity(navOpen ? 0.3 : 0).ignoresSafeArea().allowsHitTesting(false)
             .animation(Motion.sidebar, value: navOpen)
-        SidebarPanel(tabs: tabs, current: router.tab, navFocus: $navFocus, profileStripOpen: $profileStripOpen,
+        SidebarPanel(tabs: tabs, current: router.tab, navFocus: $navFocus,
                      select: selectTab, close: closeNav)
             .padding(40)
             // Parked off-screen while closed — visible and enabled, like the rail.
@@ -370,7 +358,7 @@ struct MainShell: View {
             } else if heading.contains(.right), navOpen { closeNav() }
         case .rail:
             // Right with nothing beside the panel: back onto the page (as the TV app).
-            if heading.contains(.right), navFocus != nil, !profileStripOpen { leaveNav() }
+            if heading.contains(.right), navFocus != nil { leaveNav() }
             // Left at the edge of the page opens it (not on Detail's card, where
             // Left pages to the previous title). A page's own column comes first.
             else if heading.contains(.left), navFocus == nil, !gate.blocked, router.isAtRoot {
@@ -380,7 +368,7 @@ struct MainShell: View {
         case .topBar:
             // No rail on this side, but a two-pane page still owns Left.
             if heading.contains(.left), navFocus == nil, router.isAtRoot, returnToPageMenuIfNeeded() { return }
-            if heading.contains(.down), navFocus != nil, !profileStripOpen { leaveNav() }
+            if heading.contains(.down), navFocus != nil { leaveNav() }
         }
     }
 
@@ -424,7 +412,6 @@ struct MainShell: View {
 
     /// Back out of the rail/top bar onto the page.
     private func leaveNav() {
-        profileStripOpen = false
         navFocus = nil
         navLeaving = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focusRouter.land(tab: router.tab) }
@@ -477,7 +464,6 @@ struct MainShell: View {
     }
 
     private func closeNav() {
-        profileStripOpen = false
         withAnimation(Motion.sidebar) { navOpen = false }
         navFocus = nil
         // Enable content first (focus requests to a disabled view are dropped), then land.

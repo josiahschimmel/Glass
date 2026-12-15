@@ -24,7 +24,6 @@ struct SettingsCategoryPage: View {
 
 private struct AccountSettings: View {
     @EnvironmentObject private var nav: SettingsNav
-    @EnvironmentObject private var profiles: ProfileStore
     @ObservedObject private var hub = SyncHub.shared
     @ObservedObject private var account = OrivioAccount.shared
     @State private var confirm: ConfirmAction?
@@ -59,18 +58,13 @@ private struct AccountSettings: View {
                 SettingsRow(label: "Glass account", value: "Not configured in this build") {}
             }
         }
-        SettingsGroup(header: "Profiles") {
-            SettingsRow(label: "Manage Profiles", value: "\(profiles.profiles.count)", chevron: true) {
-                nav.push("Manage Profiles") { ManageProfilesPage() }
-            }
-        }
         SettingsGroup(header: "Local Backup", footer: "This profile's add-ons, library, progress, watched marks, collections and settings as one file — without passwords or API keys. Restoring merges; nothing here is removed.") {
             SettingsRow(label: "Export Backup", icon: "square.and.arrow.up") { backup = .export }
             SettingsRow(label: "Restore Backup", icon: "square.and.arrow.down") { backup = .restore }
         }
         SettingsGroup(footer: "Removes Continue Watching and watched marks for this profile on this Apple TV.") {
             SettingsRow(label: "Clear Watch History", destructive: true) {
-                confirm = ConfirmAction(title: "Clear Watch History?", message: "Continue Watching and every watched mark for \(profiles.active.name) will be removed.",
+                confirm = ConfirmAction(title: "Clear Watch History?", message: "Continue Watching and every watched mark on this Apple TV will be removed.",
                                         button: "Clear") {
                     AppStores.shared.progress.clearAll()
                     AppStores.shared.watched.clearAll()

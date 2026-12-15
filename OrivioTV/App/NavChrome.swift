@@ -1,40 +1,5 @@
 import SwiftUI
 
-/// A round avatar: image if set, else initials on the profile colour.
-struct AvatarView: View {
-    let profile: Profile
-    var size: CGFloat = 44
-    @Environment(\.avatarRing) private var ring
-    @ObservedObject private var catalog = AvatarCatalog.shared
-
-    private var imageURL: String? {
-        if let u = profile.avatarURL, !u.isEmpty { return u }
-        return catalog.url(for: profile.avatarID)
-    }
-
-    var body: some View {
-        ZStack {
-            // The catalog's own backdrop colour behind a picture; the profile colour otherwise.
-            if imageURL != nil, let bg = catalog.item(profile.avatarID)?.bgColor.flatMap({ Color(hex: $0) }) {
-                Circle().fill(bg)
-            } else {
-                Circle().fill(profile.color.gradient)
-            }
-            if let url = imageURL {
-                RemoteImage(url: url, maxPixel: ImageSize.avatar, contentMode: .fill, placeholder: false).clipShape(Circle())
-            } else {
-                Text(profile.initials)
-                    .font(.system(size: size * 0.4, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-        }
-        .frame(width: size, height: size)
-        .overlay { if ring > 0 { Circle().strokeBorder(Color.white, lineWidth: ring).padding(-ring - 3) } }
-        .allowsHitTesting(false)
-        .task(id: profile.avatarID) { if profile.avatarID != nil { await catalog.loadIfNeeded() } }
-    }
-}
-
 /// The current time, updated each minute.
 struct ClockText: View {
     var body: some View {
@@ -46,275 +11,20 @@ struct ClockText: View {
     }
 }
 
-/// Mounts the profile card when it opens, and unmounts it a beat after it
-/// closes (it fades out in place first so focus can fall back onto the panel).
-struct StripMount: ViewModifier {
-    let open: Bool
-    @Binding var mounted: Bool
-    /// Bumped on every change, so a reopen cancels a pending unmount.
-    @State private var generation = 0
-    func body(content: Content) -> some View {
-        content.onChange(of: open) { _, now in
-            generation += 1
-            if now { mounted = true } else {
-                let g = generation
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if generation == g { mounted = false } }
-            }
-        }
-    }
-}
-
-/// A nav focus request made while the target is still re-enabling (the panel
-/// coming back from behind the profile card) is dropped; keep asking briefly.
-enum NavFocusRetry {
-    @MainActor
-    /// `after`: wait for the target to be visible first — a view still fading
-    /// in from opacity 0 can't take focus, and the FocusState keeps the refused
-    /// value, so a retry can't tell it failed.
-    static func request(_ target: NavFocus, on binding: FocusState<NavFocus?>.Binding,
-                        after delay: TimeInterval = 0.05, attempt: Int = 0) {
-        guard attempt < 8 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? delay : 0.1)) {
-            guard binding.wrappedValue != target else { return }
-            binding.wrappedValue = target
-            request(target, on: binding, attempt: attempt + 1)
-        }
-    }
-}
-
-// MARK: - Profile switcher (the raised card; same component in all three styles)
-
-/// "Switch Profile": a glass pill label over a raised glass card of large
-/// avatars (a green check on the active one) and a black "+ Add Profile".
-struct ProfileStrip: View {
-    @EnvironmentObject private var profiles: ProfileStore
-    var navFocus: FocusState<NavFocus?>.Binding
-    var onChosen: () -> Void
-    @State private var pinFor: Profile?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: "person.crop.circle")
-                    .font(.system(size: 20, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.white.opacity(0.18)))
-                Text("Switch Profile").font(.system(size: 22, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.leading, 6)
-            .padding(.trailing, 20)
-            .frame(height: 50)
-            .glassCapsule()
-            .allowsHitTesting(false)
-
-            HStack(alignment: .top, spacing: 26) {
-                ForEach(profiles.profiles) { p in
-                    Button { choose(p) } label: {
-                        VStack(spacing: 10) {
-                            FocusedAvatar(profile: p, size: 128)
-                                .overlay(alignment: .topTrailing) {
-                                    if p.id == profiles.activeID {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 34))
-                                            .symbolRenderingMode(.palette)
-                                            .foregroundStyle(.white, Palette.positive)
-                                            .offset(x: 4, y: -4)
-                                    } else if p.pinEnabled {
-                                        Image(systemName: "lock.circle.fill")
-                                            .font(.system(size: 30))
-                                            .symbolRenderingMode(.palette)
-                                            .foregroundStyle(.white, .black.opacity(0.6))
-                                    }
-                                }
-                            Text(p.name).font(.system(size: 21, weight: .semibold)).lineLimit(1).frame(maxWidth: 140)
-                        }
-                    }
-                    .buttonStyle(ProfileAvatarStyle())
-                    .focused(navFocus, equals: .profile(p.id))
-                }
-                Button {
-                    let p = profiles.add(name: "")
-                    choose(p)
-                } label: {
-                    VStack(spacing: 10) {
-                        FocusLift {
-                            Image(systemName: "plus")
-                                .font(.system(size: 46, weight: .medium))
-                                .foregroundStyle(.white)
-                                .frame(width: 128, height: 128)
-                                .background(Circle().fill(Color.black.opacity(0.88)))
-                        }
-                        Text("Add Profile").font(.system(size: 19, weight: .semibold)).foregroundStyle(Palette.textSecondary)
-                    }
-                }
-                .buttonStyle(ProfileAvatarStyle())
-                .focused(navFocus, equals: .addProfile)
-            }
-            .padding(.horizontal, 26)
-            .padding(.top, 22)
-            .padding(.bottom, 18)
-            .background {
-                // Raised glass: lighter than the panel, with a hairline edge.
-                let shape = RoundedRectangle(cornerRadius: 40, style: .continuous)
-                NavGlass(shape: shape)
-                    .overlay(shape.strokeBorder(Color.white.opacity(0.22), lineWidth: 1.5))
-                    .shadow(color: .black.opacity(0.35), radius: PerformanceProfile.isConstrained ? 8 : 30,
-                            y: PerformanceProfile.isConstrained ? 4 : 16)
-            }
-            .focusSection()
-        }
-        .onAppear { navFocus.wrappedValue = .profile(profiles.activeID) }
-        .fullScreenCover(item: $pinFor) { p in
-            PinPadView(title: "Enter PIN for \(p.name)") { pin in
-                if profiles.verifyPIN(pin, for: p.id) {
-                    pinFor = nil
-                    profiles.switchTo(p.id)
-                    onChosen()
-                    return true
-                }
-                return false
-            } onCancel: { pinFor = nil }
-        }
-    }
-
-    private func choose(_ p: Profile) {
-        if p.pinEnabled, p.id != profiles.activeID { pinFor = p; return }
-        profiles.switchTo(p.id)
-        onChosen()
-    }
-}
-
-/// Profile buttons draw their own focus on the picture only (`FocusLift`).
-struct ProfileAvatarStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.foregroundStyle(.white)
-    }
-}
-
-/// A plain button style: the label draws any focus effect itself.
-struct PlainLabelStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label }
-}
-
-/// Lifts its content when the enclosing button is focused (scale, white ring, glow).
-struct FocusLift<Content: View>: View {
-    var ring = true
-    @ViewBuilder let content: () -> Content
-    @Environment(\.isFocused) private var focused
-
-    var body: some View {
-        content()
-            .overlay { if ring && focused { Circle().strokeBorder(Color.white, lineWidth: 3).padding(-5) } }
-            .scaleEffect(focused ? 1.12 : 1)
-            .shadow(color: .black.opacity(focused && !PerformanceProfile.isConstrained ? 0.45 : 0),
-                    radius: PerformanceProfile.isConstrained ? 0 : 18,
-                    y: PerformanceProfile.isConstrained ? 0 : 10)
-            .shadow(color: .white.opacity(focused && !PerformanceProfile.isConstrained ? 0.25 : 0),
-                    radius: PerformanceProfile.isConstrained ? 0 : 14)
-            .animation(Motion.focus, value: focused)
-    }
-}
-
-/// An avatar that lifts when its button is focused.
-struct FocusedAvatar: View {
-    let profile: Profile
-    var size: CGFloat = 44
-    var body: some View {
-        FocusLift { AvatarView(profile: profile, size: size) }
-    }
-}
-
-/// Avatar focus: scale + white ring.
-struct AvatarButtonStyle: ButtonStyle {
-    var selected: Bool
-    var ring: CGFloat = 4
-    var scale: CGFloat = 1.1
-
-    func makeBody(configuration: Configuration) -> some View {
-        Chrome(configuration: configuration, selected: selected, ring: ring, scale: scale)
-    }
-
-    private struct Chrome: View {
-        @Environment(\.isFocused) private var focused
-        let configuration: Configuration
-        let selected: Bool
-        let ring: CGFloat
-        let scale: CGFloat
-
-        var body: some View {
-            configuration.label
-                .environment(\.avatarRing, focused ? ring : (selected ? 2 : 0))
-                .scaleEffect(focused ? scale : 1)
-                .shadow(color: .white.opacity(focused && !PerformanceProfile.isConstrained ? 0.25 : 0),
-                        radius: PerformanceProfile.isConstrained ? 0 : 18)
-                .foregroundStyle(.white)
-                .animation(Motion.focus, value: focused)
-        }
-    }
-}
-
-private struct AvatarRingKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
-extension EnvironmentValues {
-    /// Ring width drawn around an `AvatarView` (set by `AvatarButtonStyle`).
-    var avatarRing: CGFloat {
-        get { self[AvatarRingKey.self] }
-        set { self[AvatarRingKey.self] = newValue }
-    }
-}
-
 // MARK: - A. Apple TV sidebar panel
 
 /// The floating glass panel: x 40 / y 40, 340 wide, radius 40. Focused rows
 /// are a near-white rounded rectangle; the current tab a light glass one.
-/// Selecting the header morphs the panel into the raised profile card.
 struct SidebarPanel: View {
     let tabs: [AppTab]
     let current: AppTab
     var navFocus: FocusState<NavFocus?>.Binding
-    @Binding var profileStripOpen: Bool
     let select: (AppTab) -> Void
     let close: () -> Void
-    @EnvironmentObject private var profiles: ProfileStore
-    @State private var stripMounted = false
 
     var body: some View {
-        // Both stay mounted and swap by opacity: removing the card while it held
-        // focus threw focus out onto the page.
-        ZStack(alignment: .topLeading) {
-            panel
-                .opacity(profileStripOpen ? 0.011 : 1)
-                .scaleEffect(profileStripOpen ? 0.96 : 1, anchor: .topLeading)
-                .disabled(profileStripOpen)
-            if stripMounted {
-                ProfileStrip(navFocus: navFocus) {
-                    withAnimation(Motion.popover) { profileStripOpen = false }
-                    NavFocusRetry.request(.tab(current), on: navFocus, after: 0.15)
-                }
-                .opacity(profileStripOpen ? 1 : 0)
-                .disabled(!profileStripOpen)
-                .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
-            }
-        }
-        .modifier(StripMount(open: profileStripOpen, mounted: $stripMounted))
-        .animation(Motion.popover, value: profileStripOpen)
-        .onExitCommand {
-            if profileStripOpen {
-                withAnimation(Motion.popover) { profileStripOpen = false }
-                NavFocusRetry.request(.profileHeader, on: navFocus, after: 0.15)
-            } else {
-                close()
-            }
-        }
-    }
-
-    private var panel: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button {
-                withAnimation(Motion.popover) { profileStripOpen = true }
-            } label: { SidebarHeaderLabel(profile: profiles.active) }
-                .buttonStyle(PlainLabelStyle())
-                .focused(navFocus, equals: .profileHeader)
+            SidebarHeaderLabel()
                 .padding(.bottom, 22)
             ForEach(tabs) { tab in
                 Button { select(tab) } label: { SidebarItemLabel(tab: tab) }
@@ -328,6 +38,7 @@ struct SidebarPanel: View {
         .frame(width: 340)
         .frame(maxHeight: .infinity, alignment: .top)
         .background { SidebarGlass() }
+        .onExitCommand { close() }
     }
 }
 
@@ -396,28 +107,18 @@ extension SidebarGlass where S == RoundedRectangle {
     init() { self.init(shape: RoundedRectangle(cornerRadius: 40, style: .continuous)) }
 }
 
-/// Avatar · name · clock. Focused: the clock gives way to "Switch Profile" under the name.
+/// "Glass" and the clock. Not focusable: there is one hidden profile and
+/// nothing to switch to.
 struct SidebarHeaderLabel: View {
-    let profile: Profile
-    @Environment(\.isFocused) private var focused
-
     var body: some View {
-        // Focus lifts only the picture (as in the TV app); the row gets no fill.
         HStack(spacing: 14) {
-            FocusedAvatar(profile: profile, size: 42)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(profile.name).font(.system(size: 23, weight: .semibold)).lineLimit(1)
-                if focused {
-                    Text("Switch Profile").font(.system(size: 18, weight: .medium)).opacity(0.75)
-                }
-            }
-            .foregroundStyle(.white)
+            Text("Glass").font(.system(size: 23, weight: .semibold)).foregroundStyle(.white)
             Spacer(minLength: 6)
-            if !focused { ClockText() }
+            ClockText()
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 64)
-        .animation(Motion.focus, value: focused)
+        .allowsHitTesting(false)
     }
 }
 
@@ -485,7 +186,6 @@ struct SidebarRowStyle: ButtonStyle {
 struct SideRail: View {
     let tabs: [AppTab]
     let expanded: Bool
-    @Binding var profileStripOpen: Bool
     var navFocus: FocusState<NavFocus?>.Binding
     let suppressed: Bool
     @ObservedObject var gate: NavGate
@@ -494,42 +194,17 @@ struct SideRail: View {
     let select: (AppTab) -> Void
     let close: () -> Void
     @EnvironmentObject private var router: Router
-    @EnvironmentObject private var profiles: ProfileStore
-    @State private var stripMounted = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.opacity(expanded ? 0.3 : 0).ignoresSafeArea().allowsHitTesting(false)
-            // 0.011, not 0, under the card: still a focus target the moment the
-            // card closes (fully transparent views can't take focus mid-fade).
             column
-                .opacity(profileStripOpen ? 0.011 : (hidden ? 0 : 1))
-                .disabled(profileStripOpen || suppressed || hidden || gate.held || gate.blocked)
-            // Inserted fresh on open (focus moves in on appear); on close it fades
-            // out in place first, so focus falls back onto the rail, not the page.
-            if stripMounted {
-                ProfileStrip(navFocus: navFocus) {
-                    withAnimation(Motion.popover) { profileStripOpen = false }
-                    NavFocusRetry.request(.tab(router.tab), on: navFocus, after: 0.15)
-                }
-                .padding(40)
-                .opacity(profileStripOpen ? 1 : 0)
-                .disabled(!profileStripOpen)
-                .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
-            }
+                .opacity(hidden ? 0 : 1)
+                .disabled(suppressed || hidden || gate.held || gate.blocked)
         }
         .animation(Motion.sidebar, value: expanded)
         .animation(Motion.sidebar, value: hidden)
-        .animation(Motion.popover, value: profileStripOpen)
-        .modifier(StripMount(open: profileStripOpen, mounted: $stripMounted))
-        .onExitCommand {
-            if profileStripOpen {
-                withAnimation(Motion.popover) { profileStripOpen = false }
-                NavFocusRetry.request(.profileHeader, on: navFocus, after: 0.15)
-            } else {
-                close()
-            }
-        }
+        .onExitCommand { close() }
     }
 
     static let rowHeight: CGFloat = 60
@@ -540,18 +215,14 @@ struct SideRail: View {
     private var width: CGFloat { expanded ? 340 : 84 }
 
     /// The tabs never move: they stay centred at the same spot, and the panel
-    /// grows around them — wider for the labels, full height with the profile
+    /// grows around them — wider for the labels, full height with the header
     /// at its top.
     private var column: some View {
         ZStack(alignment: .topLeading) {
             SidebarGlass(shape: RoundedRectangle(cornerRadius: expanded ? 40 : 42, style: .continuous))
                 .frame(width: width, height: expanded ? 1000 : tabsHeight + 28)
                 .frame(maxHeight: .infinity)
-            Button {
-                withAnimation(Motion.popover) { profileStripOpen = true }
-            } label: { SidebarHeaderLabel(profile: profiles.active) }
-                .buttonStyle(PlainLabelStyle())
-                .focused(navFocus, equals: .profileHeader)
+            SidebarHeaderLabel()
                 .frame(width: 316, alignment: .leading)
                 .padding(.leading, 12)
                 .padding(.top, 54)
@@ -638,11 +309,9 @@ struct RailRowStyle: ButtonStyle {
 struct TopBar: View {
     let tabs: [AppTab]
     var navFocus: FocusState<NavFocus?>.Binding
-    @Binding var profileStripOpen: Bool
     let select: (AppTab) -> Void
     let close: () -> Void
     @EnvironmentObject private var router: Router
-    @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var topBarVisibility: TopBarVisibility
 
     var body: some View {
@@ -660,36 +329,17 @@ struct TopBar: View {
                 }
                 Spacer().frame(width: 20)
                 ClockText()
-                Button { withAnimation(Motion.popover) { profileStripOpen.toggle() } } label: {
-                    AvatarView(profile: profiles.active, size: 48)
-                }
-                .buttonStyle(AvatarButtonStyle(selected: false, scale: 1.12))
-                .focused(navFocus, equals: .profileHeader)
+                    .padding(.trailing, 14)
             }
             .padding(.horizontal, 12)
             .frame(height: 68)
             .background { NavGlass(shape: Capsule(), tinted: false) }
-            if profileStripOpen {
-                ProfileStrip(navFocus: navFocus) { closeStrip(then: .tab(router.tab)) }
-                    .transition(.scale(scale: 0.94, anchor: .top).combined(with: .opacity))
-            }
         }
         .frame(maxWidth: .infinity, alignment: .top)
         .padding(.top, 36)
         .opacity(router.tab == .home && !topBarVisibility.visible && navFocus.wrappedValue == nil ? 0 : 1)
         .animation(Motion.popover, value: topBarVisibility.visible)
-        .onExitCommand {
-            if profileStripOpen { closeStrip(then: .profileHeader) } else { close() }
-        }
-    }
-
-    /// Focus goes back into the bar first; the card leaves once it has (a card
-    /// removed while holding focus throws focus onto the page).
-    private func closeStrip(then target: NavFocus) {
-        NavFocusRetry.request(target, on: navFocus)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            withAnimation(Motion.popover) { profileStripOpen = false }
-        }
+        .onExitCommand { close() }
     }
 }
 
