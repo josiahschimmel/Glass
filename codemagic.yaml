@@ -1,0 +1,68 @@
+workflows:
+  glass-ipa:
+    name: Glass unsigned tvOS IPA
+    instance_type: mac_mini_m2
+    environment:
+      xcode: "27.2"
+    scripts:
+      - name: Prepare public configuration
+        script: cp Secrets.example.swift OrivioTV/Secrets.swift
+      - name: Build unsigned IPA
+        script: |
+          set -euo pipefail
+          export GLASS_BUILD_RESULTS="$CM_BUILD_DIR/artifacts/GlassBuild"
+          mkdir -p "$GLASS_BUILD_RESULTS"
+          UNSIGNED=1 ./scripts/make-ipa.sh 2>&1 | tee "$GLASS_BUILD_RESULTS/make-ipa.log"
+    artifacts:
+      - ipa_out/Glass-tvOS-unsigned.ipa
+      - $CM_BUILD_DIR/artifacts/GlassBuild
+
+  glass-tests:
+    name: GlassCore tvOS tests
+    instance_type: mac_mini_m2
+    environment:
+      xcode: "27.2"
+    scripts:
+      - name: Run GlassCore on the newest available Apple TV simulator
+        script: |
+          set -euo pipefail
+          RESULTS="$CM_BUILD_DIR/artifacts/GlassTests"
+          mkdir -p "$RESULTS"
+          exec > >(tee "$RESULTS/tests.log") 2>&1
+          cd "$CM_BUILD_DIR/Packages/GlassCore"
+          UDID=$(python3 - <<'PY'
+          import json, re, subprocess, sys
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          data = json.loads(raw)
+          picks = []
+          for runtime, devices in data.get("devices", {}).items():
+              version = re.search(r"tvOS-(\d+(?:-\d+)*)$", runtime)
+              if not version:
+                  continue
+              for device in devices:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if "Apple TV" not in name:
+                      continue
+                  picks.append((tuple(map(int, version[1].split("-"))), "4K" in name, device["udid"]))
+          if not picks:
+              sys.stderr.write(raw[:6000] + "\n")
+              sys.exit("no Apple TV simulator on this runner")
+          print(max(picks)[2])
+          PY
+          )
+          xcrun simctl bootstatus "$UDID" -b
+          DEST="platform=tvOS Simulator,id=$UDID"
+          echo "Using $DEST"
+          xcodebuild -list
+          xcodebuild test \
+            -resultBundlePath "$RESULTS/GlassCore.xcresult" \
+            -scheme GlassCore \
+            -destination "$DEST" \
+            -derivedDataPath "$CM_BUILD_DIR/GlassCoreDerived" \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+    artifacts:
+      - $CM_BUILD_DIR/artifacts/GlassTests
