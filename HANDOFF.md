@@ -1,5 +1,17 @@
 # Glass v1 handoff
 
+## Sync audit (SY1, SY1b, T2, T6, B1-B4)
+
+`codex/audit-sync`, stacked on `codex/audit-sources`. Third of four stacked PRs. T1 and T7 shipped in #31.
+
+- **SY1 / SY1b**: `SettingsStore.applyRemote` and `AddonManager.applyRemote` return early when the account's value equals what is here (`RemoteApply`, GlassCore). Add-ons compare URL, order and enabled; installed manifests are kept and placeholders still refresh.
+- **T2**: `TraktLedgers.history` (per profile, `trakt.historySent.v1.pN`) remembers each watched mark Trakt accepted, by id and watch time (`TraktHistoryLedger`). A mark Trakt never lists back is POSTed once; a re-watch (new time) goes again.
+- **T6**: `TraktLedgers.watchlist` holds the Trakt watchlist last seen. A title that was there and is gone was removed on trakt.tv: it is removed from Library (a normal removal, so the account hears) instead of POSTed back. `TraktLedgers.ratings` holds the ratings both sides last agreed: a rating changed or removed on trakt.tv while the local one is unchanged is taken from Trakt; one changed here goes up (`TraktWatchlistMerge`, `TraktRatingsMerge`). First pass after the update: old behaviour, nothing taken for a removal. Ledgers clear when the profile's Trakt account changes.
+- **B1**: `ProgressStore.applyRemote(_:isFullSnapshot:)`; Restore Backup passes false, so no Continue Watching row is deleted or pushed as deleted (`ProgressSnapshot.rowsToDrop`).
+- **B2**: the Local Backup footer and export sheet say the file includes add-on links (the AIOStreams link opens that setup) and no passwords, account tokens or TMDB key.
+- **B3**: `ProfileStore.verifyPIN` fails closed for a lock with no local hash (`ProfilePIN`); it used to accept any PIN and push it as the account PIN. No screen calls it today.
+- **B4**: deleting a profile runs `Persistence.removeProfileData` (2 s later on the write queue): every `orivio.*.pN` preference, spilled blob and Home catalog cache for it. Unscoped and legacy profile-1 keys stay.
+
 ## Sources audit (S1, S2)
 
 `codex/audit-sources`, stacked on `codex/search-live-results`. Second of four stacked PRs.

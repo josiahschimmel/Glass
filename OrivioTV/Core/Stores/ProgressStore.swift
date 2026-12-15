@@ -291,7 +291,7 @@ final class ProgressStore: ObservableObject, ProfileScoped {
         }
         // A full snapshot: rows we pushed before that are gone remotely were deleted elsewhere.
         let drop = ProgressSnapshot.rowsToDrop(
-            local: merged.map { .init(id: $0.key, updatedAt: $0.value.updatedAt, isSilent: silent[$0.key] != nil) },
+            local: merged.map { ProgressSnapshot.Row(id: $0.key, updatedAt: $0.value.updatedAt, isSilent: silent[$0.key] != nil) },
             remoteIDs: Set(remote.map(\.id)), isFullSnapshot: isFullSnapshot, now: Date())
         for k in drop { merged[k] = nil }
         // Removals expire on AGE, not on the account forgetting the title.

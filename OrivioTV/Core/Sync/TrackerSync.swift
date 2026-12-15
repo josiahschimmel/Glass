@@ -96,7 +96,7 @@ enum TraktSync {
         let sent = TraktLedgers.load([String: Date].self, TraktLedgers.history, profile: profile) ?? [:]
         let localMarks = watched.items.values.map { TraktHistoryLedger.Mark(id: $0.id, watchedAt: $0.watchedAt) }
         let candidates = watched.items.values.filter { $0.metaID.hasPrefix("tt") }
-        let due = Set(TraktHistoryLedger.toSend(local: candidates.map { .init(id: $0.id, watchedAt: $0.watchedAt) },
+        let due = Set(TraktHistoryLedger.toSend(local: candidates.map { TraktHistoryLedger.Mark(id: $0.id, watchedAt: $0.watchedAt) },
                                                 remoteIDs: remoteIDs, sent: sent).map(\.id))
         let missing = candidates.filter { due.contains($0.id) }
         var posted: [TraktHistoryLedger.Mark] = []
@@ -123,7 +123,7 @@ enum TraktSync {
                 ["ids": ["imdb": id], "seasons": seasons.map { ["number": $0.key, "episodes": $0.value] }]
             }
             try await TraktService.request("/sync/history", method: "POST", body: ["movies": movieBody, "shows": showBody])
-            posted = missing.map { .init(id: $0.id, watchedAt: $0.watchedAt) }
+            posted = missing.map { TraktHistoryLedger.Mark(id: $0.id, watchedAt: $0.watchedAt) }
         }
         // Removals made here.
         let removed = watched.removed.ids.keys.filter { remoteIDs.contains($0) }
