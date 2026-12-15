@@ -90,6 +90,9 @@ Use `workflow_dispatch` as the sole trigger for a separate report workflow. The 
   - `AetherPlaybackEngine(isLive:)` always receives false (`OrivioTV/Player/PlayerViewModel.swift:276`, `OrivioTV/Player/Engine/AetherPlaybackEngine.swift:37–38,274`).
   - Both callers of `ScrobblePolicy.allows` pass false for `isLive` and `isRecording` (`OrivioTV/Player/PlayerViewModel.swift:976`, `OrivioTV/Player/PlayerViewModel+Flow.swift:216`, `Packages/GlassCore/Sources/GlassCore/SyncState.swift:97–98`, `Packages/GlassCore/Tests/GlassCoreTests/SyncStateTests.swift:59–65`).
   - `Palette.live` now colors only the `+N` new-episodes badge (`OrivioTV/Design/Tokens.swift:62`, `OrivioTV/Design/Components/Cards.swift:178`).
+- **Atmos bed size.** Approve a hidden Settings toggle “Atmos bed: 5.1.2 / 7.1.4” (default 5.1.2) for a Sonos Arc A/B? AE 7.82.0 measured 7.1.4 and 9.1.6 PCM beds reaching a Sonos as Dolby Atmos with Continuous Audio Connection off. The measurement omitted the eight-channel 5.1.2 bed (`Sources/AetherEngine/Audio/Spatial/SpatialBedOutput.swift:14–21`). For DTS:X, AE renders a 5.1.2 request into 7.1.4 and lets the receiver map it to the room (`Sources/AetherEngine/Audio/Spatial/SpatialSpeakerLayout.swift:50–56`).
+- **Next engine tag.** Should we bump the pin once the next release is tagged? [AE’s unreleased notes](https://github.com/superuser404notfound/AetherEngine/blob/b896cec6bebf008a6bb2c9d634cd73e3816d5f4b/CHANGELOG.md#L73-L107) cover AE#1265 (bridged DTS or TrueHD backward seeks stalled 5–6 seconds playing and about 28 seconds paused), AE#1268 (re-encoded TrueHD drifted roughly one second ahead over a film) and FFmpegBuild 4.1.3 (some DD+ frames incorrectly signaled Atmos).
+- **Cache experiment.** Add a third arm to the hybrid-cache A/B with the hybrid cache off, a higher `forwardBufferSegments` and `retainsSessionCacheAfterStop` enabled? If direct loading holds up, could we retire `MediaCacheServer` and use `prewarm(url:)`? AE 7.82.0 documents reuse constraints in `Sources/AetherEngine/PlayerState.swift:1330–1367` and `Sources/AetherEngine/AetherEngine+Prewarm.swift:35–78`.
 
 ## Device session checklist
 
@@ -110,6 +113,17 @@ Record build SHA, tvOS version, HDMI/eARC settings, source format and observed r
 - [ ] **S05 and S09.** Measure cold launch to interactive Home separately from playback startup. Sweep a long Home page up and down rapidly, recording focus jumps, placeholders and hitches.
 - [ ] **Wave 2.** Record loading-cover timing, paused and rapid seeks versus saved progress, HDMI recovery on exit, and keyboard/results focus after a failed search and retry.
 - [ ] **Top Shelf visual check.** With working App Group signing, inspect artwork, order, Next Up and resume targets. Advance episodes, switch profiles, lock/unlock a PIN and launch with empty history. Check for stale cards or artwork.
+- [ ] **HDMI output.** Play known TrueHD Atmos and DD+ Atmos samples. For each, record Audio → Format → HDMI output alongside the Sonos app’s format and the current Continuous Audio Connection setting. Note any Multichannel PCM or Stereo result. Switch audio with the sheet open and check that route diagnostics show port types only.
+- [ ] **Display re-sync.** During matched Dolby Vision playback, press Play/Pause three times within two seconds. Expect a brief blank picture followed by Dolby Vision again. Repeat with no preferred criteria and check for “Nothing to re-sync”. Exit or switch titles during the delay and check that the old mode does not return.
+
+## HDMI output and display re-sync
+
+[PR #23](https://github.com/josiahschimmel/Glass/pull/23) on `codex/atmos-output-readout-ci-retry` from `main` at `cf2a514`, independent of sources reliability [#22](https://github.com/josiahschimmel/Glass/pull/22). Leave unmerged for review. App paths below start at `OrivioTV/Player/`.
+
+1. **`40661cf` — Report the tvOS rendering mode.** `UI/PlayerInfoSheet.swift:267–302,572–608` keeps Output for engine delivery and adds HDMI output (System output on other routes). An unavailable mode shows a dash there. The legacy fallback only applies when both delivery and mode are unavailable. `PlayerViewModel.swift:85,209–213,1088–1102` observes mode and route changes during playback, updates on main, logs distinct snapshots without port names and removes observers at teardown. `Packages/GlassCore/Sources/GlassCore/AudioRenderingMode.swift` and `Packages/GlassCore/Tests/GlassCoreTests/AudioRenderingModeTests.swift` cover all modes. The tvOS readout cannot independently confirm what the receiver decoded.
+2. **`eefe832` — Restore the engine’s display criteria.** `DisplayModeManager.swift:55–75`, `PlayerViewModel+Flow.swift:251–261` and `PlayerViewModel.swift:103,253–255` replace the unused app pin with the current window’s criteria. `Packages/GlassCore/Sources/GlassCore/DisplayResync.swift` clears them and restores the same object after 600 ms only if the slot is empty and the session has not cancelled the task. `Packages/GlassCore/Tests/GlassCoreTests/DisplayResyncTests.swift` covers missing, restored, replaced and cancelled criteria. The Video tab still uses `supportsDolbyVision`.
+
+All 98 GlassCore tests passed locally on Swift 6.1.2. The two hardware checks above remain open. Engine options, track confirmation and the five-second badge are unchanged.
 
 ## On-demand playback only
 
