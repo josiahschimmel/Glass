@@ -1,5 +1,28 @@
 # Glass v1 handoff
 
+## Playback start (P1, P2, P4-P8, audio at open, hybrid cache, failover, seek diagnostics)
+
+`codex/playback-start`, stacked on `codex/audit-sync`. Fourth of four stacked PRs; the one Grok builds.
+
+- **P5**: between items `PlaybackEngine.stop(resetDisplayCriteria: false)` keeps the TV's display mode; the real exit (teardown) still calls `stop()`, which resets it.
+- **P1**: `ChapterNames.isCredits` (GlassCore): only real credit/outro chapter names ("End Credits", "Credits", "Outro", "ED", "NCED2"); "Post-Credits Scene", "Opening Credits", "Mid-credits" are not credits.
+- **P2**: `switchSource(..., manual:)`; a failed manual pick keeps the current link playing and shows "That source didn't open" (`SourceSwitchFailure`). Automatic failover is unchanged.
+- **P4**: `appWillResign` keeps the error, Up Next, Still Watching and post-play cards.
+- **P6**: `PlayerPresenter.dismissForDeepLink()` runs the normal `exit()` (progress, scrobble, teardown) and waits for it before a deep link routes.
+- **P7**: the tick publishes `bufferedTime` only on a change of 1 s or more; subtitles draw in `SubtitleOverlay`, which observes `SubtitleController` alone. `VideoHost` re-applies gravity/transform only when an input changed.
+- **P8**: `SubtitleTextDecoder` reads UTF-8 (with or without BOM), UTF-16 LE/BE (BOM or BOM-less), then Latin-1.
+- **Audio at open**: `AetherPlaybackEngine.preferredAudioLanguages` -> `LoadOptions.preferredAudioLanguages` (the only LoadOptions change). Set from settings + `PlaybackMemory` before `start` (`AudioAtOpen`). The post-ready policy keeps the engine's pick when it is an acceptable track (no reload). `AudioTrackRank` untouched.
+- **Hybrid cache** (`MediaCacheServer`): default OFF, "Disk cache" settings group footer says Experimental. Existing installs keep their stored value.
+  - `bytes=-N` answers 206 with the last N bytes (`ByteRangeRequest`).
+  - Startup hold: armed on a new session and same-origin re-entry; released 4 s after the first frame (`noteFirstFrame`, from `engineDidRenderFirstFrame` on the proxy route) or a 60 s failsafe. While held: pool limit 1; an uncovered read outside every worker's `pendingSegment` gets a 307 to `fetchURL` before any header; no side fetch, seek jump, preemption, ramp or throttled retry. After release the pool starts at 2.
+  - `sendRedirect` targets `fetchURL` (`resolvedOrigin ?? origin`); a resolved CDN URL is registered with `EngineLog.registerSecret`.
+  - Rewind margin: once the burst is in, `keepBehindBytes` behind `liveReadAnchor()` is fetched before filling forward.
+  - Seek jumps start with `frontierChunkBytes` (2 MB). A read's first chunks: 512 KB, 2 MB, then 8 MB (`ServeChunkRamp`).
+  - Side-fetch 429/503 -> `noteOriginThrottled` (the pool's ceiling logic), retried after `throttledUntil`.
+  - Not changed: no persistence across sessions, free-space/slack/eviction, `sessionSwapPending`.
+- **Failover**: 8 s with no source bytes during open (`SourceByteState`, from AetherEngine's `.sourceOpened` checkpoint) fails over; 30 s no-ready stays as the backstop.
+- **Diagnostics** (release builds, capture on): `[seek] #n from= target= ms= route=proxy|direct`; `[cache] serve start=…MB hit|partial|miss firstByteMs=… waitedForNetwork=yes|no [seek=#n]` (seek-tagged lines are not capped); `[cache] seek-jump segment at …MB first byte …ms`; `[watchdog] no bytes`.
+
 ## Sync audit (SY1, SY1b, T2, T6, B1-B4)
 
 `codex/audit-sync`, stacked on `codex/audit-sources`. Third of four stacked PRs. T1 and T7 shipped in #31.
