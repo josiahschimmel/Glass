@@ -332,14 +332,19 @@ struct MainShell: View {
         SidebarPanel(tabs: tabs, current: router.tab, navFocus: $navFocus,
                      select: selectTab, close: closeNav)
             .padding(40)
-            // Parked off-screen while closed — visible and enabled, like the rail.
-            // A panel switched from hidden/disabled at open time wasn't yet a focus
-            // target, and every request into it was refused (a frozen remote).
-            .offset(x: navOpen ? 0 : -480)
-            .animation(Motion.sidebar, value: navOpen)
             .disabled(!navOpen)
+            // The focus section and its default go on BEFORE the offset. `.offset`
+            // moves only what is drawn, not the frame later modifiers see, so with
+            // them after it the closed panel's focus area stayed at x 0–420 over
+            // the page and swallowed Left moves into it — Search's keyboard
+            // stuck on its 5th column (5/T/G/B), whose keys start at x 376.
             .focusSection()
             .defaultFocus($navFocus, .tab(router.tab), priority: .userInitiated)
+            // Parked off-screen while closed — still mounted, like the rail.
+            // A panel inserted at open time wasn't yet a focus target, and every
+            // request into it was refused (a frozen remote).
+            .offset(x: navOpen ? 0 : -480)
+            .animation(Motion.sidebar, value: navOpen)
     }
 
     // MARK: Behaviour
