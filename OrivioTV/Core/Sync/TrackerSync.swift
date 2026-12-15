@@ -4,13 +4,13 @@ import GlassCore
 // MARK: - Trakt (§9.2)
 
 /// Two-way watched history, playback progress → Continue Watching,
-/// watchlist ↔ Library, ratings, dropped shows. Per profile; every 5 min while
-/// signed in, skipped during playback.
+/// watchlist ↔ Library, ratings, dropped shows. Per profile, skipped during playback.
 @MainActor
 enum TraktSync {
     private static var running = false
 
     static func sync() async {
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let stores = AppStores.shared
         let flags = stores.traktFlags.value
         let jobs = TrackerSyncPlan.jobs(
@@ -34,6 +34,7 @@ enum TraktSync {
             if jobs.contains(.watchlist) { try await watchlist() }
             if jobs.contains(.ratings) { try await ratings() }
             if jobs.contains(.dropped) { try await dropped() }
+            guard !PlayerPresenter.shared.hasPlayback else { return }
             stores.trakt.lastSync = Date()
             stores.trakt.lastError = nil
         } catch {
@@ -64,12 +65,14 @@ enum TraktSync {
         let watched = stores.watched
         // Pull.
         var remote: [WatchedItem] = []
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let (movies, _) = try await TraktService.request("/sync/watched/movies")
         for m in movies as? [[String: Any]] ?? [] {
             guard let id = ids(m["movie"] as? [String: Any]) else { continue }
             remote.append(WatchedItem(id: id, metaID: id, type: "movie", watchedAt: date(m["last_watched_at"]),
                                       name: (m["movie"] as? [String: Any])?["title"] as? String))
         }
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let (shows, _) = try await TraktService.request("/sync/watched/shows")
         for s in shows as? [[String: Any]] ?? [] {
             let show = s["show"] as? [String: Any]
@@ -127,6 +130,7 @@ enum TraktSync {
     // MARK: Playback progress → Continue Watching
 
     private static func playback() async throws {
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let (obj, _) = try await TraktService.request("/sync/playback?extended=full")
         var rows: [WatchProgress] = []
         for item in obj as? [[String: Any]] ?? [] {
@@ -167,6 +171,7 @@ enum TraktSync {
         let library = AppStores.shared.library
         var remote: [(MetaItem, Date)] = []
         for (path, type) in [("/sync/watchlist/movies", "movie"), ("/sync/watchlist/shows", "series")] {
+            guard !PlayerPresenter.shared.hasPlayback else { return }
             let (obj, _) = try await TraktService.request(path)
             for item in obj as? [[String: Any]] ?? [] {
                 let key = type == "movie" ? "movie" : "show"
@@ -197,6 +202,7 @@ enum TraktSync {
         let store = AppStores.shared.ratings
         var remote: [String: Int] = [:]
         for (path, key) in [("/sync/ratings/movies", "movie"), ("/sync/ratings/shows", "show")] {
+            guard !PlayerPresenter.shared.hasPlayback else { return }
             let (obj, _) = try await TraktService.request(path)
             for item in obj as? [[String: Any]] ?? [] {
                 if let id = ids(item[key] as? [String: Any]), let r = item["rating"] as? Int { remote[id] = r }
@@ -213,6 +219,7 @@ enum TraktSync {
     }
 
     private static func dropped() async throws {
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let (obj, _) = try await TraktService.request("/users/hidden/dropped?type=show&limit=200")
         let dropped = Set((obj as? [[String: Any]] ?? []).compactMap { ids($0["show"] as? [String: Any]) })
         AppStores.shared.watched.droppedShows = dropped

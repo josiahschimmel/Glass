@@ -30,9 +30,19 @@ Removed SIMKL and MDBList services, stores and UI. Old settings and backups igno
 | Files | Use with one AIOStreams manifest |
 | --- | --- |
 | `Core/Stores/SettingsModels.swift:238–280`, `Core/Stores/SettingsStores.swift:73–82`, `App/AppStores.swift:19–20,36,50,70–71` | DebridStore holds profile keys. TorrentSettingsStore holds device settings and defaults to disabled. Creation, profile reload for Debrid, saving and environment injection run independently of manifest count. |
-| `Core/Sync/OrivioSync.swift:602,625,709,720–732,749,782–803`, `Core/Persistence/LocalBackup.swift:32,87` | Account sync transfers torrent settings and separately handles provider credentials. Backup exports and restores torrent settings only of these two stores. Existing settings can therefore be present without a sign-in UI. |
+| `Core/Sync/OrivioSync.swift:609,632,720,731–743,760,793–814`, `Core/Persistence/LocalBackup.swift:32,87` | Account sync transfers torrent settings and separately handles provider credentials. Backup exports and restores torrent settings only of these two stores. Existing settings can therefore be present without a sign-in UI. |
 | `Core/Models/StreamModels.swift:80–82`, `Core/Sources/StreamSearch.swift:160,265,316,327,371,390`, `Screens/Sources/StreamsView.swift:189,506` | Hash-only streams can reach the list. Auto-selection checks Debrid keys or torrent enablement at line 316. Cached filters, failover ordering and the UI also inspect torrent status. |
 | `Core/Sources/StreamResolver.swift:15–41`, `Core/Services/DebridService.swift:28–68,109,182,232,288,323` | Direct URLs bypass both. For a hash-only stream with keys, DebridService tries configured providers and picks a file. Without keys, an enabled TorrServer can resolve it using the stored server URL. Otherwise resolution fails. |
+
+### `codex/sync-cadence-after-removal`
+
+Stacked on `codex/remove-simkl-mdblist` (`9dd50fe`), which merged as #25 (`c866552`). Trakt is the only tracker here. Settings → Sync Now still pulls only the account.
+
+`SyncHub` and GlassCore’s `SyncCadence` replace playback polling with a 600-second idle account cadence. Launch and foreground keep the 15-second floor and 1.5/3-second delay. Closing the last full-screen or parked player schedules one account and tracker pass eight seconds later, allowing HDMI and Home to settle. Restarting playback during the delay cancels the pending pass. Debounced pushes and scrobbling are unchanged. Verify foreground, PiP restore, PiP close and rapid player replacement on tvOS.
+
+### Review note for the separate `codex/play-start` branch
+
+The split at `e39b61f` and `fe24b81` preserves the tree of `5f1b0c6`. On Continue Watching cards, Start Over now checks `allowsActions`. After 0.7 seconds of settled focus, Glass starts a full add-on search. Moving focus away cancels it unless Sources has claimed it.
 
 ### `codex/codemagic-backup` · based on `cf2a514`
 
