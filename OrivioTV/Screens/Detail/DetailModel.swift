@@ -168,7 +168,7 @@ final class DetailModel: ObservableObject {
         search.onEntries = { [weak self, weak search] _ in
             guard let self, let search else { return }
             let settings = AppStores.shared.player.value
-            let filtered = SourceFilters.apply(search.entries, settings: settings)
+            let filtered = SourceFilters.apply(search.entries, settings: settings, minimumSize: search.minimumLinkSize)
             self.previewSources = settings.sourceRanking.preview(filtered)
             var badges: [String] = []
             if search.entries.contains(where: { $0.resolutionLabel == "2160p" }) { badges.append("4K") }

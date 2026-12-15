@@ -91,8 +91,10 @@ final class StreamSearch: ObservableObject {
         let key = ListKey(revision: revision, settings: settings, selected: selected, addonOrder: addonOrder)
         if let cachedList, cachedList.key == key { return cachedList.value }
         let selectedEntries = selected.map { name in entries.filter { $0.addonName == name } } ?? entries
-        let list = SourceList(groups: SourceFilters.group(selectedEntries, settings: settings, addonOrder: addonOrder),
-                              addonNames: Set(entries.map(\.addonName)).sorted())
+        let list = SourceList(groups: SourceFilters.group(selectedEntries, settings: settings, addonOrder: addonOrder,
+                                                          minimumSize: minimumLinkSize),
+                              addonNames: Set(entries.map(\.addonName)).sorted(),
+                              selectedCount: selectedEntries.count)
         cachedList = (key, list)
         return list
     }
@@ -100,6 +102,13 @@ final class StreamSearch: ObservableObject {
     init(meta: MetaItem, video: MetaVideo?) {
         self.meta = meta
         self.video = video
+    }
+
+    /// The link filters' size floor for this title (S1): scaled by the
+    /// episode's or the title's runtime instead of a flat 250 MB.
+    var minimumLinkSize: Int64 {
+        let minutes = video?.runtime ?? LinkSizeFloor.runtimeMinutes(meta.runtime)
+        return LinkSizeFloor.minimumBytes(runtimeMinutes: minutes, isEpisode: video != nil)
     }
 
     var pendingCount: Int { states.filter { $0.status == .searching }.count }
@@ -248,6 +257,10 @@ enum RejectedLinks {
 struct SourceList {
     let groups: [SourceGroup]
     let addonNames: [String]
+    /// Links in the current add-on selection before the filters ran.
+    var selectedCount = 0
+    /// The filters hid every link there was.
+    var filtersHidAll: Bool { groups.isEmpty && selectedCount > 0 }
 }
 
 struct SourceTier: Identifiable {
@@ -271,16 +284,19 @@ extension PlayerSettings {
 
 enum SourceFilters {
     /// Applies the Settings filters. Untagged resolutions are kept by the minimum-resolution filter.
-    static func apply(_ entries: [StreamEntry], settings s: PlayerSettings) -> [StreamEntry] {
+    static func apply(_ entries: [StreamEntry], settings s: PlayerSettings,
+                      minimumSize: Int64 = LinkSizeFloor.defaultBytes) -> [StreamEntry] {
         entries.filter { e in
             e.traits.passesLinkFilters(isTorrent: e.stream.isTorrent, minimumResolution: s.minimumResolution,
                                        hideAV1: s.hideAV1, hdrOnly: s.hdrOnly,
-                                       dolbyVisionOnly: s.dolbyVisionOnly, cachedOnly: s.cachedOnly)
+                                       dolbyVisionOnly: s.dolbyVisionOnly, cachedOnly: s.cachedOnly,
+                                       minimumSizeBytes: minimumSize)
         }
     }
 
-    static func group(_ entries: [StreamEntry], settings s: PlayerSettings, addonOrder: [String]) -> [SourceGroup] {
-        let filtered = s.linkFilters ? apply(entries, settings: s) : entries
+    static func group(_ entries: [StreamEntry], settings s: PlayerSettings, addonOrder: [String],
+                      minimumSize: Int64 = LinkSizeFloor.defaultBytes) -> [SourceGroup] {
+        let filtered = s.linkFilters ? apply(entries, settings: s, minimumSize: minimumSize) : entries
         var byAddon: [String: [StreamEntry]] = [:]
         var order: [String] = []
         for e in filtered {
@@ -320,6 +336,8 @@ enum AutoSelect {
         var autoLink: AutoLinkPrefs
         var settings: PlayerSettings
         var resumeSignature: StreamSignature?
+        /// The link filters' size floor for this title (`StreamSearch.minimumLinkSize`).
+        var minimumLinkSize: Int64 = LinkSizeFloor.defaultBytes
     }
 
     static func eligible(_ e: StreamEntry, ctx: Context) -> Bool {
@@ -386,7 +404,7 @@ enum AutoSelect {
                 return re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
             }
         }
-        if ctx.settings.linkFilters { list = SourceFilters.apply(list, settings: ctx.settings) }
+        if ctx.settings.linkFilters { list = SourceFilters.apply(list, settings: ctx.settings, minimumSize: ctx.minimumLinkSize) }
         return ctx.settings.sourceRanking.ordered(list)
     }
 
