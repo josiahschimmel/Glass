@@ -16,14 +16,11 @@ final class AppStores {
     let home = HomeSettingsStore()
     let player = PlayerSettingsStore()
     let tmdb = TMDBSettingsStore()
-    let mdblist = MDBListSettingsStore()
     let debrid = DebridStore()
     let torrent = TorrentSettingsStore()
     let traktFlags = TraktFlagsStore()
-    let simklFlags = SimklFlagsStore()
     let collections = CollectionsStore()
     let trakt = TraktStore()
-    let simkl = SimklStore()
     let badges = StreamBadgeStore()
     let toasts = ToastCenter.shared
 
@@ -36,8 +33,8 @@ final class AppStores {
     }
 
     private var profileScoped: [ProfileScoped] {
-        [appearance, addons, progress, watched, library, ratings, home, player, tmdb, mdblist, debrid,
-         traktFlags, simklFlags, trakt, simkl, badges]
+        [appearance, addons, progress, watched, library, ratings, home, player, tmdb, debrid,
+         traktFlags, trakt, badges]
     }
 
     func reloadProfileScoped() {
@@ -50,8 +47,8 @@ final class AppStores {
         // Every debounced settings store: 0.4 s is enough to lose a toggle when
         // the app is backgrounded right after it is changed.
         let savers: [() -> Void] = [appearance.saveNow, home.saveNow, player.saveNow, tmdb.saveNow,
-                                   mdblist.saveNow, debrid.saveNow, torrent.saveNow,
-                                   traktFlags.saveNow, simklFlags.saveNow]
+                                   debrid.saveNow, torrent.saveNow,
+                                   traktFlags.saveNow]
         for saver in savers { saver() }
     }
 }
@@ -70,14 +67,11 @@ extension View {
             .environmentObject(s.home)
             .environmentObject(s.player)
             .environmentObject(s.tmdb)
-            .environmentObject(s.mdblist)
             .environmentObject(s.debrid)
             .environmentObject(s.torrent)
             .environmentObject(s.traktFlags)
-            .environmentObject(s.simklFlags)
             .environmentObject(s.collections)
             .environmentObject(s.trakt)
-            .environmentObject(s.simkl)
             .environmentObject(s.badges)
             .environmentObject(s.toasts)
     }

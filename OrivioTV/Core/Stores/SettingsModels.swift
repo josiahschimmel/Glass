@@ -183,6 +183,7 @@ struct PlayerSettings: SettingsModel {
     // Sources
     var linkFilters = true
     var linksPerResolution = 6
+    var useAIOStreamsOrder = false
     var sourceSearchPatience = 45
     var minimumResolution: String?
     var hideAV1 = false
@@ -233,12 +234,6 @@ struct TMDBSettings: SettingsModel {
     var language = "en-US"
     var enrichContinueWatching = true
     var isUsable: Bool { enabled && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty }
-}
-
-struct MDBListSettings: SettingsModel {
-    var enabled = false
-    var apiKey = ""
-    var isUsable: Bool { enabled && !apiKey.isEmpty }
 }
 
 enum DebridProvider: String, Codable, CaseIterable, Identifiable {

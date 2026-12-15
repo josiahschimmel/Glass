@@ -232,7 +232,7 @@ struct CollectionScreen: View {
                 .frame(height: 400)
         case .needsTrakt:
             OrivioEmptyState(icon: "link", title: "Connect Trakt",
-                             message: "This folder pulls titles from Trakt. Connect it in Settings → Trakt & SIMKL.")
+                             message: "This folder pulls titles from Trakt. Connect it in Settings → Trakt.")
                 .frame(height: 400)
         case .items:
             EmptyView()

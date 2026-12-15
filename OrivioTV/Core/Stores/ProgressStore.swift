@@ -294,7 +294,7 @@ final class ProgressStore: ObservableObject, ProfileScoped {
         }
         // Removals expire on AGE, not on the account forgetting the title.
         // Retiring a tombstone as soon as the account stopped returning the
-        // show let the next Trakt/SIMKL/Stremio merge hand back its old row,
+        // show let the next Trakt/Stremio merge hand back its old row,
         // and the removed card reappeared. A newer row (watched again) lifts a
         // removal on its own, so keeping it longer never hides a real re-watch.
         removed.prune(olderThan: Date().addingTimeInterval(-Self.removalLife))
@@ -305,7 +305,7 @@ final class ProgressStore: ObservableObject, ProfileScoped {
         saveNow()
     }
 
-    /// Merge from a tracker (Trakt/SIMKL/Stremio). Requests a push.
+    /// Merge from a tracker (Trakt/Stremio). Requests a push.
     func mergeFromTracker(_ rows: [WatchProgress]) {
         var changed = false
         for r in rows {

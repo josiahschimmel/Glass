@@ -6,15 +6,11 @@ final class SyncStateTests: XCTestCase {
     private let later = Date(timeIntervalSince1970: 2_000)
 
     func testAccountSyncPlan() {
-        XCTAssertTrue(AccountSyncPlan.scopes(signedIn: false, busy: false, light: false).isEmpty)
-        XCTAssertTrue(AccountSyncPlan.scopes(signedIn: true, busy: true, light: false).isEmpty)
+        XCTAssertTrue(AccountSyncPlan.scopes(signedIn: false, busy: false).isEmpty)
+        XCTAssertTrue(AccountSyncPlan.scopes(signedIn: true, busy: true).isEmpty)
 
         XCTAssertEqual(
-            AccountSyncPlan.scopes(signedIn: true, busy: false, light: true),
-            [.watchProgress, .watched, .library]
-        )
-        XCTAssertEqual(
-            AccountSyncPlan.scopes(signedIn: true, busy: false, light: false),
+            AccountSyncPlan.scopes(signedIn: true, busy: false),
             [.profiles, .addons, .collections, .homeCatalog, .profileSettings, .providerCredentials, .watchProgress, .watched, .library]
         )
     }

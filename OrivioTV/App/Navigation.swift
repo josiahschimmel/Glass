@@ -109,10 +109,16 @@ struct PlaybackRequest: Identifiable {
 @MainActor
 final class PlayerPresenter: ObservableObject {
     static let shared = PlayerPresenter()
-    @Published var request: PlaybackRequest?
+    @Published var request: PlaybackRequest? {
+        didSet { onPlaybackChanged?() }
+    }
+    var onPlaybackChanged: (() -> Void)?
     private weak var activeModel: PlayerViewModel?
     /// The view model kept alive while Picture in Picture runs.
-    var parkedModel: PlayerViewModel?
+    var parkedModel: PlayerViewModel? {
+        didSet { onPlaybackChanged?() }
+    }
+    var hasPlayback: Bool { isPresenting || parkedModel != nil }
 
     var isPresenting: Bool { request != nil }
 

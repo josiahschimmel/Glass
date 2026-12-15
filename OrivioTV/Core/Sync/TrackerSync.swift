@@ -4,13 +4,13 @@ import GlassCore
 // MARK: - Trakt (§9.2)
 
 /// Two-way watched history, playback progress → Continue Watching,
-/// watchlist ↔ Library, ratings, dropped shows. Per profile; every 5 min while
-/// signed in, skipped during playback.
+/// watchlist ↔ Library, ratings, dropped shows. Per profile, skipped during playback.
 @MainActor
 enum TraktSync {
     private static var running = false
 
     static func sync() async {
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let stores = AppStores.shared
         let flags = stores.traktFlags.value
         let jobs = TrackerSyncPlan.jobs(
@@ -34,6 +34,7 @@ enum TraktSync {
             if jobs.contains(.watchlist) { try await watchlist() }
             if jobs.contains(.ratings) { try await ratings() }
             if jobs.contains(.dropped) { try await dropped() }
+            guard !PlayerPresenter.shared.hasPlayback else { return }
             stores.trakt.lastSync = Date()
             stores.trakt.lastError = nil
         } catch {
@@ -64,12 +65,14 @@ enum TraktSync {
         let watched = stores.watched
         // Pull.
         var remote: [WatchedItem] = []
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let (movies, _) = try await TraktService.request("/sync/watched/movies")
         for m in movies as? [[String: Any]] ?? [] {
             guard let id = ids(m["movie"] as? [String: Any]) else { continue }
             remote.append(WatchedItem(id: id, metaID: id, type: "movie", watchedAt: date(m["last_watched_at"]),
                                       name: (m["movie"] as? [String: Any])?["title"] as? String))
         }
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let (shows, _) = try await TraktService.request("/sync/watched/shows")
         for s in shows as? [[String: Any]] ?? [] {
             let show = s["show"] as? [String: Any]
@@ -127,6 +130,7 @@ enum TraktSync {
     // MARK: Playback progress → Continue Watching
 
     private static func playback() async throws {
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let (obj, _) = try await TraktService.request("/sync/playback?extended=full")
         var rows: [WatchProgress] = []
         for item in obj as? [[String: Any]] ?? [] {
@@ -167,6 +171,7 @@ enum TraktSync {
         let library = AppStores.shared.library
         var remote: [(MetaItem, Date)] = []
         for (path, type) in [("/sync/watchlist/movies", "movie"), ("/sync/watchlist/shows", "series")] {
+            guard !PlayerPresenter.shared.hasPlayback else { return }
             let (obj, _) = try await TraktService.request(path)
             for item in obj as? [[String: Any]] ?? [] {
                 let key = type == "movie" ? "movie" : "show"
@@ -197,6 +202,7 @@ enum TraktSync {
         let store = AppStores.shared.ratings
         var remote: [String: Int] = [:]
         for (path, key) in [("/sync/ratings/movies", "movie"), ("/sync/ratings/shows", "show")] {
+            guard !PlayerPresenter.shared.hasPlayback else { return }
             let (obj, _) = try await TraktService.request(path)
             for item in obj as? [[String: Any]] ?? [] {
                 if let id = ids(item[key] as? [String: Any]), let r = item["rating"] as? Int { remote[id] = r }
@@ -213,162 +219,9 @@ enum TraktSync {
     }
 
     private static func dropped() async throws {
+        guard !PlayerPresenter.shared.hasPlayback else { return }
         let (obj, _) = try await TraktService.request("/users/hidden/dropped?type=show&limit=200")
         let dropped = Set((obj as? [[String: Any]] ?? []).compactMap { ids($0["show"] as? [String: Any]) })
         AppStores.shared.watched.droppedShows = dropped
-    }
-}
-
-// MARK: - SIMKL (§9.3)
-
-struct SimklSession: Codable, Equatable {
-    var accessToken: String
-    var username: String?
-}
-
-/// SIMKL login per profile (PIN flow, client id only).
-@MainActor
-final class SimklStore: ObservableObject, ProfileScoped {
-    @Published private(set) var session: SimklSession?
-    @Published var lastSync: Date?
-    @Published var lastError: String?
-
-    init() { reloadForActiveProfile() }
-
-    var isSignedIn: Bool { session != nil }
-
-    func reloadForActiveProfile() {
-        session = Persistence.loadScoped(SimklSession.self, base: "simkl.session.v1", profile: ProfileScope.current)
-    }
-
-    func set(_ s: SimklSession?) {
-        session = s
-        if let s { Persistence.saveScoped(s, base: "simkl.session.v1", profile: ProfileScope.current) } else {
-            Persistence.set(nil, forKey: Persistence.key("simkl.session.v1", profile: ProfileScope.current))
-        }
-    }
-}
-
-@MainActor
-enum SimklService {
-    static let base = "https://api.simkl.com"
-    static var clientID: String { Secrets.simklClientID }
-    static var isConfigured: Bool { !clientID.isEmpty }
-
-    struct PinInfo { var userCode: String; var url: String; var interval: TimeInterval; var expiresAt: Date }
-
-    private static func get(_ path: String, token: String?) async throws -> Any {
-        guard let url = URL(string: base + path) else { throw HTTPError.badURL(path) }
-        var h = ["simkl-api-key": clientID, "Content-Type": "application/json"]
-        if let token { h["Authorization"] = "Bearer \(token)" }
-        let (d, _) = try await HTTP.data(HTTP.request(url, headers: h, fresh: true, timeout: 30), session: HTTP.ephemeral)
-        return (try? JSONSerialization.jsonObject(with: d)) ?? [:]
-    }
-
-    static func startPin() async throws -> PinInfo {
-        // Do NOT send `redirect`: this API key registers no redirect URI, and
-        // SIMKL answers every /oauth/pin with 403 "invalid redirect_uri" if one
-        // is present. The PIN flow doesn't need it (the user enters the code).
-        let obj = try await get("/oauth/pin?client_id=\(HTTP.encodeComponent(clientID))", token: nil) as? [String: Any] ?? [:]
-        guard let code = obj["user_code"] as? String else { throw HTTPError.notJSON }
-        return PinInfo(userCode: code, url: obj["verification_url"] as? String ?? "https://simkl.com/pin",
-                       interval: TimeInterval(obj["interval"] as? Int ?? 5), expiresAt: Date().addingTimeInterval(TimeInterval(obj["expires_in"] as? Int ?? 900)))
-    }
-
-    static func poll(_ pin: PinInfo) async throws -> String {
-        while Date() < pin.expiresAt {
-            try Task.checkCancellation()
-            try await Task.sleep(nanoseconds: UInt64(pin.interval * 1_000_000_000))
-            if let obj = try? await get("/oauth/pin/\(pin.userCode)?client_id=\(clientID)", token: nil) as? [String: Any],
-               (obj["result"] as? String) == "OK", let token = obj["access_token"] as? String { return token }
-        }
-        throw HTTPError.other("The code expired. Start a new SIMKL code.")
-    }
-
-    static func username(_ token: String) async -> String? {
-        let obj = try? await get("/users/settings", token: token) as? [String: Any]
-        return (obj?["user"] as? [String: Any])?["name"] as? String
-    }
-
-    /// Watched history, watchlist, ratings. Decoded into small dictionaries per
-    /// bucket and transformed off the main actor (huge libraries jetsammed the app).
-    static func sync() async {
-        let stores = AppStores.shared
-        guard let token = stores.simkl.session?.accessToken else { return }
-        let flags = stores.simklFlags.value
-        do {
-            let raw = try await get("/sync/all-items/?extended=full&episode_watched_at=yes", token: token)
-            let parsed = await Task.detached(priority: .utility) { parse(raw) }.value
-            if flags.syncHistory { stores.watched.mergeFromTracker(parsed.watched) }
-            if flags.syncWatchlist { stores.library.mergeFromTracker(parsed.watchlist) }
-            if flags.syncRatings {
-                let r = (try? await get("/sync/ratings", token: token)) ?? [:]
-                let ratings = await Task.detached(priority: .utility) { parseRatings(r) }.value
-                if !ratings.isEmpty { stores.ratings.applyRemote(ratings.merging(stores.ratings.ratings) { _, l in l }) }
-            }
-            stores.simkl.lastSync = Date()
-            stores.simkl.lastError = nil
-        } catch {
-            stores.simkl.lastError = error.localizedDescription
-        }
-    }
-
-    private nonisolated static func imdb(_ item: [String: Any]?) -> String? {
-        let ids = item?["ids"] as? [String: Any]
-        if let i = ids?["imdb"] as? String, !i.isEmpty { return i }
-        return nil
-    }
-
-    private nonisolated static func parse(_ raw: Any) -> (watched: [WatchedItem], watchlist: [(MetaItem, Date)]) {
-        let root = raw as? [String: Any] ?? [:]
-        // With or without fractional seconds (a bare ISO formatter rejected
-        // `.000Z` and every such date became "now").
-        let date: (String) -> Date? = { DateParsing.parse($0) }
-        var watched: [WatchedItem] = []
-        var watchlist: [(MetaItem, Date)] = []
-        for m in root["movies"] as? [[String: Any]] ?? [] {
-            let movie = m["movie"] as? [String: Any]
-            guard let id = imdb(movie) else { continue }
-            let title = movie?["title"] as? String ?? ""
-            let at = (m["last_watched_at"] as? String).flatMap(date) ?? Date()
-            switch m["status"] as? String {
-            case "completed": watched.append(WatchedItem(id: id, metaID: id, type: "movie", watchedAt: at, name: title))
-            case "plantowatch":
-                watchlist.append((MetaItem(id: id, type: "movie", name: title, poster: "https://images.metahub.space/poster/medium/\(id)/img"),
-                                  (m["added_to_watchlist_at"] as? String).flatMap(date) ?? Date()))
-            default: break
-            }
-        }
-        for key in ["shows", "anime"] {
-            for s in root[key] as? [[String: Any]] ?? [] {
-                let show = s["show"] as? [String: Any]
-                guard let id = imdb(show) else { continue }
-                let title = show?["title"] as? String ?? ""
-                if s["status"] as? String == "plantowatch" {
-                    watchlist.append((MetaItem(id: id, type: "series", name: title, poster: "https://images.metahub.space/poster/medium/\(id)/img"),
-                                      (s["added_to_watchlist_at"] as? String).flatMap(date) ?? Date()))
-                }
-                for season in s["seasons"] as? [[String: Any]] ?? [] {
-                    guard let sn = season["number"] as? Int, sn > 0 else { continue }
-                    for ep in season["episodes"] as? [[String: Any]] ?? [] {
-                        guard let en = ep["number"] as? Int else { continue }
-                        let at = (ep["watched_at"] as? String).flatMap(date) ?? Date()
-                        watched.append(WatchedItem(id: "\(id):\(sn):\(en)", metaID: id, type: "series", season: sn, episode: en, watchedAt: at, name: title))
-                    }
-                }
-            }
-        }
-        return (watched, watchlist)
-    }
-
-    private nonisolated static func parseRatings(_ raw: Any) -> [String: Int] {
-        let root = raw as? [String: Any] ?? [:]
-        var out: [String: Int] = [:]
-        for (key, inner) in [("movies", "movie"), ("shows", "show"), ("anime", "show")] {
-            for r in root[key] as? [[String: Any]] ?? [] {
-                if let id = imdb(r[inner] as? [String: Any]), let v = r["user_rating"] as? Int { out[id] = v }
-            }
-        }
-        return out
     }
 }

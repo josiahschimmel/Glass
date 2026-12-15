@@ -5,7 +5,6 @@ import GlassCore
 final class DetailModel: ObservableObject {
     @Published var meta: MetaItem
     @Published private(set) var enrichment: TMDBEnrichment?
-    @Published private(set) var ratings: [ExternalRating] = []
     @Published private(set) var advisories: [ParentalAdvisory] = []
     @Published private(set) var comments: [TraktComment] = []
     @Published private(set) var collectionParts: [MetaItem] = []
@@ -135,9 +134,6 @@ final class DetailModel: ObservableObject {
             fallbackCast = await CastService.cast(for: meta)
         }
         if let imdb = meta.imdbID {
-            if stores.mdblist.value.isUsable {
-                ratings = await MDBListService.ratings(imdbID: imdb, isSeries: meta.isSeries, apiKey: stores.mdblist.value.apiKey)
-            }
             if stores.player.value.parentalGuide { advisories = await ParentalGuideService.guide(imdbID: imdb) }
         }
     }
@@ -173,7 +169,7 @@ final class DetailModel: ObservableObject {
             guard let self, let search else { return }
             let settings = AppStores.shared.player.value
             let filtered = SourceFilters.apply(search.entries, settings: settings)
-            self.previewSources = SourceRanking.preview(filtered, score: \.sourceScore)
+            self.previewSources = settings.sourceRanking.preview(filtered)
             var badges: [String] = []
             if search.entries.contains(where: { $0.resolutionLabel == "2160p" }) { badges.append("4K") }
             if search.entries.contains(where: { $0.traits.isDolbyVision }) { badges.append("Dolby Vision") }
