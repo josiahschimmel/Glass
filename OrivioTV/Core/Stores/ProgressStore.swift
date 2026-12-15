@@ -265,7 +265,9 @@ final class ProgressStore: ObservableObject, ProfileScoped {
 
     // MARK: Sync
 
-    func applyRemote(_ remote: [WatchProgress]) {
+    /// `isFullSnapshot`: the account's whole list, so rows it lacks were
+    /// removed elsewhere. Restore Backup passes false: a file only adds (B1).
+    func applyRemote(_ remote: [WatchProgress], isFullSnapshot: Bool = true) {
         var merged = entries
         for r in remote {
             // Same timestamp = the row we already hold (usually our own push
@@ -288,10 +290,10 @@ final class ProgressStore: ObservableObject, ProfileScoped {
             merged[r.id] = copy
         }
         // A full snapshot: rows we pushed before that are gone remotely were deleted elsewhere.
-        let remoteKeys = Set(remote.map(\.id))
-        for (k, v) in merged where !remoteKeys.contains(k) && silent[k] == nil && v.updatedAt < Date().addingTimeInterval(-120) {
-            merged[k] = nil
-        }
+        let drop = ProgressSnapshot.rowsToDrop(
+            local: merged.map { .init(id: $0.key, updatedAt: $0.value.updatedAt, isSilent: silent[$0.key] != nil) },
+            remoteIDs: Set(remote.map(\.id)), isFullSnapshot: isFullSnapshot, now: Date())
+        for k in drop { merged[k] = nil }
         // Removals expire on AGE, not on the account forgetting the title.
         // Retiring a tombstone as soon as the account stopped returning the
         // show let the next Trakt/Stremio merge hand back its old row,

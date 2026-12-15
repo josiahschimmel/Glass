@@ -1,5 +1,6 @@
 import Foundation
 import Compression
+import GlassCore
 
 /// Storage rules (tvOS):
 /// - Only `Library/Caches` and `tmp` are writable; writes elsewhere fail silently.
@@ -118,6 +119,32 @@ enum Persistence {
 
     static func saveScoped<T: Encodable>(_ value: T, base: String, profile: Int) {
         save(value, key: key(base, profile: profile))
+    }
+
+    /// Deletes everything stored under a profile's `.pN` keys: preferences,
+    /// spilled blobs and its Home catalog cache (B4). Unscoped device keys
+    /// and the legacy profile-1 keys are left alone. Runs on `writeQueue`
+    /// after a delay, so debounced saves already queued for the profile land
+    /// first and are then removed, not written back afterwards.
+    static func removeProfileData(_ profile: Int) {
+        writeQueue.asyncAfter(deadline: .now() + 2) {
+            let belongs = { (k: String) in ProfileStorageKeys.belongs(k, prefix: prefix, profile: profile) }
+            for k in defaults.dictionaryRepresentation().keys where belongs(k) {
+                defaults.removeObject(forKey: k)
+            }
+            for k in (try? overflowKeys()) ?? [] where belongs(k) {
+                try? overflowRemove(k, forMigration: true)
+            }
+            let fm = FileManager.default
+            for url in (try? fm.contentsOfDirectory(at: dataURL, includingPropertiesForKeys: nil)) ?? [] {
+                if let k = url.lastPathComponent.removingPercentEncoding, belongs(k) { try? fm.removeItem(at: url) }
+            }
+            let homeSuffix = ".p\(profile).json"
+            for url in (try? fm.contentsOfDirectory(at: cachesURL, includingPropertiesForKeys: nil)) ?? []
+            where url.lastPathComponent.hasPrefix("orivio-home-catalogs") && url.lastPathComponent.hasSuffix(homeSuffix) {
+                try? fm.removeItem(at: url)
+            }
+        }
     }
 
     /// Rescues any defaults blob already over the ceiling into a file so a legacy
