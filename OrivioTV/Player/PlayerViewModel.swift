@@ -495,11 +495,14 @@ final class PlayerViewModel: ObservableObject {
                                                  ranking: settings.value.sourceRanking)
         guard let next = ranked.first(where: { !triedLinks.contains($0.rejectionKey) }) else { return false }
         decisions.log("failover", next.sourceAddonName, "link failed: \(message)")
-        switchSource(to: next, at: position, label: "Trying another source…")
+        switchSource(to: next, at: position, label: "Trying another source…", manual: false)
         return true
     }
 
-    func switchSource(to e: StreamEntry, at position: Double? = nil, label: String = "Switching source…") {
+    /// `manual`: the viewer picked this link (Sources). A pick that fails to
+    /// open leaves the playing link alone (P2); a failover keeps failing over.
+    func switchSource(to e: StreamEntry, at position: Double? = nil, label: String = "Switching source…",
+                      manual: Bool = true) {
         guard isActive else { return }
         cancelNextSearch()
         let resumeAt = position ?? max(currentTime, 0)
@@ -529,7 +532,15 @@ final class PlayerViewModel: ObservableObject {
                 trace?.mark("resolve failed")
                 cancelTransition()
                 triedLinks.insert(e.rejectionKey)
-                handleFailure(error.localizedDescription)
+                switch SourceSwitchFailure.outcome(isManualPick: manual) {
+                case .keepCurrent:
+                    // The current link was never touched: it is still playing
+                    // (or still showing its own error card).
+                    decisions.log("source", e.sourceAddonName, "picked link didn't open: \(error.localizedDescription)")
+                    showToast("That source didn't open")
+                case .failOver:
+                    handleFailure(error.localizedDescription)
+                }
             }
         }
     }
@@ -934,14 +945,12 @@ final class PlayerViewModel: ObservableObject {
             introRange = c.start...max(c.start + 1, c.end)
             decisions.log("intro", "chapter", c.title)
         }
-        let creditWords = ["credit", "outro", "closing", "ending", "end", "ed"]
-        if let c = chapters.first(where: { c in
-            c.start > duration * 0.6 && creditWords.contains { w in
-                let t = c.title.lowercased()
-                return t == w || t.contains(w == "end" || w == "ed" ? "\(w) " : w) || t.hasPrefix(w)
-            }
-        }) {
+        // P1: whole credit names only. Prefix and substring matches took
+        // "The Locked Door", "Edward" and "Endgame" past 60 % for credits,
+        // marked the title watched there and fired Up Next mid-episode.
+        if let c = chapters.first(where: { $0.start > duration * 0.6 && ChapterNames.isCredits($0.title) }) {
             creditsStart = c.start
+            decisions.log("credits", "chapter", c.title)
         }
         if introRange == nil, settings.value.aniSkip, meta.genres.contains(where: { $0.lowercased().contains("anim") }) {
             introTask?.cancel()
@@ -1117,7 +1126,13 @@ final class PlayerViewModel: ObservableObject {
             engine?.pause()
             isPaused = true
             pausedAt = Date()
-            overlay = .pauseInfo
+            // P4: an error, Up Next, Still Watching or post-play card stays;
+            // the pause screen replaced it (an error came back as the pause
+            // screen of a dead engine).
+            switch overlay {
+            case .error, .upNext, .stillWatching, .postPlay: break
+            default: overlay = .pauseInfo
+            }
         }
         saveProgress(transient: false)
     }
