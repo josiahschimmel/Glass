@@ -1,5 +1,22 @@
 # Glass v1 handoff
 
+## AetherEngine 7.83.0
+
+`codex/aetherengine-7.83.0` from `main` at `fd88958` (#27). Architect-approved: the exact pin in `Packages/GlassPlayback/Package.swift` moves from `7.82.0` to `7.83.0` ([`d32ebee`](https://github.com/superuser404notfound/AetherEngine/tree/d32ebee2efa25a607039a3432cd42571bb85a8b8), [release notes](https://github.com/superuser404notfound/AetherEngine/blob/7.83.0/CHANGELOG.md)). `Package.resolved` is untouched.
+
+- No Glass code changes were needed. Traits (`TrueHDObjectAudio`, `DolbyVisionFelCurves`), the tvOS 17.4 floor, swift-tools 6.1 and the LibTrueHD requirement (3.2.1, up to next minor) are unchanged; FFmpegBuild's floor rises from 4.1.0 to 4.1.3. No public declaration Glass uses was removed or changed. The only changed public enums (`RecordingFailure` gained `lookbackUnavailable`; `ScanStop` and `VideoProjection` are new) are unused in Glass, and Glass adopts none of AE's public protocols.
+- `AGENTS.md`, `project.yml` and the setup note below name the new pin. Older notes that cite 7.82.0 line numbers stay as written.
+- Merged since the Dec 14 brief: #24 Codemagic, #22 sources reliability, #23 HDMI output, #25 SIMKL/MDBList removal, #26 sync cadence, #27 play start. Their sections below are kept for reference.
+
+Device checks before acceptance (roll back to 7.82.0 if Atmos or Dolby Vision regresses):
+
+1. TrueHD Atmos: the Sonos app shows Dolby Atmos, the up-firing speakers are audible and the HDMI output row reads Dolby Atmos.
+2. DTS-HD MA: pause about 3 minutes in, seek back to 0:10; playback resumes in under 2 s. Repeat while playing.
+3. A long plain TrueHD 7.1 film: lip sync still holds in the last 10 minutes.
+4. A DD+ 5.1 remux without Atmos: no Atmos badge.
+5. A Dolby Vision Profile 7 FEL title: the TV enters Dolby Vision and the picture is correct.
+6. Resume a remote MKV mid-film: time to first frame is no worse than on 7.82.0.
+
 ## Sources reliability
 
 [PR #22](https://github.com/josiahschimmel/Glass/pull/22) on `codex/sources-reliability-ci-retry` from `main` at `cf2a514` (#19). Leave unmerged for review. Line numbers in this section refer to `eee1a25`. App paths start at `OrivioTV/`, core paths at `Packages/GlassCore/Sources/GlassCore/` and tests at `Packages/GlassCore/Tests/GlassCoreTests/`.
