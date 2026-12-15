@@ -1,5 +1,16 @@
 # Glass v1 handoff
 
+## Search keyboard focus
+
+`codex/fix-search-keyboard-focus` (#30) from `main` at `e69b99e` (#29). Second of the three UI PRs.
+
+Bug: on Search's grid keyboard, Left from the fifth column (5/T/G/B) did nothing, and Back did nothing on most keys (sidebar style, the default).
+
+1. **Left** (`c49e911`, `RootView` `sidebarChrome`). The closed sidebar is parked with `.offset(x: -480)`, but its `.focusSection()` and `.defaultFocus` came after the offset. `.offset` moves only the drawing, not the frame later modifiers see, so the closed panel's focus area stayed at x 0–420 over every page (40 padding + 340 panel + 40) and took Left moves aimed into it. The keyboard's keys are 64 pt at a 76 pt pitch from x 72, so column 5 is the first that starts inside that strip (x 376); column 6 starts at 452 and still reached column 5. The focus section and default now go before the offset.
+2. **Back, and a fallback for Left** (`92da48e`). `backAtRoot` opens the sidebar only when focus passes `focusedAtPageEdge` (x <= 180, so keyboard columns 1–2). Its special case `FocusProbe.focusedInSystemSearch` was for the old `.searchable` keyboard and matched nothing once the grid keyboard replaced it (e0bbf1f); it is removed. Search now registers its keyboard with `PageMenuRouter`, like Settings' categories and Library's sections: Left/Back out of the results lands on the last key used, Back from any key opens the sidebar, and a Left the focus engine still refuses inside the keyboard steps one key left (`PageMenuRouter.stepLeft`), so only the first column's Left reaches the nav. The keyboard layout is unchanged.
+
+Not reproduced in the simulator (no Mac here): the cause comes from the code, the layout arithmetic and the history. To confirm, run with `-tab search -traceFocus` and press Left from T before and after `c49e911`.
+
 ## First launch, profiles and icon
 
 `codex/ui-first-launch-profiles-icon` from `main` at `353f175` (#28). First of three UI PRs that go before the held audit branches.
