@@ -599,26 +599,39 @@ final class OrivioSync {
         var home: HomeSettings
         var player: PlayerSettings
         var tmdb: TMDBSettings
-        var mdblist: MDBListSettings
         var torrent: TorrentSettings
         var traktFlags: TrackerFlags
-        var simklFlags: TrackerFlags
         var ratings: [String: Int]?
+
+        /// Older v2 readers require both retired fields. Keep them opaque on the
+        /// account, without importing them into Glass or exporting them to backups.
+        func accountJSON(previous: String?) throws -> String {
+            let encoded = try JSONEncoder().encode(self)
+            var fields = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
+            let old = previous.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+            fields["mdblist"] = old?["mdblist"] as? [String: Any] ?? ["enabled": false, "apiKey": ""]
+            fields["simklFlags"] = old?["simklFlags"] as? [String: Bool] ?? [
+                "scrobble": false, "syncHistory": false, "syncContinueWatching": false,
+                "syncWatchlist": false, "syncRatings": false
+            ]
+            return String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+        }
     }
 
     private func pushSettingsBlob(_ p: Int) async throws {
         var home = stores.home.value
         home.rows = []   // rows travel in the home-catalog settings
         let snap = PreferencesSnapshot(appearance: stores.appearance.value, home: home, player: stores.player.value, tmdb: stores.tmdb.value,
-                                       mdblist: stores.mdblist.value, torrent: stores.torrent.value, traktFlags: stores.traktFlags.value,
-                                       simklFlags: stores.simklFlags.value, ratings: stores.ratings.ratings)
-        guard let json = String(data: try JSONEncoder().encode(snap), encoding: .utf8) else { return }
+                                       torrent: stores.torrent.value, traktFlags: stores.traktFlags.value,
+                                       ratings: stores.ratings.ratings)
         var blob: [String: Any] = ["version": 1, "features": [String: Any]()]
         if let data = try? await account.rpc("sync_pull_profile_settings_blob", ["p_profile_id": p, "p_platform": "tv"]),
            let existing = Self.blob(Self.rows(data).first?["settings_json"]) {
             blob = existing
         }
         var features = blob["features"] as? [String: Any] ?? [:]
+        let previous = (features[Self.prefsFeature] as? [String: Any])?["value"] as? String
+        let json = try snap.accountJSON(previous: previous)
         features[Self.prefsFeature] = ["type": "string", "value": json]
         // Link badges: written only after a change here — otherwise the
         // account's pack (maybe set up on another device) is left as it is.
@@ -693,10 +706,8 @@ final class OrivioSync {
         stores.home.applyRemote(home)
         stores.player.applyRemote(snap.player)
         stores.tmdb.applyRemote(snap.tmdb)
-        stores.mdblist.applyRemote(snap.mdblist)
         stores.torrent.applyRemote(snap.torrent)
         stores.traktFlags.applyRemote(snap.traktFlags)
-        stores.simklFlags.applyRemote(snap.simklFlags)
         if let r = snap.ratings { stores.ratings.applyRemote(r) }
     }
 

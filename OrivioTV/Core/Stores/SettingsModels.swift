@@ -236,12 +236,6 @@ struct TMDBSettings: SettingsModel {
     var isUsable: Bool { enabled && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty }
 }
 
-struct MDBListSettings: SettingsModel {
-    var enabled = false
-    var apiKey = ""
-    var isUsable: Bool { enabled && !apiKey.isEmpty }
-}
-
 enum DebridProvider: String, Codable, CaseIterable, Identifiable {
     case realDebrid, premiumize, torbox, allDebrid
     var id: String { rawValue }

@@ -21,6 +21,19 @@ Local Swift 6.1.2 on Linux passed all 103 GlassCore tests. Isolated Swift checks
 
 [PR #18](https://github.com/josiahschimmel/Glass/pull/18) merged as [`637e37f`](https://github.com/josiahschimmel/Glass/commit/637e37f68d6ce220f4c01ec85522a91286898dc7). [Main CI](https://github.com/josiahschimmel/Glass/actions/runs/49162094821) passed both jobs and uploaded the unsigned IPA. Items 6–12 are proposals only. Glass line numbers refer to that commit. **AE** refers to [AetherEngine 7.82.0](https://github.com/superuser404notfound/AetherEngine/tree/422784f7f1309129537f307decddb29acb093062).
 
+### `codex/remove-simkl-mdblist` · based on `cf2a514`
+
+Removed SIMKL and MDBList services, stores and UI. Old settings and backups ignore retired fields. Account v2 preserves those two opaque fields for older readers. Verify Trakt, TMDB, account sync and importing an older backup on tvOS.
+
+**Debrid and torrent paths retained** (line numbers on this branch, relative to `OrivioTV/`)
+
+| Files | Use with one AIOStreams manifest |
+| --- | --- |
+| `Core/Stores/SettingsModels.swift:238–280`, `Core/Stores/SettingsStores.swift:73–82`, `App/AppStores.swift:19–20,36,50,70–71` | DebridStore holds profile keys. TorrentSettingsStore holds device settings and defaults to disabled. Creation, profile reload for Debrid, saving and environment injection run independently of manifest count. |
+| `Core/Sync/OrivioSync.swift:602,625,709,720–732,749,782–803`, `Core/Persistence/LocalBackup.swift:32,87` | Account sync transfers torrent settings and separately handles provider credentials. Backup exports and restores torrent settings only of these two stores. Existing settings can therefore be present without a sign-in UI. |
+| `Core/Models/StreamModels.swift:80–82`, `Core/Sources/StreamSearch.swift:160,265,316,327,371,390`, `Screens/Sources/StreamsView.swift:189,506` | Hash-only streams can reach the list. Auto-selection checks Debrid keys or torrent enablement at line 316. Cached filters, failover ordering and the UI also inspect torrent status. |
+| `Core/Sources/StreamResolver.swift:15–41`, `Core/Services/DebridService.swift:28–68,109,182,232,288,323` | Direct URLs bypass both. For a hash-only stream with keys, DebridService tries configured providers and picks a file. Without keys, an enabled TorrServer can resolve it using the stored server URL. Otherwise resolution fails. |
+
 ### `codex/codemagic-backup` · based on `cf2a514`
 
 `codemagic.yaml` adds manual `glass-ipa` and `glass-tests` workflows on Mac mini M2 with Xcode 27.2. The IPA uses the example configuration and existing unsigned build script. Tests use the GitHub job’s simulator selection and build flags. Codemagic collects the build logs and result bundle from `artifacts/GlassBuild` and the test log and result bundle from `artifacts/GlassTests`, including any files produced before a failure. Verify image availability and artifact downloads on Codemagic before adopting this fallback.

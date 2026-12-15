@@ -1,9 +1,9 @@
 import Foundation
 
-/// Coordinates every sync destination (Orivio account, Trakt, SIMKL).
+/// Coordinates every sync destination (Orivio account, Trakt).
 /// - `syncOnAppOpen`: 1.5 s after launch/foreground (3 s on A8/A10X), 15 s floor.
 /// - Auto-sync every 30 s (90 s on A8/A10X); light during playback.
-/// - Trakt/SIMKL every 5 min while signed in, skipped during playback.
+/// - Trakt every 5 min while signed in, skipped during playback.
 @MainActor
 final class SyncHub: ObservableObject {
     static let shared = SyncHub()
@@ -92,7 +92,6 @@ final class SyncHub: ObservableObject {
     func syncTrackers() async {
         lastTrackerSync = Date()
         await TraktSync.sync()
-        await SimklService.sync()
     }
 
     func signOut() { account.signOut() }

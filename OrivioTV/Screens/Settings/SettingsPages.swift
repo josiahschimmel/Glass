@@ -355,13 +355,11 @@ private struct SubtitlesAudioSettings: View {
     }
 }
 
-// MARK: - Trakt & SIMKL
+// MARK: - Trakt
 
 private struct TrackerSettings: View {
     @EnvironmentObject private var trakt: TraktStore
     @EnvironmentObject private var flags: TraktFlagsStore
-    @EnvironmentObject private var simkl: SimklStore
-    @EnvironmentObject private var simklFlags: SimklFlagsStore
     @State private var syncing = false
     @State private var flow: DeviceFlow?
     @State private var confirm: ConfirmAction?
@@ -402,50 +400,11 @@ private struct TrackerSettings: View {
                 }
             }
         }
-        SettingsGroup(header: "SIMKL", footer: simkl.lastError.map { "Last error: \($0)" }) {
-            if simkl.isSignedIn {
-                SettingsRow(label: "SIMKL", value: "Connected as \(simkl.session?.username ?? "you")") {}
-                SettingsRow(label: "Sync Now", value: simkl.lastSync.map { RelativeDateTimeFormatter().localizedString(for: $0, relativeTo: Date()) }) {
-                    Task { await SimklService.sync() }
-                }
-            } else if SimklService.isConfigured {
-                SettingsRow(label: "Connect SIMKL", icon: "qrcode") { connectSimkl() }
-            }
-            ToggleRow(label: "Sync watch history", isOn: $simklFlags.value.syncHistory)
-            ToggleRow(label: "Sync Continue Watching", isOn: $simklFlags.value.syncContinueWatching)
-            ToggleRow(label: "Sync watchlist", isOn: $simklFlags.value.syncWatchlist)
-            ToggleRow(label: "Sync ratings", isOn: $simklFlags.value.syncRatings)
-        }
-        if simkl.isSignedIn {
-            SettingsGroup {
-                SettingsRow(label: "Disconnect SIMKL", destructive: true) { simkl.set(nil) }
-            }
-        }
         Color.clear.frame(height: 1)
             .fullScreenCover(item: $flow) { f in
                 DeviceFlowSheet(flow: f) { f.cancel(); flow = nil }
             }
             .confirmation($confirm)
-    }
-
-    private func connectSimkl() {
-        let f = DeviceFlow(title: "Connect SIMKL")
-        flow = f
-        f.task = Task { @MainActor in
-            do {
-                let pin = try await SimklService.startPin()
-                f.url = pin.url; f.code = pin.userCode; f.status = "Waiting for you to approve…"
-                let token = try await SimklService.poll(pin)
-                let name = await SimklService.username(token)
-                simkl.set(SimklSession(accessToken: token, username: name))
-                flow = nil
-                ToastCenter.shared.show("SIMKL connected")
-                Task { await SimklService.sync() }
-            } catch is CancellationError {
-            } catch {
-                f.status = error.localizedDescription
-            }
-        }
     }
 
     private func connect() {

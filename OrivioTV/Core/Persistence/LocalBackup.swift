@@ -28,11 +28,9 @@ enum LocalBackup {
         let s = AppStores.shared
         var tmdb = s.tmdb.value
         tmdb.apiKey = ""
-        var mdblist = s.mdblist.value
-        mdblist.apiKey = ""
         let prefs = OrivioSync.PreferencesSnapshot(appearance: s.appearance.value, home: s.home.value, player: s.player.value, tmdb: tmdb,
-                                                   mdblist: mdblist, torrent: s.torrent.value, traktFlags: s.traktFlags.value,
-                                                   simklFlags: s.simklFlags.value, ratings: s.ratings.ratings)
+                                                   torrent: s.torrent.value, traktFlags: s.traktFlags.value,
+                                                   ratings: s.ratings.ratings)
         let blob = Blob(addons: s.addons.addons.map(\.manifestURL), library: s.library.items,
                         progress: Array(s.progress.allEntries.values), watched: Array(s.watched.items.values),
                         collections: s.collections.library, preferences: prefs)
@@ -86,12 +84,8 @@ enum LocalBackup {
         var tmdb = p.tmdb
         tmdb.apiKey = s.tmdb.value.apiKey
         s.tmdb.applyRemote(tmdb)
-        var mdblist = p.mdblist
-        mdblist.apiKey = s.mdblist.value.apiKey
-        s.mdblist.applyRemote(mdblist)
         s.torrent.applyRemote(p.torrent)
         s.traktFlags.applyRemote(p.traktFlags)
-        s.simklFlags.applyRemote(p.simklFlags)
         if let r = p.ratings { s.ratings.applyRemote(s.ratings.ratings.merging(r) { local, _ in local }) }
 
         // Push the merged result to the account on the next sync.

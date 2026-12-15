@@ -294,25 +294,6 @@ struct DetailSections: View {
                     }
                     .buttonStyle(GlassCardStyle())
                     .modifier(TrackedFocus(id: "about-0"))
-                    if !model.ratings.isEmpty {
-                        Button {} label: {
-                            VStack(alignment: .leading, spacing: 14) {
-                                Text("Ratings").textStyle(.eyebrow)
-                                ForEach(model.ratings.prefix(5)) { r in
-                                    HStack {
-                                        Image(systemName: r.symbol).frame(width: 30)
-                                        Text(r.label).font(.system(size: 21))
-                                        Spacer()
-                                        Text(r.value).font(.system(size: 24, weight: .bold))
-                                    }
-                                }
-                            }
-                            .padding(28)
-                            .frame(width: 420, height: 300, alignment: .topLeading)
-                        }
-                        .buttonStyle(GlassCardStyle())
-                        .modifier(TrackedFocus(id: "about-1"))
-                    }
                     if let cert = model.certification {
                         Button {} label: {
                             VStack(alignment: .leading, spacing: 12) {

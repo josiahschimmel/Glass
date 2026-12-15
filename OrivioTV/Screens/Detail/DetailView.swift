@@ -721,10 +721,8 @@ struct DetailPage: View, Equatable {
         var parts: [String] = []
         if let y = meta.year { parts.append(y) }
         if let r = model.runtimeMinutes { parts.append(MetaItem.formatMinutes(r)) }
-        let rt = model.ratings.first { $0.source == "tomatoes" }
         return HStack(spacing: 14) {
             MetaLine(parts: parts, rating: meta.imdbRating)
-            if let rt { Label(rt.value, systemImage: "leaf.fill").font(TypeStyle.meta.font).foregroundStyle(Palette.textSecondary) }
             ForEach(model.sourceBadges, id: \.self) { OutlinedBadge(text: $0) }
         }
     }
