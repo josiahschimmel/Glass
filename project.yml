@@ -26,7 +26,6 @@ targets:
     type: application
     platform: tvOS
     sources:
-      # The app source tree includes Screens/Settings/ProfileSettingsPages.swift automatically.
       - path: OrivioTV
     dependencies:
       - package: GlassPlayback

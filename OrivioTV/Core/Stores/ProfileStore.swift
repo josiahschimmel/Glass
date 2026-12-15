@@ -70,9 +70,6 @@ final class ProfileStore: ObservableObject {
 
     var active: Profile { profiles.first { $0.id == activeID } ?? profiles[0] }
 
-    /// The gate shows at launch with ≥ 2 profiles or a PIN on the active one.
-    var needsGateAtLaunch: Bool { profiles.count >= 2 || active.pinEnabled }
-
     func profile(_ id: Int) -> Profile? { profiles.first { $0.id == id } }
 
     private func save(markDirty: Bool = true) {

@@ -1,5 +1,16 @@
 # Glass v1 handoff
 
+## First launch, profiles and icon
+
+`codex/ui-first-launch-profiles-icon` from `main` at `353f175` (#28). First of three UI PRs that go before the held audit branches.
+
+1. **No welcome screen** (`3e2813f`). `Screens/Onboarding/WelcomeFlow.swift` drops the welcome and QR sign-in steps (accounts need Supabase secrets this build doesn't have). A fresh install opens on the AIOStreams step; `onboarding.completed.v1` still shows it once.
+2. **AIOStreams step** (`000aeac`). Title, one URL field, Paste from Phone and Save. No paragraph, no Skip; an empty Save asks for the URL.
+3. **Profiles out of the UI** (`cdbc7ff`). Removed: the "Who's watching?" gate (`RootView` `.gate`, `ProfileStore.needsGateAtLaunch`, `-profileGateDemo`), the nav's profile header, Switch Profile card and Add Profile (`NavChrome.swift`: sidebar, rail, top bar), Settings → Profiles and the PIN pad. `Screens/Profiles/ProfileGateView.swift` and `Screens/Settings/ProfileSettingsPages.swift` are deleted (pbxproj updated; `project.yml` globs `OrivioTV`). Kept: `ProfileStore` and the active profile, `ProfileScope.current`, per-profile keys and cache names, all profile data on disk. The nav header now reads "Glass" and the clock and takes no focus.
+4. **Icon and Top Shelf** (`b0fe1fe`). Twelve PNGs replaced at the same names and sizes; `Contents.json` unchanged.
+
+Not compiled here (no Xcode on Linux): the Codemagic `glass-ipa` build is the compile check.
+
 ## AetherEngine 7.83.0
 
 `codex/aetherengine-7.83.0` from `main` at `fd88958` (#27). Architect-approved: the exact pin in `Packages/GlassPlayback/Package.swift` moves from `7.82.0` to `7.83.0` ([`d32ebee`](https://github.com/superuser404notfound/AetherEngine/tree/d32ebee2efa25a607039a3432cd42571bb85a8b8), [release notes](https://github.com/superuser404notfound/AetherEngine/blob/7.83.0/CHANGELOG.md)). `Package.resolved` is untouched.
