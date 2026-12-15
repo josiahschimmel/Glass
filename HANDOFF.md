@@ -1,5 +1,12 @@
 # Glass v1 handoff
 
+## Sources audit (S1, S2)
+
+`codex/audit-sources`, stacked on `codex/search-live-results`. Second of four stacked PRs.
+
+- **S1**: `LinkSizeFloor` (GlassCore) replaces the flat 250 MB floor in `passesLinkFilters`: ~2 MB/min of runtime, 40 MB minimum, 250 MB maximum; unknown-runtime episodes 50 MB, unknown-runtime movies 250 MB. `StreamSearch.minimumLinkSize` feeds the Sources list, `AutoSelect.Context` and Detail's preview. When the filters hide every link, Sources shows a focusable "Your link filters hide all N links" row that shows them for this title.
+- **S2**: `StreamTraits` treats "UHD" next to an explicit 1080p/1080i/720p as that resolution; "2160p"/"4k" and "UHD" alone stay 4K.
+
 ## Search live results
 
 `codex/search-live-results`, stacked on `codex/enable-trakt` (#31). First of four stacked PRs (search, sources, sync, playback start).
