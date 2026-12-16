@@ -9,6 +9,11 @@ final class DetailModel: ObservableObject {
     @Published private(set) var comments: [TraktComment] = []
     @Published private(set) var collectionParts: [MetaItem] = []
     @Published private(set) var episodeInfo: [Int: [Int: TMDBEpisodeInfo]] = [:]
+    /// TMDB's episode details keyed by the meta video they certainly belong to
+    /// (`EpisodeNumbering.pairs`), not by number: a double episode numbered
+    /// differently on each side would otherwise show its neighbour's still and
+    /// rating. A video with no certain match gets none.
+    @Published private(set) var episodeInfoByVideo: [String: TMDBEpisodeInfo] = [:]
     @Published private(set) var episodeCast: [String: [String]] = [:]
     @Published private(set) var loaded = false
     @Published var selectedSeason: Int = 1
@@ -142,7 +147,23 @@ final class DetailModel: ObservableObject {
         guard episodeInfo[season] == nil, let tid = enrichment?.tmdbID ?? meta.tmdbID, meta.isSeries else { return }
         let eps = await TMDBService.season(tvID: tid, season: season)
         episodeInfo[season] = Dictionary(eps.map { ($0.episode, $0) }, uniquingKeysWith: { a, _ in a })
+        let tmdb = eps.map { (info: TMDBEpisodeInfo) -> EpisodeNumbering.Episode in
+            EpisodeNumbering.Episode(id: "\(season):\(info.episode)", season: season, episode: info.episode,
+                                     released: info.airDate, title: info.name)
+        }
+        let videos = meta.videos.map { (v: MetaVideo) -> EpisodeNumbering.Episode in
+            EpisodeNumbering.Episode(id: v.id, season: v.season, episode: v.episode, released: v.released, title: v.title)
+        }
+        let byKey = Dictionary(eps.map { ("\(season):\($0.episode)", $0) }, uniquingKeysWith: { a, _ in a })
+        var mapped = episodeInfoByVideo
+        for (videoID, key) in EpisodeNumbering.pairs(tmdb: tmdb, meta: videos) {
+            if let info = byKey[key] { mapped[videoID] = info }
+        }
+        episodeInfoByVideo = mapped
     }
+
+    /// TMDB's details for an episode, when it is certainly that episode.
+    func tmdbInfo(for v: MetaVideo) -> TMDBEpisodeInfo? { episodeInfoByVideo[v.id] }
 
     func loadEpisodeCast(_ v: MetaVideo) {
         guard let tid = enrichment?.tmdbID ?? meta.tmdbID, let s = v.season, let e = v.episode,
@@ -156,8 +177,7 @@ final class DetailModel: ObservableObject {
 
     func rating(for v: MetaVideo) -> Double? {
         if let r = v.rating { return r }
-        guard let s = v.season, let e = v.episode else { return nil }
-        return episodeInfo[s]?[e]?.rating
+        return tmdbInfo(for: v)?.rating
     }
 
     /// Starts the background scrape that feeds the "Sources" preview section.
