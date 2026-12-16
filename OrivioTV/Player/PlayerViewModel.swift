@@ -50,7 +50,16 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var bufferedTime: Double = 0
-    @Published private(set) var isPaused = false
+    @Published private(set) var isPaused = false {
+        // Item 10: every real pause/resume after the first frame (remote,
+        // touch surface, PiP, the Atmos pause grace) drives the audio badge.
+        didSet {
+            guard firstFrameShown, oldValue != isPaused else { return }
+            if isPaused { audioBadge.paused() } else { audioBadge.resumed() }
+        }
+    }
+    /// When the audio-format badge is on screen (held while paused, 15 s after).
+    @Published private(set) var audioBadge = AudioBadgeSchedule()
     @Published private(set) var showRebuffer = false
     @Published var loadingStatus = "Loading…"
     @Published private(set) var preparingProgress: Double?
@@ -1337,6 +1346,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
     func engineDidRenderFirstFrame(_ e: PlaybackEngine) {
         guard isActive, e === engine, !firstFrameShown else { return }
         firstFrameShown = true
+        audioBadge = AudioBadgeSchedule()
+        if isPaused { audioBadge.paused() }
         watchdog?.cancel()
         // The cache's startup hold lifts 4 s after this.
         if cacheRoute == .proxy { MediaCacheServer.shared.noteFirstFrame(owner: cacheOwner) }

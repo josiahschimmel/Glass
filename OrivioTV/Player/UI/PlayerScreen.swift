@@ -83,8 +83,10 @@ struct PlayerScreen: View {
             if vm.showsSkipIntro { skipIntroPill }
             // Each track gets its own fade timer and first Atmos confirmation.
             if vm.firstFrameShown, let id = vm.audioInfo.trackID, let badge = vm.audioInfo.badge {
-                AudioFormatOverlay(badge: badge)
+                AudioFormatOverlay(badge: badge, schedule: vm.audioBadge)
                     .id(id)
+                    // Never over a scrub or a seek HUD (the timer keeps running).
+                    .opacity(vm.scrub == nil && vm.quickSeekHUD == nil ? 1 : 0)
                     .allowsHitTesting(false)
                     .focusable(false)
             }
@@ -314,9 +316,10 @@ enum NowPlayingReporter {
 
 private struct AudioFormatOverlay: View {
     let badge: PlaybackBadges.Audio
+    /// Pause holds the badge up; first frame and resume give it 15 s.
+    let schedule: AudioBadgeSchedule
     @State private var visible = true
     @State private var hasShownTrueHDAtmos = false
-    private static let onScreen: Duration = .seconds(15)
     private static let textSize: CGFloat = 50
     /// The logo is sized to the badge text's cap height.
     private static let capHeight = UIFont.systemFont(ofSize: textSize, weight: .semibold).capHeight
@@ -337,13 +340,20 @@ private struct AudioFormatOverlay: View {
             .padding(.top, 60)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             // Once confirmed, keep the timer ID stable even if telemetry drops out.
-            .task(id: hasShownTrueHDAtmos || badge.isTrueHDAtmos) {
+            // One timer: a new key (Atmos confirmed, pause, resume) cancels the old one.
+            .task(id: TimerKey(atmosConfirmed: hasShownTrueHDAtmos || badge.isTrueHDAtmos, schedule: schedule)) {
                 if badge.isTrueHDAtmos { hasShownTrueHDAtmos = true }
                 visible = true
-                do { try await Task.sleep(for: Self.onScreen) } catch { return }
+                guard let hideAfter = schedule.hideAfter else { return }
+                do { try await Task.sleep(for: .seconds(hideAfter)) } catch { return }
                 guard !Task.isCancelled else { return }
                 withAnimation(.easeOut(duration: 0.3)) { visible = false }
             }
+    }
+
+    private struct TimerKey: Hashable {
+        let atmosConfirmed: Bool
+        let schedule: AudioBadgeSchedule
     }
 
     /// Atmos: the codec, then the Atmos mark in place of the word, then the
