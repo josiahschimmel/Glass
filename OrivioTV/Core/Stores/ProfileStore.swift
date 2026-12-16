@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import SwiftUI
+import GlassCore
 
 /// Per-profile Auto Link Selector (§8.1). Device-local, never synced.
 struct AutoLinkPrefs: Codable, Equatable {
@@ -117,6 +118,9 @@ final class ProfileStore: ObservableObject {
         deleted.add(String(id))
         save()
         if activeID == id { switchTo(profiles[0].id) }
+        // B4: ids are reused (max + 1), so a profile added next would inherit
+        // this one's library, Continue Watching, watched marks and ratings.
+        Persistence.removeProfileData(id)
     }
 
     // MARK: PIN
@@ -140,15 +144,14 @@ final class ProfileStore: ObservableObject {
         update(p)
     }
 
+    /// Fails closed (B3): a lock with no local hash (set on another device,
+    /// or the hash was lost) opens for nothing until the PIN is set again
+    /// here. It used to accept any PIN and push that guess to the account as
+    /// the new PIN.
     func verifyPIN(_ pin: String, for id: Int) -> Bool {
         guard let p = profile(id) else { return false }
-        guard p.pinEnabled else { return true }
-        // A PIN set on another device has no local hash; accept and adopt the first entry.
-        guard let hash = p.pinHash else {
-            setPIN(pin, for: id)
-            return true
-        }
-        return hash == Self.hashPIN(pin, profileID: id)
+        return ProfilePIN.unlocks(pinEnabled: p.pinEnabled, storedHash: p.pinHash,
+                                  enteredHash: Self.hashPIN(pin, profileID: id))
     }
 
     // MARK: Sync

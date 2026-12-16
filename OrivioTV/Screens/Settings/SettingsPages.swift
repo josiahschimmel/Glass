@@ -58,7 +58,7 @@ private struct AccountSettings: View {
                 SettingsRow(label: "Glass account", value: "Not configured in this build") {}
             }
         }
-        SettingsGroup(header: "Local Backup", footer: "This profile's add-ons, library, progress, watched marks, collections and settings as one file — without passwords or API keys. Restoring merges; nothing here is removed.") {
+        SettingsGroup(header: "Local Backup", footer: "This profile's add-ons, library, progress, watched marks, collections and settings as one file. It includes your add-on links — your AIOStreams link opens your AIOStreams setup — but no passwords, account tokens or TMDB key. Restoring merges; nothing here is removed.") {
             SettingsRow(label: "Export Backup", icon: "square.and.arrow.up") { backup = .export }
             SettingsRow(label: "Restore Backup", icon: "square.and.arrow.down") { backup = .restore }
         }
@@ -86,7 +86,7 @@ private struct AccountSettings: View {
             .fullScreenCover(item: $backup) { kind in
                 switch kind {
                 case .export:
-                    PhoneInputSheet(title: "Export Backup", prompt: "Download the file and keep it somewhere safe. It has no passwords or API keys.",
+                    PhoneInputSheet(title: "Export Backup", prompt: "Download the file and keep it private: it includes your add-on links, and your AIOStreams link opens your AIOStreams setup. It has no passwords, account tokens or TMDB key.",
                                     exportFilename: LocalBackup.filename, exportText: LocalBackup.export()) { backup = nil }
                 case .restore:
                     PhoneInputSheet(title: "Restore Backup", prompt: "Paste the contents of a Glass backup file.", multiline: true) { text in

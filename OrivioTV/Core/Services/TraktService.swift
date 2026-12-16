@@ -45,10 +45,12 @@ final class TraktStore: ObservableObject, ProfileScoped {
     }
 
     func set(_ t: TraktTokens?, user: String?) {
+        let p = ProfileScope.current
+        // A different Trakt account (or none) starts the sync memory afresh.
+        if t == nil || user != username { TraktLedgers.clear(profile: p) }
         tokens = t
         username = user
         needsReconnect = false
-        let p = ProfileScope.current
         if let t { Persistence.saveScoped(t, base: "trakt.tokens.v1", profile: p) } else {
             Persistence.set(nil, forKey: Persistence.key("trakt.tokens.v1", profile: p))
         }

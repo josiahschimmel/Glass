@@ -2,7 +2,8 @@ import Foundation
 
 /// §9.1 Local Backup: the active profile's add-ons, library, progress,
 /// watched marks, ratings, collections and preferences as one JSON blob.
-/// Credentials (API keys, debrid keys, account tokens) are never included.
+/// Passwords, account and Trakt tokens, debrid keys and the TMDB key are
+/// never included. Add-on links are: an AIOStreams link opens that setup.
 /// Import merges: nothing already on this Apple TV is removed.
 @MainActor
 enum LocalBackup {
@@ -65,7 +66,8 @@ enum LocalBackup {
         s.library.applyRemote(s.library.items + newLib)
 
         summary.progress = blob.progress.filter { p in s.progress.entries[p.id].map { p.updatedAt > $0.updatedAt } ?? true }.count
-        s.progress.applyRemote(blob.progress)
+        // A merge: rows missing from the file stay (and so does the account's copy).
+        s.progress.applyRemote(blob.progress, isFullSnapshot: false)
 
         let newWatched = blob.watched.filter { s.watched.items[$0.id] == nil }
         summary.watched = newWatched.count
