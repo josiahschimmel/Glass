@@ -96,6 +96,37 @@ enum AddonClient {
         return metas
     }
 
+    // MARK: Search fallback
+
+    static let cinemetaBase = "https://v3-cinemeta.strem.io"
+
+    /// Cinemeta's own movie and series search: the Search tab's only fallback
+    /// when TMDB is off, fails or is slow. `base` is the installed Cinemeta's
+    /// base URL when there is one. Throws only when both catalogs fail;
+    /// nothing is cached here, so a failure is asked again next time.
+    static func cinemetaSearch(_ query: String, base: String = cinemetaBase, timeout: TimeInterval = 8) async throws -> [MetaItem] {
+        func one(_ type: String) async throws -> [MetaItem] {
+            let path = "\(base)/catalog/\(type)/top/search=\(HTTP.encodeComponent(query)).json"
+            guard let url = URL(string: path) else { throw HTTPError.badURL(base) }
+            let response = try await HTTP.json(CatalogResponse.self, HTTP.request(url, fresh: true, timeout: timeout))
+            return response.metas.compactMap { m -> MetaItem? in
+                var m = m
+                if m.type.isEmpty { m.type = type }
+                return m.isOnDemand ? m : nil
+            }
+        }
+        func attempt(_ type: String) async -> Result<[MetaItem], Error> {
+            do { return .success(try await one(type)) } catch { return .failure(error) }
+        }
+        async let movies = attempt("movie")
+        async let series = attempt("series")
+        let (m, s) = await (movies, series)
+        switch (m, s) {
+        case (.failure(let e), .failure): throw e
+        default: return ((try? m.get()) ?? []) + ((try? s.get()) ?? [])
+        }
+    }
+
     // MARK: Meta
 
     static func meta(_ addon: InstalledAddon, type: String, id: String) async throws -> MetaItem? {
