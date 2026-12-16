@@ -36,8 +36,9 @@ import UIKit
 ///   as playback advances, blocks well behind the playhead are hole-punched
 ///   out of the sparse file (APFS `F_PUNCHHOLE`) and the download resumes.
 ///   The window keeps a rewind margin behind the viewer; a request for bytes
-///   the window has already passed is answered with a redirect to the origin
-///   (fail open, per request). Needs a range-capable origin.
+///   the window has already passed is relayed from the origin uncached, for
+///   that reader only (never a 307: AetherEngine pins a redirect target for
+///   the rest of the session). Needs a range-capable origin.
 ///
 /// Everything runs on one serial queue — listener, connections, and the
 /// URLSession delegate all target it, so there is no shared-state locking to
@@ -507,6 +508,9 @@ final class MediaCacheServer {
     private var sideFetchers: [Int64: SideFetcher] = [:]
     /// Their byte spans, so chunk assignment treats them as claimed.
     private var sideFetchSpans: [Int64: Int64] = [:]
+    /// Readers behind the sliding window, fed straight from the origin
+    /// (`passThrough`), keyed by their connection.
+    private var relays: [ObjectIdentifier: PassThroughRelay] = [:]
     /// The end of the CONTIGUOUS run of cached bytes in front of the reader —
     /// the only frontier that means anything to a player, since it can only
     /// advance through bytes that have merged with what it is already reading.
@@ -931,9 +935,11 @@ final class MediaCacheServer {
     // MARK: - Startup hold (on q)
 
     /// STARTUP HOLD. While an engine opens, the pool keeps to the one head
-    /// worker (`parallelLimit` 1), and a read the cache cannot answer from
-    /// disk or an in-flight segment goes straight to the origin (307) instead
-    /// of pulling side fetches, seek jumps or preemptions into the opening.
+    /// worker (`parallelLimit` 1). A read the cache cannot answer from disk or
+    /// an in-flight segment is NOT sent to the origin: AetherEngine pins any
+    /// redirect target it follows for the rest of the session, so one 307 here
+    /// took every later read off the cache. A small read side-fetches; an
+    /// open-ended one moves the single worker to it and is served from there.
     /// Released 4 s after the first frame (`noteFirstFrame`), or by a 60 s
     /// failsafe; the pool then starts at 2 and the ramp and 429 back-off run
     /// as before. Re-armed when the same film is re-entered (retry, failover
@@ -1061,6 +1067,8 @@ final class MediaCacheServer {
             loggedRequests = 0
             sideFetchers = [:]
             sideFetchSpans = [:]
+            for relay in relays.values { relay.fetcher?.cancel() }
+            relays = [:]
             budget = 0
             windowed = false
             pausedForSpace = false
@@ -1226,6 +1234,8 @@ final class MediaCacheServer {
         for fetcher in sideFetchers.values { fetcher.cancel() }
         sideFetchers = [:]
         sideFetchSpans = [:]
+        for relay in relays.values { relay.fetcher?.cancel() }
+        relays = [:]
         parallelLimit = Self.initialParallel
         throttledUntil = .distantPast
         startupHold = false
@@ -1249,14 +1259,8 @@ final class MediaCacheServer {
     private func sideFetch(start: Int64, endExclusive: Int64, attempt: Int = 0) {
         guard let url = fetchURL, writeHandle != nil, !redirectAll else { return }
         guard sideFetchers[start] == nil else { return }   // already in flight
-        // Not during the startup hold (re-armed while one waited): try again
-        // once it lifts.
-        guard !startupHold else {
-            q.asyncAfter(deadline: .now() + 1) { [weak self] in
-                self?.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt)
-            }
-            return
-        }
+        // Runs during the startup hold too: the alternative was a 307, and the
+        // engine never comes back to the cache after following one.
         // NEVER drop the request on the floor: the connection that triggered
         // it is sitting in `serve` waiting for those bytes, and with nobody
         // fetching them it waits out the full 60s stall timeout — the
@@ -1301,6 +1305,90 @@ final class MediaCacheServer {
                 self.requestTrail("SIDE-FETCH failed at \(start) — reader will fail over")
             }
         }
+    }
+
+    /// Relay one reader behind the sliding window straight from the origin.
+    ///
+    /// Those bytes were evicted and the window will not go back for them, so
+    /// nothing here is written to the cache. It used to be a 307, which
+    /// AetherEngine follows and then PINS for the rest of the session (its
+    /// reader records the resolved URL): every later read, the ones the cache
+    /// does hold included, went to the origin. The relay asks the origin for the
+    /// reader's range a chunk at a time, one chunk ahead of the send, so memory
+    /// stays at two chunks and a slow reader slows the fetching.
+    private func passThrough(_ connection: NWConnection, head: String, method: String,
+                             start: Int64, endExclusive: Int64) {
+        let id = ObjectIdentifier(connection)
+        requestTrail("PASS-THROUGH \(start)..<\(endExclusive)", important: true)
+        PlayerProbe.event("cache", "pass-through at \(start / 1_048_576)MB (behind the window, not cached)")
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            self.q.async {
+                guard self.connections[id] != nil else { return }
+                if error != nil || method == "HEAD" { self.finish(connection); return }
+                let relay = PassThroughRelay(connection: connection, start: start, endExclusive: endExclusive)
+                self.relays[id] = relay
+                self.relayFetch(relay)
+            }
+        })
+    }
+
+    private func relayFetch(_ relay: PassThroughRelay) {
+        let id = ObjectIdentifier(relay.connection)
+        guard relays[id] === relay, relay.fetcher == nil, relay.ready == nil else { return }
+        guard let chunk = PassThroughPlan.nextChunk(from: relay.fetchFrom, endExclusive: relay.endExclusive) else { return }
+        guard let url = fetchURL, !redirectAll else { drop(relay.connection); return }
+        relay.fetcher = SideFetcher(
+            origin: url, headers: sessionHeaders,
+            start: chunk.start, endExclusive: chunk.endExclusive, queue: q
+        ) { [weak self, weak relay] data, status in
+            guard let self, let relay, self.relays[id] === relay else { return }
+            relay.fetcher = nil
+            if let data, Int64(data.count) == chunk.endExclusive - chunk.start {
+                relay.attempt = 0
+                relay.fetchFrom = chunk.endExclusive
+                relay.ready = data
+                self.relayPump(relay)
+            } else if relay.attempt < 3 {
+                relay.attempt += 1
+                var wait = Double(relay.attempt)
+                if let status, status == 429 || status == 503 {
+                    // Same provider ceiling as the pool: the refusal lowers it.
+                    self.noteOriginThrottled(status: status)
+                    wait = max(self.throttledUntil.timeIntervalSinceNow, 1)
+                }
+                self.q.asyncAfter(deadline: .now() + wait) { [weak self, weak relay] in
+                    guard let self, let relay else { return }
+                    self.relayFetch(relay)
+                }
+            } else {
+                self.requestTrail("PASS-THROUGH failed at \(chunk.start) — reader will fail over", important: true)
+                self.drop(relay.connection)
+            }
+        }
+    }
+
+    private func relayPump(_ relay: PassThroughRelay) {
+        let id = ObjectIdentifier(relay.connection)
+        guard relays[id] === relay, !relay.sending, let data = relay.ready else { return }
+        relay.ready = nil
+        relay.sending = true
+        relayFetch(relay)   // one chunk ahead while this one goes out
+        relay.connection.send(content: data, completion: .contentProcessed { [weak self, weak relay] error in
+            guard let self else { return }
+            self.q.async {
+                guard let relay, self.relays[id] === relay else { return }
+                relay.sending = false
+                relay.sent += Int64(data.count)
+                if error != nil { self.drop(relay.connection); return }
+                if relay.sent >= relay.endExclusive {
+                    self.relays[id] = nil
+                    self.finish(relay.connection)
+                    return
+                }
+                self.relayPump(relay)
+            }
+        })
     }
 
     private static func cacheDirectory() -> URL {
@@ -1510,6 +1598,7 @@ final class MediaCacheServer {
     private func drop(_ connection: NWConnection) {
         connection.cancel()
         connections.removeValue(forKey: ObjectIdentifier(connection))
+        relays.removeValue(forKey: ObjectIdentifier(connection))?.fetcher?.cancel()
         servedBytes.removeValue(forKey: ObjectIdentifier(connection))
         serveStarts.removeValue(forKey: ObjectIdentifier(connection))
         // A reader that is gone must stop steering the cache. Left behind, its
@@ -1657,19 +1746,12 @@ final class MediaCacheServer {
 
         requestTrail("\(cacheOnly ? "/t" : "/m") \(method) start=\(start) end=\(endExclusive)"
             + " covEnd=\(coverageEnd(from: start)) head=\(downloadHead) ranges=\(ranges.count)")
-        // STARTUP HOLD, decided before any header goes out: a read that is
-        // neither on disk nor inside a segment a worker is fetching goes to
-        // the origin. No side fetch, no seek jump, no reader registered.
-        if startupHold, !cacheOnly, rangeCapable, start < total, coverageEnd(from: start) == start,
-           !workers.contains(where: { worker in
-               guard let pending = worker.pendingSegment else { return false }
-               return pending.start <= start && start < pending.end
-           }) {
-            requestTrail("HOLD -> origin \(start)..<\(endExclusive)", important: true)
-            PlayerProbe.event("cache", "startup hold: read at \(start / 1_048_576)MB not cached — sent to the origin")
-            sendRedirect(connection)
-            return
-        }
+        // No 307 from here on, startup hold or not: AetherEngine pins any
+        // redirect target it follows for the rest of the session, so one
+        // redirect silently took every later read off the cache. During the
+        // hold a small read side-fetches and an open-ended one moves the single
+        // worker to it (`repositionForSeek(force:)` below).
+        var passThroughRead = false
         // Cache-only lane: what's on disk or a fast refusal — no jump, no
         // redirect, no waiting on the network.
         if cacheOnly {
@@ -1684,21 +1766,28 @@ final class MediaCacheServer {
         // position below and is then fed by the demand side of the pool —
         // nothing repositions, nothing thrashes, and several concurrent probe
         // readers each just become demand.
-        else if rangeCapable, coverageEnd(from: start) == start, start < total {
-            if endExclusive - start <= Self.sideFetchMaxBytes {
+        else {
+            let windowStart = windowed
+                ? ranges.first(where: { $0.end > Self.headerProtectBytes })?.start : nil
+            let read = CacheReadRoute.Read(
+                start: start, endExclusive: endExclusive, total: total,
+                covered: coverageEnd(from: start) > start, cacheOnly: false,
+                rangeCapable: rangeCapable, behindWindow: windowStart.map { start < $0 } ?? false)
+            switch CacheReadRoute.decide(read, sideFetchMaxBytes: Self.sideFetchMaxBytes) {
+            case .sideFetch:
                 requestTrail("SIDE-FETCH \(start)..<\(endExclusive)")
                 sideFetch(start: start, endExclusive: endExclusive)
-            } else if windowed,
-                      let windowStart = ranges.first(where: { $0.end > Self.headerProtectBytes })?.start,
-                      start < windowStart {
+            case .passThrough:
                 // Behind the sliding window — those bytes were EVICTED and the
-                // window will not go back for them; this reader gets the
-                // origin directly.
-                sendRedirect(connection)
-                return
+                // window will not go back for them. This one reader is relayed
+                // from the origin, uncached; a 307 would have moved the whole
+                // session off the cache.
+                passThroughRead = true
+            case .serve, .repositionAndServe:
+                break   // the media-read path below registers and repositions
             }
         }
-        let mediaRead = !cacheOnly && endExclusive - start > Self.sideFetchMaxBytes
+        let mediaRead = !cacheOnly && !passThroughRead && endExclusive - start > Self.sideFetchMaxBytes
 
         let contentType: String
         switch origin?.pathExtension.lowercased() {
@@ -1719,6 +1808,10 @@ final class MediaCacheServer {
         \r
 
         """
+        if passThroughRead {
+            passThrough(connection, head: head, method: method, start: start, endExclusive: endExclusive)
+            return
+        }
         // Only PLAYBACK readers steer eviction, demand and the playhead
         // estimate. Metadata reads must not: one cue read at the tail of a
         // 22 GB file dragged the "playhead" to the end of the film, which
@@ -1737,8 +1830,10 @@ final class MediaCacheServer {
                 kind: covered >= min(firstChunk, endExclusive - start) ? "hit" : (covered > 0 ? "partial" : "miss"),
                 requestedAt: CFAbsoluteTimeGetCurrent(), seekID: seek)
             // A read that lands where the cache isn't IS the seek — move the
-            // pool onto it now rather than waiting for it to starve.
-            repositionForSeek(to: start)
+            // pool onto it now rather than waiting for it to starve. During the
+            // startup hold this is the single worker, and it must move: the
+            // reader is waiting here, not on the origin.
+            repositionForSeek(to: start, force: startupHold)
             kickPool()   // and put any remaining idle capacity to work
         }
         connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
@@ -2081,7 +2176,12 @@ final class MediaCacheServer {
     }
 
     /// Fail-open path: hand the engine the origin and get out of the way.
+    ///
+    /// Whole-session only (`failSession` / `redirectAll`, or no metadata to
+    /// serve from): AetherEngine pins a redirect target for the rest of the
+    /// session, so a 307 is never a per-read answer.
     private func sendRedirect(_ connection: NWConnection) {
+        PlayerProbe.event("cache", "redirect (engine will pin origin)")
         // Where the add-on's link resolved to, when known: the engine skips
         // the resolver hop (the same reason the pool fetches go there).
         guard let target = fetchURL else { sendSimple(connection, "404 Not Found"); return }
@@ -2784,8 +2884,11 @@ final class MediaCacheServer {
     /// for: sequential completeness has already lost the argument the moment
     /// the viewer jumped. The short coalescing window is only so an engine's
     /// burst of probe reads around a seek point counts as one move.
-    private func repositionForSeek(to offset: Int64) {
-        guard rangeCapable, totalLength > 0, !redirectAll, !pausedForSpace, !startupHold else { return }
+    /// `force`: during the startup hold, for an open-ended read the cache
+    /// can't answer. It used to be redirected to the origin; now the hold's
+    /// single worker goes to it.
+    private func repositionForSeek(to offset: Int64, force: Bool = false) {
+        guard rangeCapable, totalLength > 0, !redirectAll, !pausedForSpace, force || !startupHold else { return }
         // THIS is a place the viewer went — a jump, not the next stretch of the
         // film. Hanging this off `noteRead` instead recorded an anchor every
         // 256 MB of ordinary watching, so the list filled with the last sixteen
@@ -2800,7 +2903,18 @@ final class MediaCacheServer {
                 && pending.start >= offset - effectiveJumpSlop
         }
         if covered { return }
-        guard Date().timeIntervalSince(lastPreemptAt) > 0.25 else { return }
+        guard Date().timeIntervalSince(lastPreemptAt) > 0.25 else {
+            // Nothing else rescues a starved reader during the hold
+            // (`preemptForStarvedReader` stands down), so come back once the
+            // coalescing window has passed, if that reader is still waiting here.
+            if force {
+                q.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self, self.startupHold, self.readOffsets.values.contains(offset) else { return }
+                    self.repositionForSeek(to: offset, force: true)
+                }
+            }
+            return
+        }
         // A small first segment at the target (2 MB, not 16): the reader can
         // only use bytes contiguous with it, and the rest of the pool tiles
         // forward from there.
@@ -3854,6 +3968,29 @@ final class MediaCacheServer {
 /// remux is a jetsam kill on a 3 GB box, and writing it at the requested
 /// offset would corrupt the cache besides. Here the response is inspected
 /// first and anything but a 206 is cancelled before a byte is buffered.
+/// One reader behind the sliding window, relayed from the origin
+/// (`MediaCacheServer.passThrough`). Confined to the server's queue.
+private final class PassThroughRelay {
+    let connection: NWConnection
+    let endExclusive: Int64
+    /// The next byte to ask the origin for.
+    var fetchFrom: Int64
+    /// The next byte owed to the reader.
+    var sent: Int64
+    /// A fetched chunk waiting for the previous send to finish.
+    var ready: Data?
+    var fetcher: SideFetcher?
+    var sending = false
+    var attempt = 0
+
+    init(connection: NWConnection, start: Int64, endExclusive: Int64) {
+        self.connection = connection
+        self.endExclusive = endExclusive
+        fetchFrom = start
+        sent = start
+    }
+}
+
 private final class SideFetcher: NSObject, URLSessionDataDelegate {
     private let span: Int64
     /// The bytes, or nil with the HTTP status when the origin refused.
