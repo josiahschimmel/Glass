@@ -83,8 +83,40 @@ enum PlayerTempSweep {
         }
     }
 
+    /// AetherEngine's session folders in tmp. The engine removes its own when a
+    /// session ends; after a kill they waited for its next load (1 h old, 16 at a
+    /// time). Only children created before `cutoff` go, so a session that starts
+    /// during the sweep keeps its folder.
+    static func sweepEngineTemp(olderThan cutoff: Date) {
+        let fm = FileManager.default
+        for name in StoragePolicy.engineTempFolders {
+            let dir = fm.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+            for entry in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.creationDateKey])) ?? [] {
+                let created = (try? entry.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+                if created < cutoff { try? fm.removeItem(at: entry) }
+            }
+        }
+    }
+
+    /// Finished hybrid-cache files only (`expired-*`), never `current.bin`.
+    static func sweepHybridLeftovers() {
+        let fm = FileManager.default
+        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let dir = caches.appendingPathComponent("hybrid-cache", isDirectory: true)
+        for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where StoragePolicy.clearableHybridCacheFile(name) {
+            try? fm.removeItem(at: dir.appendingPathComponent(name))
+        }
+    }
+
+    /// Launch only: no session can own anything yet, so the whole hybrid cache goes too.
     static func sweep(olderThan cutoff: Date? = nil) {
         sweepHybridCache(olderThan: cutoff)
+        sweepEngineTemp(olderThan: cutoff ?? Date())
+        sweepSpools(olderThan: cutoff)
+    }
+
+    /// DV remux folders and CFNetwork download spools in tmp.
+    static func sweepSpools(olderThan cutoff: Date?) {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory
         guard let entries = try? fm.contentsOfDirectory(

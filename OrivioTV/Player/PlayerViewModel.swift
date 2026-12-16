@@ -135,8 +135,6 @@ final class PlayerViewModel: ObservableObject {
 
     let subtitles = SubtitleController()
     /// Optional cached stills for the scrubber.
-    let previews = ScrubPreviews()
-    private var previewsStarted = false
     let decisions = PlaybackDecisionLog()
     let settings: PlayerSettingsStore
     private let stores = AppStores.shared
@@ -481,7 +479,6 @@ final class PlayerViewModel: ObservableObject {
             DebugLog.write("CACHETRACE \(lines.prefix(3).joined(separator: " | "))")
         }
         #endif
-        if firstFrameShown, !previewsStarted, duration > 0 { startPreviews() }
         if firstFrameShown, !isPaused, Date().timeIntervalSince(lastTransientSave) > 20 {
             lastTransientSave = Date()
             saveProgress(transient: true)
@@ -689,8 +686,6 @@ final class PlayerViewModel: ObservableObject {
         request.headers = headers
         request.video = newVideo
         request.entry = e
-        previews.stop()
-        previewsStarted = false
         introRange = nil
         creditsStart = nil
         introDismissed = false
@@ -1024,12 +1019,6 @@ final class PlayerViewModel: ObservableObject {
         if mapped != cacheSpans { cacheSpans = mapped }
     }
 
-    private func startPreviews() {
-        previewsStarted = true
-        guard ScrubPreviews.eligible(url: request.url) else { return }
-        previews.start(url: request.url, duration: duration)
-    }
-
     func scrubPan(dx: CGFloat) {
         guard var s = scrub, duration > 0 else { return }
         // 4800 points across the whole film, min 0.25 s/point.
@@ -1279,7 +1268,12 @@ final class PlayerViewModel: ObservableObject {
         cancelPlaybackWork()
         MediaCacheServer.shared.endSession(owner: cacheOwner)
         cacheSpans = []
-        previews.stop()
+        if ProbeGate.isEnabled {
+            // After the cache file's rename-and-unlink has had a moment to land.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+                PlayerProbe.event("storage", "after playback \(CacheCleaner.measure().diagnosticLine)")
+            }
+        }
         tickTimer?.invalidate()
         subtitleTimer?.invalidate()
         subtitleTimer = nil
@@ -1461,7 +1455,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 self.beginScrub()
                 self.scrub?.target = t
                 self.scrub?.lastInput = Date().addingTimeInterval(60)
-                DebugLog.write("SCRUBTEST frames=\(self.previews.frames.count)")
+                DebugLog.write("SCRUBTEST target=\(t)")
             }
         }
         #endif

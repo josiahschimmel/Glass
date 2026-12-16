@@ -1,4 +1,5 @@
 import SwiftUI
+import GlassCore
 
 @main
 struct OrivioTVApp: App {
@@ -141,8 +142,14 @@ enum PlayerScratch {
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
             try? fm.removeItem(at: directory)
-            // Remux dirs, CFNetwork spools and the hybrid cache file itself.
+            // Remux dirs, CFNetwork spools, AetherEngine session folders and the
+            // hybrid cache file itself.
             PlayerTempSweep.sweep(olderThan: launchedAt)
+            // Scrub previews: nothing has written this folder since 0.19's engine previews went off.
+            for name in StoragePolicy.deadOrivioCacheEntries {
+                try? fm.removeItem(at: Persistence.cachesURL.appendingPathComponent("OrivioCache/\(name)", isDirectory: true))
+            }
+            if ProbeGate.isEnabled { PlayerProbe.event("storage", "launch \(CacheCleaner.measure().diagnosticLine)") }
             let tmp = fm.temporaryDirectory
             if let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
                 for u in items where u.lastPathComponent.hasPrefix("orivio-") { try? fm.removeItem(at: u) }

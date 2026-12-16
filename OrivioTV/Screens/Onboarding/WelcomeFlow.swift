@@ -1,25 +1,47 @@
 import SwiftUI
 
-/// First launch: the one AIOStreams manifest URL. Accounts are never
-/// configured in this build, so there is no welcome or sign-in step.
+/// First launch, two steps, neither skippable:
+/// 1. the one AIOStreams manifest URL, then
+/// 2. Connect Trakt by QR code (device code), started on appear.
+/// Menu/Back does nothing here: it can't dismiss the flow or skip a step. It
+/// still closes the "Paste from Phone" sheet back to step 1. A relaunch with a
+/// manifest saved but Trakt not yet connected resumes at step 2. Installs that
+/// finished onboarding never see this again (`onboarding.completed.v1`, RootView).
 struct WelcomeFlow: View {
+    enum Step { case manifest, trakt }
+
     let onDone: () -> Void
     @EnvironmentObject private var addons: AddonManager
+    @EnvironmentObject private var trakt: TraktStore
+    @State private var step: Step
     @State private var posters: [String] = []
     @State private var fromPhone = false
     @State private var manifest = ""
     @State private var manifestStatus: String?
+    @State private var finished = false
+    @StateObject private var traktFlow = DeviceFlow(title: "Connect Trakt")
     @FocusState private var focus: String?
+
+    init(onDone: @escaping () -> Void) {
+        self.onDone = onDone
+        let saved = AppStores.shared.addons.streamManifestURL ?? ""
+        _step = State(initialValue: saved.isEmpty ? .manifest : .trakt)
+    }
 
     var body: some View {
         ZStack {
             Color.clear
             LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.85)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            manifestStep
+            switch step {
+            case .manifest: manifestStep.transition(.opacity)
+            case .trakt: traktStep.transition(.opacity)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { PosterMosaic(posters: posters) }
         .task { await loadPosters() }
+        // Swallowed: Menu/Back must not leave onboarding or skip a step.
+        .onExitCommand {}
         .fullScreenCover(isPresented: $fromPhone) {
             PhoneInputSheet(title: "AIOStreams", prompt: "Paste your AIOStreams manifest URL.", multiline: false) { text in
                 manifest = text
@@ -28,10 +50,11 @@ struct WelcomeFlow: View {
         }
     }
 
-    // MARK: Manifest
+    // MARK: Step 1: manifest
 
     private var manifestStep: some View {
         VStack(spacing: 26) {
+            stepLabel(1)
             Image(systemName: "link").font(.system(size: 60))
             Text("AIOStreams").font(.system(size: 52, weight: .bold))
             TextField("https://aiostreams.fortheweak.cloud/…/manifest.json", text: $manifest)
@@ -66,10 +89,112 @@ struct WelcomeFlow: View {
         case .success:
             manifestStatus = "Saved"
             fromPhone = false
-            onDone()
+            // Step 2 only after the manifest is saved; nothing left to do if Trakt is already connected.
+            if trakt.isSignedIn { finish() } else { withAnimation(Motion.pageOpen) { step = .trakt } }
         case .failure(let error):
             manifestStatus = error.localizedDescription
         }
+    }
+
+    // MARK: Step 2: Trakt
+
+    private var traktStep: some View {
+        HStack(alignment: .center, spacing: 70) {
+            Group {
+                if let url = traktFlow.url, let img = QRCode.image(url) {
+                    Image(uiImage: img).interpolation(.none).resizable()
+                } else if traktFlow.failed {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 110)).foregroundStyle(.black.opacity(0.6))
+                } else {
+                    ProgressView().tint(.black)
+                }
+            }
+            .frame(width: 340, height: 340)
+            .padding(26)
+            .background(RoundedRectangle(cornerRadius: 32, style: .continuous).fill(.white))
+            VStack(alignment: .leading, spacing: 20) {
+                stepLabel(2)
+                Text("Connect Trakt").font(.system(size: 52, weight: .bold))
+                Text("Glass keeps your watch history, Continue Watching and watchlist in step with Trakt.")
+                    .textStyle(.body, color: Palette.textSecondary)
+                if let url = traktFlow.url {
+                    Text("Scan the code, or go to").textStyle(.body, color: Palette.textSecondary)
+                    Text(url).font(.system(size: 36, weight: .semibold))
+                }
+                if let code = traktFlow.code {
+                    Text("and enter").textStyle(.body, color: Palette.textSecondary)
+                    Text(code).font(.system(size: 76, weight: .bold, design: .monospaced)).tracking(8)
+                }
+                HStack(spacing: 14) {
+                    if !traktFlow.failed { ProgressView() }
+                    Text(traktFlow.status).textStyle(.meta)
+                }
+                .padding(.top, 6)
+                if traktFlow.failed {
+                    if TraktService.isConfigured {
+                        Button("Get New Code") { startTrakt() }
+                            .buttonStyle(PrimaryCapsuleStyle(minWidth: 320))
+                            .focused($focus, equals: "newCode")
+                    } else {
+                        // Nothing can connect without a client ID; don't strand the viewer.
+                        Button("Continue to Glass") { finish() }
+                            .buttonStyle(PrimaryCapsuleStyle(minWidth: 320))
+                            .focused($focus, equals: "newCode")
+                    }
+                }
+            }
+            .frame(maxWidth: 780, alignment: .leading)
+        }
+        .padding(60)
+        .background { GlassSurface(shape: RoundedRectangle(cornerRadius: 40, style: .continuous), dark: true) }
+        // Something has to hold focus while the code waits, so Menu reaches
+        // `onExitCommand` above instead of sending the app to the Home screen.
+        .focusable(!traktFlow.failed)
+        .focused($focus, equals: "trakt")
+        .defaultFocus($focus, traktFlow.failed ? "newCode" : "trakt")
+        .onAppear {
+            if trakt.isSignedIn { finish() } else { startTrakt() }
+        }
+        .onDisappear { traktFlow.cancel() }
+    }
+
+    private func startTrakt() {
+        traktFlow.cancel()
+        let flow = traktFlow
+        guard TraktService.isConfigured else {
+            flow.url = nil
+            flow.code = nil
+            flow.status = TraktConnect.notConfiguredMessage
+            flow.failed = true
+            focus = "newCode"
+            return
+        }
+        focus = "trakt"
+        flow.task = Task { @MainActor in
+            do {
+                try await TraktConnect.run(flow, trakt: trakt)
+                ToastCenter.shared.show("Trakt connected")
+                finish()
+            } catch {
+                // A cancelled attempt (a new code, leaving the step) shows nothing.
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                flow.status = error.localizedDescription
+                flow.failed = true
+                focus = "newCode"
+            }
+        }
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        traktFlow.cancel()
+        onDone()
+    }
+
+    private func stepLabel(_ n: Int) -> some View {
+        Text("STEP \(n) OF 2").font(.system(size: 22, weight: .semibold)).tracking(2)
+            .foregroundStyle(Palette.textSecondary)
     }
 
     private func loadPosters() async {

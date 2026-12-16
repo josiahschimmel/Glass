@@ -93,6 +93,38 @@ final class SetupProfileTests: XCTestCase {
         XCTAssertEqual(SetupProfile.label(setting: .stereo, tier: .stereo), "Stereo")
     }
 
+    func testHDMIChannelCountDecidesAuto() {
+        XCTAssertEqual(SetupProfile.detectedAudio(renderingAtmos: false, isHDMI: true, maxChannels: 32), .atmos,
+                       "Sonos Arc over eARC: renderingMode stays notApplicable on HDMI")
+        XCTAssertEqual(SetupProfile.detectedAudio(renderingAtmos: false, isHDMI: true, maxChannels: 8), .surround, "7.1 LPCM receiver")
+        XCTAssertEqual(SetupProfile.detectedAudio(renderingAtmos: false, isHDMI: true, maxChannels: 6), .surround, "5.1 receiver")
+        XCTAssertEqual(SetupProfile.detectedAudio(renderingAtmos: false, isHDMI: true, maxChannels: 2), .stereo, "TV speakers")
+        XCTAssertEqual(SetupProfile.detectedAudio(renderingAtmos: false, isHDMI: false, maxChannels: 2), .stereo, "AirPods")
+        XCTAssertEqual(SetupProfile.detectedAudio(renderingAtmos: false, isHDMI: false, maxChannels: 32), .stereo,
+                       "only HDMI channel counts are read as Atmos")
+        XCTAssertEqual(SetupProfile.detectedAudio(renderingAtmos: true, isHDMI: false, maxChannels: 2), .atmos,
+                       "AirPlay Atmos rendering is still a yes")
+    }
+
+    func testManualChoiceAlwaysWinsOverTheRoute() {
+        let arc = SetupProfile.detectedAudio(renderingAtmos: false, isHDMI: true, maxChannels: 32)
+        XCTAssertEqual(SetupProfile.audio(setting: .auto, detected: arc), .atmos)
+        XCTAssertEqual(SetupProfile.audio(setting: .stereo, detected: arc), .stereo)
+        XCTAssertEqual(SetupProfile.audio(setting: .surround, detected: arc), .surround)
+        XCTAssertEqual(SetupProfile.audio(setting: .atmos, detected: .stereo), .atmos)
+        XCTAssertEqual(SetupProfile.label(setting: .stereo, tier: .stereo, route: "HDMI, 32 channels"), "Stereo")
+    }
+
+    func testAutoLabelSaysWhy() {
+        let kind = SetupProfile.routeKind(portTypes: ["HDMIOutput"])
+        let summary = SetupProfile.routeSummary(kind: kind, maxChannels: 32)
+        XCTAssertEqual(SetupProfile.label(setting: .auto, tier: .atmos, route: summary), "Auto: Atmos (HDMI, 32 channels)")
+        XCTAssertEqual(SetupProfile.routeKind(portTypes: ["BluetoothA2DPOutput"]), "Bluetooth")
+        XCTAssertEqual(SetupProfile.routeKind(portTypes: ["AirPlay"]), "AirPlay")
+        XCTAssertEqual(SetupProfile.routeKind(portTypes: []), "No output")
+        XCTAssertEqual(SetupProfile.routeSummary(kind: "Bluetooth", maxChannels: 2), "Bluetooth, 2 channels")
+    }
+
     func testAMissingSettingDecodesAsAuto() throws {
         struct Settings: Codable { var audioSystem: AudioSystem = .auto }
         XCTAssertEqual(try JSONDecoder().decode(AudioSystem.self, from: Data("\"surround\"".utf8)), .surround)
