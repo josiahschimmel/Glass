@@ -106,12 +106,15 @@ enum ProbeGate {
     static var isEnabled: Bool { capture != nil }
 
     @MainActor private static var active = false
-    @MainActor private static var manifest: String?
+    @MainActor private static var manifestSecrets: [String] = []
 
-    @MainActor static func updateManifest(_ value: String?) {
-        guard value != manifest else { return }
-        if let manifest { EngineLog.unregisterSecret(manifest) }
-        manifest = value.flatMap { EngineLog.registerSecret($0) ? $0 : nil }
+    /// Every installed add-on's manifest URL, and its parts, is redacted from
+    /// engine lines: third-party manifests carry debrid keys in the path.
+    @MainActor static func updateManifests(_ urls: [String]) {
+        let wanted = Array(Set(urls.flatMap { LogSecrets.fragments(of: $0) })).sorted()
+        guard wanted != manifestSecrets else { return }
+        manifestSecrets.forEach { EngineLog.unregisterSecret($0) }
+        manifestSecrets = wanted.filter { EngineLog.registerSecret($0) }
     }
 
     @MainActor static func setActive(_ value: Bool) {

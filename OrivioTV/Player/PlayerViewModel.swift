@@ -310,8 +310,12 @@ final class PlayerViewModel: ObservableObject {
         let startup = trace ?? PlaybackTrace("reopen")
         request.trace = startup
         startup?.mark("hybrid disk cache \(settings.value.hybridCache ? "on" : "off"), route \(cacheRoute)")
+        // The whole URLs and their parts (path, AIOStreams uuid/config, long
+        // segments and query values), so a partial URL in an engine line is
+        // redacted too.
         e.prepareStartup(trace: startup, secrets: [entry.stream.url, url.absoluteString,
-                                                   playbackURL.absoluteString].compactMap { $0 })
+                                                   playbackURL.absoluteString].compactMap { $0 }
+                                                   .flatMap { LogSecrets.fragments(of: $0) })
         e.configureNowPlaying(meta: meta, video: video) { [weak self, weak e] command in
             guard let self, let e, self.isActive, self.engine === e, !self.isSwitchingSource else {
                 // Consume delayed transport events without restarting a retired session.

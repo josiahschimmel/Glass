@@ -28,13 +28,54 @@ public struct PlaybackLog {
     /// Reject oversized lines before parsing so truncation cannot split a credential.
     public static func redact(_ message: String) -> String {
         guard message.utf8.count <= 16_384 else { return "[oversize line omitted]" }
-        let line = message.replacingOccurrences(of: #"\/"#, with: "/")
-        let range = NSRange(line.startIndex..., in: line)
-        let clean = urls.stringByReplacingMatches(in: line, range: range, withTemplate: "[URL]")
-        let scrubbed = secrets.stringByReplacingMatches(in: clean, range: NSRange(clean.startIndex..., in: clean),
-                                                       withTemplate: "[credential]")
-        return scrubbed.components(separatedBy: .newlines).joined(separator: " ")
+        var line = message.replacingOccurrences(of: #"\/"#, with: "/")
+        // A Location header carries the redirect target, scheme or not.
+        line = replace(location, in: line, with: "Location: [URL]")
+        line = replace(urls, in: line, with: "[URL]")
+        // host/path with no scheme ("aio.example.org/stremio/…").
+        line = replace(hostPaths, in: line, with: "[URL]")
+        // A bare AIOStreams path: /stremio/<uuid>/<config>/stream/…
+        line = replace(stremioPaths, in: line, with: "[URL]")
+        line = replace(secrets, in: line, with: "[credential]")
+        // A long query value, whatever it looks like.
+        line = replace(longQueryValues, in: line, with: "$1[redacted]")
+        line = redactBlobs(line)
+        return line.components(separatedBy: .newlines).joined(separator: " ")
     }
+
+    private static func replace(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+        regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    }
+
+    /// A run of 32+ base64/hex/url-safe characters with both a letter and a
+    /// digit: an API key, a debrid key in base64, a UUID-keyed config. Long
+    /// words without digits (release names) stay readable.
+    static func redactBlobs(_ text: String) -> String {
+        let ns = text as NSString
+        var out = text
+        for match in blobs.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let token = ns.substring(with: match.range)
+            guard token.contains(where: \.isNumber), token.contains(where: \.isLetter),
+                  let range = Range(match.range, in: out) else { continue }
+            out.replaceSubrange(range, with: "[redacted]")
+        }
+        return out
+    }
+
+    private static let location = try! NSRegularExpression(
+        pattern: #"(?i)\blocation["']?\s*[:=]\s*[^\s,;]+"#)
+
+    private static let hostPaths = try! NSRegularExpression(
+        pattern: #"(?i)(?<![\w@/.-])(?:[a-z0-9](?:[a-z0-9-]{0,62})\.)+[a-z]{2,24}(?::\d{1,5})?/[^\s]*"#)
+
+    private static let stremioPaths = try! NSRegularExpression(
+        pattern: #"(?i)(?<![\w])/stremio/[^\s]*"#)
+
+    private static let longQueryValues = try! NSRegularExpression(
+        pattern: #"([?&;][\w.\-\[\]]{1,64}=)[^&\s#;]{32,}"#)
+
+    private static let blobs = try! NSRegularExpression(
+        pattern: #"[A-Za-z0-9+/_%=\-]{32,}"#)
 
     private static let secrets = try! NSRegularExpression(
         pattern: #"(?i)\b(?:(?:authorization|cookie)["']?\s*[:=][^\r\n]*|(?:bearer|basic)\s+\S+|(?:[\w-]*token|api[-_]?key|password|secret|signature|sessionid)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+))"#)

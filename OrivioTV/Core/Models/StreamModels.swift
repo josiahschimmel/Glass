@@ -196,7 +196,7 @@ struct StreamSignature: Codable, Hashable {
 }
 
 enum StreamScoring {
-    static let resolutionOrder: [String] = ["2160p", "1080p", "720p", "480p"]
+    static let resolutionOrder: [String] = ["2160p", "1440p", "1080p", "720p", "480p"]
 }
 
 struct StreamsResponse: Decodable {

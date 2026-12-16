@@ -262,9 +262,12 @@ enum TMDBService {
     }
 
     /// Builds the full episode list for a show from TMDB (used when the add-on sends none).
-    static func episodes(tvID: Int, imdbID: String?, seasons: Int) async -> [MetaVideo] {
+    /// The ids are always `tmdb:<show>:<season>:<episode>`, never `tt…`: TMDB
+    /// numbers some seasons differently from the meta add-on (double episodes),
+    /// and a stream add-on reads `tt…:S:E` in the meta add-on's numbering.
+    static func episodes(tvID: Int, seasons: Int) async -> [MetaVideo] {
         let list = await boundedConcurrentMap(Array(1...max(1, seasons)), limit: 4) { s in (s, await season(tvID: tvID, season: s)) }
-        let showID = imdbID ?? "tmdb:\(tvID)"
+        let showID = "tmdb:\(tvID)"
         return list.flatMap { s, eps in
             eps.map { e in
                 MetaVideo(id: "\(showID):\(s):\(e.episode)", title: e.name, season: s, episode: e.episode, thumbnail: e.still,

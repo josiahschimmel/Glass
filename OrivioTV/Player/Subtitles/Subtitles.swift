@@ -264,8 +264,12 @@ final class SubtitleController: ObservableObject {
                                            language: "en", source: .embedded(t), isForced: t.isForced))
             }
         }
-        var seen = Set<String>()
-        for s in addonSubtitles where EnglishSubtitles.isEnglish(s.lang) && seen.insert(s.url).inserted {
+        // OpenSubtitles v3 (always installed) and AIOStreams' OpenSubtitles
+        // serve the same files under different URLs: fold by language and
+        // release, keeping the first add-on's row.
+        let english = addonSubtitles.filter { EnglishSubtitles.isEnglish($0.lang) }
+        let unique = SubtitleDedupe.unique(english, lang: { $0.lang }, id: { $0.id }, url: { $0.url }, label: { $0.label })
+        for s in unique {
             list.append(SubtitleChoice(id: "a:\(s.url)", title: Languages.name("en"), detail: s.addonName, language: "en", source: .addon(s)))
         }
         choices = list

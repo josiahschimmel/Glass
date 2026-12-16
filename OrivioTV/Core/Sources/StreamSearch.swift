@@ -134,8 +134,7 @@ final class StreamSearch: ObservableObject {
             let type = meta.isSeries ? "series" : "movie"
             let id: String
             if let v = self.video {
-                id = v.id.hasPrefix("tmdb:") && meta.imdbID != nil && v.season != nil
-                    ? "\(meta.imdbID!):\(v.season!):\(v.episode ?? 1)" : v.id
+                id = await Self.streamID(for: v, imdbID: meta.imdbID)
             } else {
                 id = meta.id
             }
@@ -315,7 +314,7 @@ enum SourceFilters {
                 return SourceGroup(addonName: name, tiers: [SourceTier(label: "", entries: Array(sorted.prefix(40)))])
             }
             var tierOrder = StreamScoring.resolutionOrder + ["Other"]
-            if PerformanceProfile.isLowPower { tierOrder = ["1080p", "720p", "2160p", "480p", "Other"] }
+            if PerformanceProfile.isLowPower { tierOrder = ["1080p", "720p", "1440p", "2160p", "480p", "Other"] }
             let buckets = Dictionary(grouping: list) { $0.resolutionLabel ?? "Other" }
             let tiers = tierOrder.compactMap { label -> SourceTier? in
                 guard let bucket = buckets[label] else { return nil }
@@ -324,6 +323,25 @@ enum SourceFilters {
             }
             return SourceGroup(addonName: name, tiers: tiers)
         }
+    }
+}
+
+// MARK: - Episode ids for stream requests
+
+extension StreamSearch {
+    /// The id stream add-ons are asked for. A TMDB-numbered episode
+    /// (`tmdb:<show>:S:E`) is never rewritten as `tt…:S:E` with TMDB's numbers:
+    /// it takes the meta add-on's own episode id, matched by air date and
+    /// title, or keeps its `tmdb:` id when no certain match exists.
+    static func streamID(for video: MetaVideo, imdbID: String?) async -> String {
+        guard EpisodeNumbering.isTMDBNumbered(video.id), let imdbID, video.season != nil else { return video.id }
+        guard let show = await MetaService.cachedShow(imdbID) else { return video.id }
+        let target = EpisodeNumbering.Episode(id: video.id, season: video.season, episode: video.episode,
+                                              released: video.released, title: video.title)
+        let list = show.videos.map { (v: MetaVideo) -> EpisodeNumbering.Episode in
+            EpisodeNumbering.Episode(id: v.id, season: v.season, episode: v.episode, released: v.released, title: v.title)
+        }
+        return EpisodeNumbering.metaVideoID(for: target, in: list) ?? video.id
     }
 }
 

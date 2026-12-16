@@ -59,7 +59,9 @@ enum SubtitleFetcher {
     static func fetchAll(meta: MetaItem, video: MetaVideo?, filename: String? = nil) async -> [AddonSubtitle] {
         let addons = AppStores.shared.addons.subtitleAddons
         let type = meta.isSeries ? "series" : "movie"
-        let id = video?.id ?? meta.id
+        // The same episode id the stream request uses (meta add-on numbering).
+        let id: String
+        if let video { id = await StreamSearch.streamID(for: video, imdbID: meta.imdbID) } else { id = meta.id }
         var extras: [String: String] = [:]
         if let filename { extras["filename"] = filename }
         let lists = await boundedConcurrentMap(addons.filter { $0.manifest.handles("subtitles", type: type, id: id) }, limit: 4) { addon in
