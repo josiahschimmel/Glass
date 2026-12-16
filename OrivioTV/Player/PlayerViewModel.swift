@@ -195,6 +195,10 @@ final class PlayerViewModel: ObservableObject {
 
     /// The screen moves focus here when set (then clears it).
     @Published var requestedFocus: PlayerFocusArea?
+    /// The screen focuses this glyph when set (then clears it).
+    @Published var requestedGlyph: String?
+    /// The glyph that has focus while `focusArea == .glyphs` (set by the screen).
+    var focusedGlyph: String?
     /// Where a full-screen picker returns to on Menu.
     var returnOverlay: PlayerOverlay?
     /// A full-screen picker opened from inside the info sheet.

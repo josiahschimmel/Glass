@@ -322,7 +322,16 @@ extension PlayerViewModel {
         }
     }
 
-    var capturesArrows: Bool { scrub != nil || ((focusArea == .video || focusArea == .bar) && (overlay == .none || overlay.transportVisible)) }
+    /// Bare video, the bar and the glyph row: the player moves on the arrows
+    /// itself there. The glyph row used to be left to the tvOS focus engine,
+    /// and focus stuck on Subtitles (Left/Right/Down did nothing).
+    var capturesArrows: Bool {
+        scrub != nil || ((focusArea == .video || focusArea == .bar || focusArea == .glyphs)
+                         && (overlay == .none || overlay.transportVisible))
+    }
+
+    /// Subtitles, Audio, Speed, then Next when there is a next episode (the row's order).
+    var glyphIDs: [String] { ["subtitles", "audio", "speed"] + (nextVideo != nil ? ["next"] : []) }
 
     func handle(_ press: RemotePress) {
         noteInteraction()
@@ -368,8 +377,24 @@ extension PlayerViewModel {
             }
         case .edge(let edge):
             guard transportInputAllowed() else { return }
+            PlayerProbe.event("input", "arrow \(edge) area=\(focusArea) glyph=\(focusedGlyph ?? "-") transport=\(overlay.transportVisible)")
             if scrub != nil {
                 if edge == .leading { scrubJump(-1) } else if edge == .trailing { scrubJump(1) }
+                return
+            }
+            // The glyph row: Left/Right step along it, Down returns to the bar, Up stays.
+            if focusArea == .glyphs, overlay.transportVisible {
+                switch edge {
+                case .leading, .trailing:
+                    if let id = GlyphRowNavigation.target(from: focusedGlyph, step: edge == .leading ? -1 : 1, in: glyphIDs),
+                       id != focusedGlyph {
+                        requestedGlyph = id
+                    }
+                case .bottom:
+                    requestedFocus = .bar
+                case .top:
+                    break
+                }
                 return
             }
             switch edge {

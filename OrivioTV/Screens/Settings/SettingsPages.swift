@@ -463,7 +463,7 @@ private struct AboutSettings: View {
             SettingsRow(label: "tvOS", value: UIDevice.current.systemVersion) {}
             SettingsRow(label: "Device", value: PerformanceProfile.deviceName) {}
         }
-        SettingsGroup(header: "Advanced", footer: "Anyone on your local network can read recent playback logs in a browser at http://<Apple TV IP>:8123 while capture is on. Only enable on a trusted network. Turning it off deletes the saved log.") {
+        SettingsGroup(header: "Advanced", footer: "Anyone on your local network can read the last 24 hours of playback logs in a browser at http://<Apple TV IP>:8123 (add /recent for just the latest events) while capture is on. Logs are kept in the cache for up to 24 hours, 25 MB at most. Only enable on a trusted network. Turning it off deletes the saved logs.") {
             ToggleRow(label: "Capture diagnostics (LAN log server)", isOn: Binding(
                 get: { captureDiagnostics },
                 set: { on in

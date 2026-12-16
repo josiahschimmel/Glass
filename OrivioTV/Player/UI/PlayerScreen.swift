@@ -124,8 +124,11 @@ struct PlayerScreen: View {
         .onPlayPauseCommand { vm.handle(.playPause(source: "focused")) }
         // Swallow Menu here so the cover never dismisses itself; the ladder decides (deduped with the window catcher).
         .onExitCommand { vm.handle(.menu) }
-        .onChange(of: focus) { _, f in
+        .onChange(of: focus) { old, f in
             vm.focusArea = f?.area ?? .video
+            if case .glyph(let id) = f { vm.focusedGlyph = id } else { vm.focusedGlyph = nil }
+            // Areas and glyph ids only: popover and row ids can name add-on subtitles.
+            PlayerProbe.event("input", "focus \(Self.probeName(old)) -> \(Self.probeName(f))")
             vm.noteInteraction()
             // Down off a track popover (onto its glyph) closes it.
             if vm.overlay == .audio || vm.overlay == .subtitles, let f, f.area != .popover {
@@ -161,6 +164,18 @@ struct PlayerScreen: View {
             }
             vm.requestedFocus = nil
         }
+        .onChange(of: vm.requestedGlyph) { _, id in
+            guard let id else { return }
+            focus = .glyph(id)
+            vm.requestedGlyph = nil
+        }
+    }
+
+    /// A focus target for the diagnostics capture: the area, plus the glyph id.
+    private static func probeName(_ f: PlayerFocus?) -> String {
+        guard let f else { return "none" }
+        if case .glyph(let id) = f { return "glyph:\(id)" }
+        return "\(f.area)"
     }
 
     /// Where focus goes when it's lost (nil = the overlay places it itself).

@@ -124,18 +124,20 @@ enum ProbeGate {
     }
 
     @MainActor static func configureFromDefaults() {
-        set(UserDefaults.standard.bool(forKey: defaultsKey))
+        set(UserDefaults.standard.bool(forKey: defaultsKey), fresh: false)
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             capture?.finish()
         }
     }
 
-    @MainActor static func set(_ on: Bool) {
+    /// `fresh` is the Settings toggle: switching capture on starts an empty log.
+    /// At launch the stored 24 h stays and gains an "app launch" marker.
+    @MainActor static func set(_ on: Bool, fresh: Bool = true) {
         guard on != isEnabled else { return }
         if on {
             let server = ColorProbeServer()
-            server.start(active: active)
+            server.start(active: active, fresh: fresh)
             capture = server
             EngineLog.handler = { @Sendable [weak server] line in server?.record(line, engine: true) }
         } else {
@@ -153,9 +155,11 @@ private final class ColorProbeServer: @unchecked Sendable {
     private static let queue = DispatchQueue(label: "glass.diagnostics", qos: .utility)
     private let slots = DispatchSemaphore(value: 256)
     @Atomic private var dropped = 0
-    private var archive = PlaybackLogArchive(directory: Persistence.cachesURL)
+    private var archive = PlaybackLogArchive(
+        directory: Persistence.cachesURL.appendingPathComponent("glass-diagnostics", isDirectory: true))
     private var listener: NWListener?
     private var clients: [ObjectIdentifier: NWConnection] = [:]
+    private var streaming: Set<ObjectIdentifier> = []
     private var lastFlush: DispatchTime?
     private var flushScheduled: (deadline: DispatchTime, work: DispatchWorkItem)?
     private var stopped = false
@@ -172,9 +176,10 @@ private final class ColorProbeServer: @unchecked Sendable {
             guard !stopped else { return }
             var missed = 0
             $dropped.mutate { missed = $0; $0 = 0 }
-            if missed > 0 { archive.append("[capture] dropped \(missed) lines") }
+            if missed > 0 { archive.append("[capture] dropped \(missed) lines", at: time) }
             let safe = engine ? "[engine] " + bounded : EngineLog.redacted(bounded)
-            archive.append("\(time.timeIntervalSince1970) \(safe)")
+            // The archive runs PlaybackLog.redact before the ring or the disk sees the line.
+            archive.append(safe, at: time)
             let lower = safe.lowercased()
             if urgent || lower.contains("error") || lower.contains("failed") || lower.contains("failure") {
                 let deadline = lastFlush.map { $0 + .milliseconds(250) } ?? .now()
@@ -211,10 +216,14 @@ private final class ColorProbeServer: @unchecked Sendable {
         flushScheduled = nil
     }
 
-    func start(active: Bool) {
+    func start(active: Bool, fresh: Bool) {
         Self.queue.async { [self] in
+            // The single-file log from before 0.19 lived directly in Caches.
+            for name in ["glass-playback.log", "glass-playback.previous.log", "glass-playback.active"] {
+                try? FileManager.default.removeItem(at: Persistence.cachesURL.appendingPathComponent(name))
+            }
             do {
-                try archive.begin(active: active)
+                try archive.begin(active: active, fresh: fresh)
                 didFlush()
             } catch { archive.append("[capture] Cache archive unavailable") }
             let params = NWParameters.tcp
@@ -234,25 +243,63 @@ private final class ColorProbeServer: @unchecked Sendable {
         clients[id] = connection
         connection.start(queue: Self.queue)
         Self.queue.asyncAfter(deadline: .now() + 10) { [weak self, weak connection] in
-            guard let connection, self?.clients[id] === connection else { return }
-            self?.close(id)
+            guard let self, let connection, self.clients[id] === connection, !self.streaming.contains(id) else { return }
+            self.close(id)
         }
         connection.receive(minimumIncompleteLength: 4, maximumLength: 2048) { [weak self] data, _, _, _ in
             guard let self, let connection = self.clients[id] else { return }
-            guard ProbeGate.capture === self, data?.starts(with: "GET ".utf8) == true else {
+            guard ProbeGate.capture === self, let data, data.starts(with: "GET ".utf8) else {
                 self.close(id)
                 return
             }
+            let target = String(decoding: data.dropFirst(4).prefix { $0 != 0x20 && $0 != 0x0D && $0 != 0x0A }, as: UTF8.self)
+            let path = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
             let status = PlaybackLog.redact(EngineLog.redacted(MediaCacheServer.shared.statusLine))
-            let body = Data("Glass\n\(status)\n\(self.archive.log.text)\n".utf8)
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-            connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { [weak self] _ in
-                self?.close(id)
-            })
+            switch path {
+            case "/recent":
+                // The in-memory ring only, as before 0.19.
+                let body = Data("Glass\n\(status)\n\(self.archive.log.text)\n".utf8)
+                self.respond(id, connection, status: "200 OK", body: body)
+            case "/":
+                self.streamArchive(id, connection, status: status)
+            default:
+                self.respond(id, connection, status: "404 Not Found", body: Data("Not found. Try / or /recent\n".utf8))
+            }
         }
     }
 
-    private func close(_ id: ObjectIdentifier) { clients.removeValue(forKey: id)?.cancel() }
+    private func respond(_ id: ObjectIdentifier, _ connection: NWConnection, status: String, body: Data) {
+        let head = "HTTP/1.1 \(status)\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { [weak self] _ in
+            self?.close(id)
+        })
+    }
+
+    /// The last 24 h, oldest first, read from disk 64 KB at a time with one chunk
+    /// in flight; the end of the body is the connection close.
+    private func streamArchive(_ id: ObjectIdentifier, _ connection: NWConnection, status: String) {
+        streaming.insert(id)
+        let reader = archive.reader()
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        let intro = "Glass\n\(status)\n[capture] last 24 h, oldest first. /recent shows the in-memory ring.\n"
+        // A stalled reader can't hold a client slot forever.
+        Self.queue.asyncAfter(deadline: .now() + 300) { [weak self, weak connection] in
+            guard let self, let connection, self.clients[id] === connection else { return }
+            self.close(id)
+        }
+        func send(_ chunk: Data) {
+            connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+                guard let self, self.clients[id] === connection, error == nil else { self?.close(id); return }
+                if let next = reader.next() { send(next) } else { self.close(id) }
+            })
+        }
+        send(Data(head.utf8) + Data(intro.utf8))
+    }
+
+    private func close(_ id: ObjectIdentifier) {
+        streaming.remove(id)
+        clients.removeValue(forKey: id)?.cancel()
+    }
 
     func setActive(_ active: Bool) {
         if active {
@@ -279,6 +326,7 @@ private final class ColorProbeServer: @unchecked Sendable {
         listener = nil
         clients.values.forEach { $0.cancel() }
         clients.removeAll()
+        streaming.removeAll()
         archive.end(discard: discard)
         if !discard { didFlush() }
     }

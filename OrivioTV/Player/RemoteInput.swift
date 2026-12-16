@@ -17,7 +17,15 @@ final class RemoteInputView: UIView, UIGestureRecognizerDelegate {
     var isScrubbing: () -> Bool = { false }
 
     var capturesSelect = true { didSet { selectTap.isEnabled = capturesSelect } }
-    var capturesArrows = true { didSet { arrowRecognizers.forEach { $0.isEnabled = capturesArrows } } }
+    var capturesArrows = true {
+        didSet {
+            arrowRecognizers.forEach { $0.isEnabled = capturesArrows }
+            if capturesArrows != oldValue { PlayerProbe.event("input", "view \(instance) arrows \(capturesArrows ? "captured" : "released")") }
+        }
+    }
+    /// Tells this catcher apart from any other attached to the window (diagnostics).
+    private let instance = String(UUID().uuidString.prefix(4))
+    private var focusFailObserver: NSObjectProtocol?
 
     private let selectTap = UITapGestureRecognizer()
     private let playPauseTap = UITapGestureRecognizer()
@@ -68,12 +76,20 @@ final class RemoteInputView: UIView, UIGestureRecognizerDelegate {
             self?.configureControllers()
         }
         configureControllers()
+        // Diagnostics: an arrow the focus engine got but could not act on.
+        focusFailObserver = NotificationCenter.default.addObserver(forName: UIFocusSystem.movementDidFailNotification,
+                                                                   object: nil, queue: .main) { note in
+            let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext
+            let from = context?.previouslyFocusedItem.map { String(describing: type(of: $0)) } ?? "-"
+            PlayerProbe.event("input", "focus move failed heading=\(context?.focusHeading.rawValue ?? 0) from=\(from)")
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
         if let gcObserver { NotificationCenter.default.removeObserver(gcObserver) }
+        if let focusFailObserver { NotificationCenter.default.removeObserver(focusFailObserver) }
     }
 
     private var all: [UIGestureRecognizer] { [selectTap, playPauseTap, menuTap, lightTap, pan] + arrowRecognizers }
@@ -152,10 +168,17 @@ final class RemoteInputView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func playPausePressed() { lastPressAt = Date(); onPress?(.playPause(source: "window")) }
     @objc private func menuPressed() { lastPressAt = Date(); onPress?(.menu) }
-    @objc private func leftPressed() { lastPressAt = Date(); onPress?(.edge(.leading)) }
-    @objc private func rightPressed() { lastPressAt = Date(); onPress?(.edge(.trailing)) }
-    @objc private func upPressed() { lastPressAt = Date(); onPress?(.edge(.top)) }
-    @objc private func downPressed() { lastPressAt = Date(); onPress?(.edge(.bottom)) }
+    @objc private func leftPressed() { arrow(.leading) }
+    @objc private func rightPressed() { arrow(.trailing) }
+    @objc private func upPressed() { arrow(.top) }
+    @objc private func downPressed() { arrow(.bottom) }
+
+    private func arrow(_ edge: Edge) {
+        lastPressAt = Date()
+        // A catcher left on the window by an earlier player shows up here as a second view id.
+        PlayerProbe.event("input", "view \(instance) caught \(edge) window=\(window != nil)")
+        onPress?(.edge(edge))
+    }
 
     /// Touch < 0.6 s, no click, no swipe.
     @objc private func lightTapped() {
