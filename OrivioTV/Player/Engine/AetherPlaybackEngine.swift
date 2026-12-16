@@ -310,6 +310,16 @@ final class AetherPlaybackEngine: PlaybackEngine {
         options.isLive = live
         options.httpHeaders = headers
         options.preferredAudioLanguages = preferredAudioLanguages
+        // Architect-approved (PR38 item 8), checked against 7.83.1's LoadOptions:
+        // start a loopback VOD session once 1.5 s is buffered and filling
+        // faster than it plays, instead of waiting out AVPlayer's estimate;
+        options.vodStartsPromptly = true
+        // on a resumed start ask for only the first 4 MB, so the seek to the
+        // resume point keeps the connection instead of a new handshake;
+        options.boundsResumedHeadFetch = true
+        // and fetch 512 KB of the tail with the head, enough for a
+        // three-hour MKV's Cues, so the index isn't one more round trip.
+        options.sourceTailPrefetchBytes = 512 * 1024
         let resume = startAt > 0.5 ? startAt : nil
         loadTask = Task { [weak self] in
             do {
