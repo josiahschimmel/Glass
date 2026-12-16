@@ -12,6 +12,8 @@ struct PlayerInfoSheet: View {
     @ObservedObject var vm: PlayerViewModel
     @ObservedObject private var subs: SubtitleController
     @ObservedObject private var settings: PlayerSettingsStore
+    /// The current chapter and live stats follow the clock (perf item 1).
+    @ObservedObject private var clock: PlayerClock
     var focus: FocusState<PlayerFocus?>.Binding
 
     @State private var rowsEnabled = false
@@ -22,6 +24,7 @@ struct PlayerInfoSheet: View {
         self.vm = vm
         self.subs = vm.subtitles
         self.settings = vm.settings
+        self.clock = vm.clock
         self.focus = focus
     }
 
@@ -414,7 +417,7 @@ struct PlayerInfoSheet: View {
             let list = vm.engine?.chapters ?? []
             return list.enumerated().map { i, c in
                 let name = c.title.trimmingCharacters(in: .whitespaces).isEmpty ? String(format: "Chapter %02d", i + 1) : c.title
-                let current = vm.currentTime >= c.start && vm.currentTime < c.end
+                let current = clock.currentTime >= c.start && clock.currentTime < c.end
                 return InfuseRow(id: "\(i)", title: name, subtitle: PlayerTransport.clock(c.start), checked: current)
             }
         case .audioSync: return AudioSync.steps.map { InfuseRow(id: "\($0)", title: AudioSync.label($0), checked: vm.audioSync == $0) }

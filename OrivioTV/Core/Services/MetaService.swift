@@ -43,16 +43,20 @@ enum MetaService {
         let type: String
         let id: String
         let manifests: [String]
+        /// The LRU cache's key: every field, so a profile or add-on change misses.
+        var cacheKey: String { "\(profile)|\(type)|\(id)|" + manifests.joined(separator: "\n") }
     }
 
-    private static var showCache: [ShowKey: (MetaItem, Date)] = [:]
+    /// LRU, 1 h (perf item 5): a full cache drops its least recently used show,
+    /// not all 120 at once.
+    private static let showCache = ResponseCache<MetaItem>(capacity: 120, ttl: 3600)
     private static var loading: [ShowKey: Task<MetaItem, Never>] = [:]
 
     static func cachedShow(_ id: String, type: String = "series") async -> MetaItem? {
         guard !Task.isCancelled else { return nil }
         let key = ShowKey(profile: ProfileScope.current, type: type, id: id,
                           manifests: AppStores.shared.addons.enabled.map(\.manifestURL))
-        if let (m, at) = showCache[key], Date().timeIntervalSince(at) < 3600 { return m }
+        if let m = showCache.get(key.cacheKey) { return m }
         // A new history revision may still need the exact same metadata. The
         // producer owns cleanup so a cancelled waiter cannot discard its result.
         let task: Task<MetaItem, Never>
@@ -63,8 +67,7 @@ enum MetaService {
                 let m = await fetch(MetaItem(id: id, type: type, name: ""))
                 loading[key] = nil
                 if !m.name.isEmpty, key.profile == ProfileScope.current {
-                    if showCache.count >= 120 { showCache.removeAll() }
-                    showCache[key] = (m, Date())
+                    showCache.set(key.cacheKey, m)
                 }
                 return m
             }

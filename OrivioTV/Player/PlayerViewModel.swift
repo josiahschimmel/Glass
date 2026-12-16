@@ -30,6 +30,19 @@ struct ScrubState: Equatable {
     var lastInput = Date()
 }
 
+/// The playback clock, published apart from the player model (perf item 1).
+/// Position moves four times a second while playing; on the model it
+/// re-evaluated the whole player tree (video host, subtitles, remote layer)
+/// all session. Only the transport bar and the Info sheet observe this; the
+/// model keeps plain copies for its own logic and PiP reads those on its tick.
+@MainActor
+final class PlayerClock: ObservableObject {
+    @Published fileprivate(set) var currentTime: Double = 0
+    @Published fileprivate(set) var bufferedTime: Double = 0
+    /// Disk-cached stretches as 0…1 fractions of the RUNTIME (calibrated from bytes).
+    @Published fileprivate(set) var cacheSpans: [ClosedRange<Double>] = []
+}
+
 /// The player's brain. One instance per full-screen cover; advances episodes inside it.
 @MainActor
 final class PlayerViewModel: ObservableObject {
@@ -47,9 +60,18 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var engineKind: EngineKind = .aether
     @Published private(set) var engineState: EngineState = .preparing
     @Published private(set) var firstFrameShown = false
-    @Published private(set) var currentTime: Double = 0
+    /// Published through `clock`, not on the model.
+    let clock = PlayerClock()
+    private(set) var currentTime: Double = 0 {
+        didSet {
+            if clock.currentTime != currentTime { clock.currentTime = currentTime }
+            refreshSkipIntroShown()
+        }
+    }
     @Published private(set) var duration: Double = 0
-    @Published private(set) var bufferedTime: Double = 0
+    private(set) var bufferedTime: Double = 0 {
+        didSet { if clock.bufferedTime != bufferedTime { clock.bufferedTime = bufferedTime } }
+    }
     @Published private(set) var isPaused = false {
         // Item 10: every real pause/resume after the first frame (remote,
         // touch surface, PiP, the Atmos pause grace) drives the audio badge.
@@ -68,7 +90,16 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var resyncCover = false
 
     // MARK: UI state
-    @Published var overlay: PlayerOverlay = .none
+    @Published var overlay: PlayerOverlay = .none {
+        didSet {
+            // The cache bar refreshes only while it can be seen, and at once when
+            // the transport bar or the Info sheet opens.
+            if cacheBarVisible, overlay != oldValue {
+                lastCacheSpansAt = Date()
+                refreshCacheSpans()
+            }
+        }
+    }
     @Published private(set) var controlsSession = 0
     @Published var focusArea: PlayerFocusArea = .video
     @Published var infoTab: InfoTab = .info
@@ -77,9 +108,13 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var nudgeDelta: Double?
     @Published private(set) var quickSeekHUD: Double?
     @Published private(set) var toast: String?
-    @Published private(set) var introRange: ClosedRange<Double>?
+    @Published private(set) var introRange: ClosedRange<Double>? { didSet { refreshSkipIntroShown() } }
     @Published private(set) var creditsStart: Double?
-    @Published private(set) var introDismissed = false
+    @Published private(set) var introDismissed = false { didSet { refreshSkipIntroShown() } }
+    /// `showsSkipIntro`, published only when it flips (the clock is not on the model).
+    @Published private(set) var skipIntroShown = false
+    /// The engine's video size, published when it changes (VideoHost's aspect/shift transform).
+    @Published private(set) var videoNaturalSize: CGSize = .zero
     @Published var zoom: VideoScaling = .normal
     @Published var aspect: AspectChoice = .auto
     @Published var shift: VerticalShift = .none
@@ -121,7 +156,9 @@ final class PlayerViewModel: ObservableObject {
     private var cacheDurationNoted = false
     private var lastCacheSpansAt = Date.distantPast
     /// Disk-cached stretches as 0…1 fractions of the RUNTIME (calibrated from bytes).
-    @Published private(set) var cacheSpans: [ClosedRange<Double>] = []
+    private(set) var cacheSpans: [ClosedRange<Double>] = [] {
+        didSet { if clock.cacheSpans != cacheSpans { clock.cacheSpans = cacheSpans } }
+    }
     private enum CacheRoute { case disabled, direct, proxy }
     private var cacheRoute: CacheRoute = .direct
     private let cacheOwner = UUID()
@@ -427,7 +464,10 @@ final class PlayerViewModel: ObservableObject {
             MediaCacheServer.shared.noteDuration(duration)
         }
         if pipActive { pipIfCreated?.updateBridge(self) }
-        if Date().timeIntervalSince(lastCacheSpansAt) >= 1 {
+        let natural = e.naturalSize
+        if natural != videoNaturalSize { videoNaturalSize = natural }
+        refreshSkipIntroShown()
+        if cacheBarVisible, Date().timeIntervalSince(lastCacheSpansAt) >= 1 {
             lastCacheSpansAt = Date()
             refreshCacheSpans()
         }
@@ -1055,6 +1095,14 @@ final class PlayerViewModel: ObservableObject {
         guard settings.value.skipIntroButton, let r = introRange, !introDismissed else { return false }
         return r.contains(currentTime)
     }
+
+    private func refreshSkipIntroShown() {
+        let shown = showsSkipIntro
+        if shown != skipIntroShown { skipIntroShown = shown }
+    }
+
+    /// The transport bar or the Info sheet: the only places the cache bar shows.
+    private var cacheBarVisible: Bool { overlay.transportVisible || overlay == .info || scrub != nil }
 
     func skipIntro() {
         guard let r = introRange else { return }

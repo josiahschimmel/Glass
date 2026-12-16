@@ -754,7 +754,8 @@ final class OrivioSync {
     }
 
     private func pushCredentials(_ p: Int) async throws {
-        let now = ISO8601DateFormatter().string(from: Date())
+        // The default ISO8601DateFormatter options (no fractional seconds), shared.
+        let now = DateParsing.isoNoFraction.string(from: Date())
         var creds: [[String: Any]] = []
         for (prov, name) in Self.debridNames {
             guard let key = stores.debrid.value.key(prov) else { continue }

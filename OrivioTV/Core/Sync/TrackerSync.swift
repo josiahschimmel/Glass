@@ -395,9 +395,8 @@ enum TraktEpisodeMaps {
 
     private static func airDate(_ value: Any?) -> Date? {
         guard let text = value as? String else { return nil }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.date(from: text) ?? DateParsing.isoNoFraction.date(from: text)
+        // Shared formatters (perf item 6): this ran once per episode.
+        return DateParsing.iso.date(from: text) ?? DateParsing.isoNoFraction.date(from: text)
     }
 
     private static func load() -> [String: TrackerEpisodeMap] {

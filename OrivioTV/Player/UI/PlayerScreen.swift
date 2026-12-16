@@ -80,7 +80,7 @@ struct PlayerScreen: View {
             // 16. Quick-seek HUD.
             if let d = vm.quickSeekHUD, vm.overlay == .none { QuickSeekHUD(delta: d) }
             // 17. Skip Intro pill.
-            if vm.showsSkipIntro { skipIntroPill }
+            if vm.skipIntroShown { skipIntroPill }
             // Each track gets its own fade timer and first Atmos confirmation.
             if vm.firstFrameShown, let id = vm.audioInfo.trackID, let badge = vm.audioInfo.badge {
                 AudioFormatOverlay(badge: badge, schedule: vm.audioBadge)
@@ -267,7 +267,7 @@ struct VideoHost: UIViewRepresentable {
             host.subviews.forEach { $0.removeFromSuperview() }
         }
         guard let ev = engineView else { context.coordinator.applied = nil; return }
-        let natural = vm.engine?.naturalSize ?? .zero
+        let natural = vm.videoNaturalSize
         let state = Applied(view: ObjectIdentifier(ev), zoom: vm.zoom, aspect: vm.aspect, shift: vm.shift,
                             natural: natural, bounds: host.bounds.size)
         guard state != context.coordinator.applied else { return }

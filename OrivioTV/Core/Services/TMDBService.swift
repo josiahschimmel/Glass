@@ -74,6 +74,34 @@ enum TMDBService {
     private static let base = "https://api.themoviedb.org/3"
     static let imageBase = "https://image.tmdb.org/t/p/"
     private static let cache = ResponseCache<Any>(capacity: 256, ttl: 6 * 3600)
+    /// Identical requests already on the wire (perf item 4): Home and Detail
+    /// asking for the same title share one fetch instead of sending two.
+    private static let loading = InFlightRequests()
+
+    private final class InFlightRequests: @unchecked Sendable {
+        typealias Fetch = Task<[String: Any], Error>
+        private let lock = NSLock()
+        private var tasks: [String: (id: UUID, task: Fetch)] = [:]
+
+        /// The running fetch for `key`, or a new one from `make`. The producer
+        /// removes its own entry when done, so a cancelled waiter cannot drop it.
+        func fetch(_ key: String, _ make: @escaping @Sendable () async throws -> [String: Any]) -> Fetch {
+            lock.withLock {
+                if let running = tasks[key] { return running.task }
+                let id = UUID()
+                let task = Fetch { [weak self] in
+                    defer { self?.finished(key, id) }
+                    return try await make()
+                }
+                tasks[key] = (id, task)
+                return task
+            }
+        }
+
+        private func finished(_ key: String, _ id: UUID) {
+            lock.withLock { if tasks[key]?.id == id { tasks[key] = nil } }
+        }
+    }
 
     @MainActor static var settings: TMDBSettings { AppStores.shared.tmdb.value }
 
@@ -94,10 +122,13 @@ enum TMDBService {
         guard let url = URL(string: "\(base)\(path)?\(HTTP.query(items))") else { throw HTTPError.badURL(path) }
         let cacheKey = url.absoluteString
         if let hit = cache.get(cacheKey) as? [String: Any] { return hit }
-        let obj = try await HTTP.jsonObject(HTTP.request(url, headers: headers, timeout: 15), session: HTTP.session)
-        guard let dict = obj as? [String: Any] else { throw HTTPError.notJSON }
-        cache.set(cacheKey, dict)
-        return dict
+        let request = HTTP.request(url, headers: headers, timeout: 15)
+        return try await loading.fetch(cacheKey) {
+            let obj = try await HTTP.jsonObject(request, session: HTTP.session)
+            guard let dict = obj as? [String: Any] else { throw HTTPError.notJSON }
+            cache.set(cacheKey, dict)
+            return dict
+        }.value
     }
 
     private static func call(_ path: String, _ params: [String: String] = [:]) async throws -> [String: Any] {
