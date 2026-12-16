@@ -316,47 +316,85 @@ private struct AudioFormatOverlay: View {
     let badge: PlaybackBadges.Audio
     @State private var visible = true
     @State private var hasShownTrueHDAtmos = false
+    private static let onScreen: Duration = .seconds(15)
+    private static let textSize: CGFloat = 50
 
     var body: some View {
-        HStack(spacing: 12) {
-            if badge.isTrueHDAtmos {
-                DolbySymbol().frame(width: 36, height: 20).accessibilityHidden(true)
+        content
+            .font(.system(size: Self.textSize, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 36)
+            .padding(.vertical, 22)
+            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 24))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(badge.text)
+            .opacity(visible ? 1 : 0)
+            // Top-left as before; the top moves from 58 to 60 to stay inside
+            // tvOS's 60 pt top safe-area inset (the leading 90 already clears 80).
+            .padding(.leading, 90)
+            .padding(.top, 60)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // Once confirmed, keep the timer ID stable even if telemetry drops out.
+            .task(id: hasShownTrueHDAtmos || badge.isTrueHDAtmos) {
+                if badge.isTrueHDAtmos { hasShownTrueHDAtmos = true }
+                visible = true
+                do { try await Task.sleep(for: Self.onScreen) } catch { return }
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.3)) { visible = false }
             }
-            Text(badge.text).font(.system(size: 25, weight: .semibold))
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 11)
-        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 12))
-        .opacity(visible ? 1 : 0)
-        .padding(.leading, 90)
-        .padding(.top, 58)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // Once confirmed, keep the timer ID stable even if telemetry drops out.
-        .task(id: hasShownTrueHDAtmos || badge.isTrueHDAtmos) {
-            if badge.isTrueHDAtmos { hasShownTrueHDAtmos = true }
-            visible = true
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.3)) { visible = false }
+    }
+
+    /// Atmos: the codec, then the Atmos mark in place of the word, then the
+    /// layout ("TrueHD [mark] · 5.1.2", "DD+ [mark]"). Anything else: the text.
+    @ViewBuilder private var content: some View {
+        if badge.isAtmos {
+            HStack(spacing: 20) {
+                Text(badge.codecText)
+                AtmosMark(height: Self.textSize * 0.72)
+                if let layout = badge.layoutText { Text("· " + layout) }
+            }
+        } else {
+            Text(badge.text)
         }
     }
 }
 
-private struct DolbySymbol: Shape {
-    func path(in rect: CGRect) -> Path {
-        var mark = Path()
-        for side in [-1.0, 1.0] as [CGFloat] {
-            let edge = rect.midX + side * rect.width / 2
-            let center = rect.midX + side * rect.width * 0.035
-            mark.move(to: CGPoint(x: edge, y: rect.minY))
-            mark.addLine(to: CGPoint(x: center, y: rect.minY))
-            mark.addLine(to: CGPoint(x: center, y: rect.maxY))
-            mark.addLine(to: CGPoint(x: edge, y: rect.maxY))
-            mark.addArc(center: CGPoint(x: edge, y: rect.midY), radius: rect.height * 0.36,
-                        startAngle: .degrees(90), endAngle: .degrees(-90), clockwise: side < 0)
-            mark.closeSubpath()
+/// The badge's Atmos mark: Glass's own design, white, built in SwiftUI (no
+/// asset): rising height arcs and "ATMOS" in an outlined capsule, sized to
+/// the badge's cap height. Not a reproduction of Dolby's logo.
+private struct AtmosMark: View {
+    let height: CGFloat
+
+    var body: some View {
+        HStack(spacing: height * 0.2) {
+            HeightArcs()
+                .stroke(style: StrokeStyle(lineWidth: height * 0.09, lineCap: .round))
+                .frame(width: height * 0.9, height: height * 0.62)
+            Text("ATMOS")
+                .font(.system(size: height * 0.6, weight: .heavy))
+                .tracking(height * 0.08)
         }
-        return mark
+        .padding(.horizontal, height * 0.32)
+        .frame(height: height)
+        .overlay(Capsule().stroke(lineWidth: height * 0.07))
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+}
+
+/// Three arcs rising from a point at the bottom centre: sound above you.
+private struct HeightArcs: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let base = CGPoint(x: rect.midX, y: rect.maxY)
+        let dot = rect.height * 0.12
+        p.addEllipse(in: CGRect(x: base.x - dot / 2, y: base.y - dot, width: dot, height: dot))
+        for step in 1...3 {
+            let r = min(rect.width / 2, rect.height) * CGFloat(step) / 3
+            p.move(to: CGPoint(x: base.x - r * cos(.pi / 5), y: base.y - r * sin(.pi / 5)))
+            p.addArc(center: base, radius: r, startAngle: .radians(-.pi + .pi / 5),
+                     endAngle: .radians(-.pi / 5), clockwise: false)
+        }
+        return p
     }
 }

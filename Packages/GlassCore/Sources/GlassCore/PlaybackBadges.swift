@@ -2,9 +2,24 @@ import Foundation
 
 public enum PlaybackBadges {
     public struct Audio: Equatable, Sendable {
+        /// The whole badge as one line ("TrueHD Atmos · 5.1.2"): the transport,
+        /// the Info sheet and the on-screen badge's accessibility label.
         public let text: String
         public let isTrueHDAtmos: Bool
         public let isAtmos: Bool
+        /// The codec alone ("TrueHD", "DD+"). The on-screen badge places the
+        /// Atmos mark after it, in place of the word.
+        public let codecText: String
+        /// The channel layout ("5.1.2", "7.1"), or nil.
+        public let layoutText: String?
+
+        init(codec: String, layout: String?, isTrueHDAtmos: Bool = false, isAtmos: Bool = false) {
+            codecText = codec
+            layoutText = layout
+            self.isTrueHDAtmos = isTrueHDAtmos
+            self.isAtmos = isAtmos
+            text = (isAtmos ? codec + " Atmos" : codec) + (layout.map { " · " + $0 } ?? "")
+        }
     }
 
     /// Use the served picture. A DV source can be playing its HDR base layer.
@@ -30,12 +45,12 @@ public enum PlaybackBadges {
         switch codec.lowercased() {
         case "truehd":
             if delivery == "bridged", objectLayout == "5.1.2" {
-                return Audio(text: "TrueHD Atmos · 5.1.2", isTrueHDAtmos: true, isAtmos: true)
+                return Audio(codec: "TrueHD", layout: "5.1.2", isTrueHDAtmos: true, isAtmos: true)
             }
             name = "TrueHD"
         case "eac3", "e-ac-3", "ec-3", "ddp":
             if joc && delivery == "streamCopy" {
-                return Audio(text: "DD+ Atmos", isTrueHDAtmos: false, isAtmos: true)
+                return Audio(codec: "DD+", layout: nil, isAtmos: true)
             }
             name = "DD+"
         case "ac3", "ac-3": name = "AC-3"
@@ -43,8 +58,7 @@ public enum PlaybackBadges {
         case let raw where raw.hasPrefix("pcm"): name = "PCM"
         default: name = codec.uppercased()
         }
-        let detail = channelLayout(layout, channels: channels)
-        return Audio(text: name + (detail.map { " · " + $0 } ?? ""), isTrueHDAtmos: false, isAtmos: false)
+        return Audio(codec: name, layout: channelLayout(layout, channels: channels))
     }
 
     public static func channelLayout(_ layout: String?, channels: Int) -> String? {

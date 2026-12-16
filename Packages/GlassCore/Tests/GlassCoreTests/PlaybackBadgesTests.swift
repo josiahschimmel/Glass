@@ -44,4 +44,28 @@ final class PlaybackBadgesTests: XCTestCase {
         }
         XCTAssertNil(PlaybackBadges.picture(dynamicRange: "SDR", profile: 8))
     }
+
+    func testAtmosBadgesSplitCodecAndLayoutForTheMark() {
+        let bed = PlaybackBadges.audio(codec: "truehd", layout: "7.1", channels: 8, delivery: "bridged", objectLayout: "5.1.2")
+        XCTAssertEqual(bed?.codecText, "TrueHD")
+        XCTAssertEqual(bed?.layoutText, "5.1.2")
+        XCTAssertEqual(bed?.isAtmos, true)
+        XCTAssertEqual(bed?.text, "TrueHD Atmos · 5.1.2", "the one-line form stays for the transport and accessibility")
+
+        let joc = PlaybackBadges.audio(codec: "eac3", layout: "5.1", delivery: "streamCopy", joc: true)
+        XCTAssertEqual(joc?.codecText, "DD+")
+        XCTAssertNil(joc?.layoutText)
+        XCTAssertEqual(joc?.isAtmos, true)
+    }
+
+    func testPlainBadgesKeepTheirText() {
+        let plain = PlaybackBadges.audio(codec: "eac3", layout: "5.1", delivery: "streamCopy")
+        XCTAssertEqual(plain?.codecText, "DD+")
+        XCTAssertEqual(plain?.layoutText, "5.1")
+        XCTAssertEqual(plain?.isAtmos, false)
+        XCTAssertEqual(plain?.text, "DD+ · 5.1")
+        let pcm = PlaybackBadges.audio(codec: "pcm_s24le", delivery: "decoded")
+        XCTAssertNil(pcm?.layoutText)
+        XCTAssertEqual(pcm?.text, "PCM")
+    }
 }
