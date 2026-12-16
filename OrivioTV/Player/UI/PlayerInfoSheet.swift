@@ -264,7 +264,8 @@ struct PlayerInfoSheet: View {
     // MARK: Audio tab
 
     private var audioTab: some View {
-        let route = vm.audioRoute ?? AudioRoute.current()
+        // Never a synchronous AVAudioSession read here: the view model keeps it current.
+        let route = vm.audioRoute ?? .placeholder
         return HStack(alignment: .top, spacing: 40) {
             column("Tracks", width: 520) {
                 if vm.audioTracks.isEmpty {
@@ -569,15 +570,38 @@ struct WrapLayout: Layout {
 }
 
 /// A snapshot for the sheet and diagnostics. Only the sheet uses the speaker's name.
-struct AudioRoute: Equatable {
+struct AudioRoute: Equatable, Sendable {
     let name: String
     let isHDMI: Bool
     let maxChannels: Int
     private let mode: AudioRenderingMode
     private let outputChannels: Int
     private let portTypes: [String]
+    /// Shown until the first off-main read lands (a few ms after start).
+    private var isPlaceholder = false
 
-    @MainActor static func current() -> AudioRoute {
+    static let placeholder: AudioRoute = {
+        var route = AudioRoute(name: "Reading…", isHDMI: false, maxChannels: 0, mode: .unknown,
+                               outputChannels: 0, portTypes: [])
+        route.isPlaceholder = true
+        return route
+    }()
+
+    /// AVAudioSession reads can block on the audio server (route changes,
+    /// HDMI renegotiation). They run here, never on the main actor.
+    private static let readQueue = DispatchQueue(label: "glass.audio-route", qos: .utility)
+
+    /// Reads the route on a private serial utility queue and hands it to the
+    /// main actor.
+    static func read(_ deliver: @escaping @MainActor @Sendable (AudioRoute) -> Void) {
+        readQueue.async {
+            let route = current()
+            Task { @MainActor in deliver(route) }
+        }
+    }
+
+    /// A blocking read, not isolated to any actor: called only on `readQueue`.
+    private static func current() -> AudioRoute {
         let session = AVAudioSession.sharedInstance()
         let outputs = session.currentRoute.outputs
         let isHDMI = outputs.contains { $0.portType == .HDMI }
@@ -599,6 +623,7 @@ struct AudioRoute: Equatable {
     var renderingLabel: String? { mode.label(outputChannels: outputChannels) }
 
     var outputDescription: String {
+        if isPlaceholder { return "Reading…" }
         if let renderingLabel { return renderingLabel }
         let port = isHDMI ? "HDMI" : name
         return maxChannels > 2 ? "Multichannel PCM → \(port)" : "Stereo PCM → \(port)"

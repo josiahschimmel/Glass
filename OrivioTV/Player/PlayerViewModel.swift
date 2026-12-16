@@ -1177,12 +1177,15 @@ final class PlayerViewModel: ObservableObject {
         Task { @MainActor [weak self] in self?.refreshAudioRoute() }
     }
 
+    /// The read runs off the main actor (`AudioRoute.read`); the result is
+    /// published here.
     private func refreshAudioRoute() {
         guard isActive else { return }
-        let route = AudioRoute.current()
-        guard route != audioRoute else { return }
-        audioRoute = route
-        PlayerProbe.event("route", route.diagnosticLine)
+        AudioRoute.read { [weak self] route in
+            guard let self, self.isActive, route != self.audioRoute else { return }
+            self.audioRoute = route
+            PlayerProbe.event("route", route.diagnosticLine)
+        }
     }
 
     @objc private func appWillResign() {
