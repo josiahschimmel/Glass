@@ -59,10 +59,22 @@ final class TraktStore: ObservableObject, ProfileScoped {
 
 enum TraktService {
     static let base = "https://api.trakt.tv"
+    /// Every OAuth route (device code, device token, token refresh) lives on
+    /// auth.trakt.tv; Trakt enforces it from February 1, 2027. Everything else
+    /// stays on api.trakt.tv.
+    static let authBase = "https://auth.trakt.tv"
     static var clientID: String { Secrets.traktClientID }
     static var isConfigured: Bool { !clientID.isEmpty }
 
-    private static var refreshTask: Task<TraktTokens?, Never>?
+    private enum RefreshResult {
+        case tokens(TraktTokens)
+        case failed(TraktRefreshFailure)
+    }
+
+    private static var refreshTask: Task<RefreshResult, Never>?
+    /// After a refresh that failed for now, the next try waits a minute, so a
+    /// sync pass during an outage doesn't sit through the retries per request.
+    private static var refreshRetryAfter: Date?
 
     // MARK: Requests
 
@@ -73,17 +85,35 @@ enum TraktService {
         if t.expiresAt < Date().addingTimeInterval(300) {
             // Serialized refresh.
             if let running = refreshTask {
-                guard let r = await running.value else { return nil }
+                guard case .tokens(let r) = await running.value else {
+                    return t.expiresAt > Date() ? t.accessToken : nil
+                }
                 t = r
+            } else if let after = refreshRetryAfter, after > Date() {
+                return t.expiresAt > Date() ? t.accessToken : nil
             } else {
                 let refresh = t.refreshToken
-                let task = Task<TraktTokens?, Never> { await refreshTokens(refresh) }
+                let task = Task<RefreshResult, Never> { await refreshTokens(refresh) }
                 refreshTask = task
-                let r = await task.value
+                let result = await task.value
                 refreshTask = nil
-                if let r { store.set(r, user: store.username); t = r } else {
+                switch result {
+                case .tokens(let r):
+                    refreshRetryAfter = nil
+                    store.set(r, user: store.username)
+                    t = r
+                case .failed(.signedOut):
+                    refreshRetryAfter = nil
+                    // Trakt refused the refresh token: only a new sign-in helps.
                     store.needsReconnect = true
                     return nil
+                case .failed(.transient):
+                    refreshRetryAfter = Date().addingTimeInterval(60)
+                    // Offline, a timeout or a Trakt outage: keep the session and
+                    // try again on the next request or sync pass. This used to set
+                    // needsReconnect, which turned Trakt sync off until relaunch.
+                    // The current token still works until it actually expires.
+                    return t.expiresAt > Date() ? t.accessToken : nil
                 }
             }
         }
@@ -98,11 +128,14 @@ enum TraktService {
 
     @discardableResult
     static func request(_ path: String, method: String = "GET", body: Any? = nil, auth: Bool = true) async throws -> (Any, HTTPURLResponse) {
-        guard isConfigured, let url = URL(string: base + path) else { throw HTTPError.other("Trakt not configured") }
+        let host = path.hasPrefix("/oauth/") ? authBase : base
+        guard isConfigured, let url = URL(string: host + path) else { throw HTTPError.other("Trakt not configured") }
         var tok: String?
         if auth {
             tok = await token()
-            guard tok != nil else { throw HTTPError.status(401) }
+            // No token: signed out (needsReconnect is set) or a refresh that
+            // failed for now and is tried again on the next request.
+            guard tok != nil else { throw HTTPError.other("Trakt sign-in couldn't be refreshed") }
         }
         let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
         let req = HTTP.request(url, method: method, headers: headers(tok), body: data, fresh: true, timeout: 20)
@@ -133,9 +166,10 @@ enum TraktService {
         while Date() < info.expiresAt {
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: UInt64(info.interval * 1_000_000_000))
-            guard let url = URL(string: base + "/oauth/device/token") else { throw HTTPError.badURL("") }
-            let body = try JSONSerialization.data(withJSONObject: ["code": info.deviceCode, "client_id": clientID,
-                                                                    "client_secret": Secrets.traktClientSecret])
+            guard let url = URL(string: authBase + "/oauth/device/token") else { throw HTTPError.badURL("") }
+            var fields: [String: Any] = ["code": info.deviceCode, "client_id": clientID]
+            addClientSecret(to: &fields)
+            let body = try JSONSerialization.data(withJSONObject: fields)
             let req = HTTP.request(url, method: "POST", headers: headers(nil), body: body, fresh: true)
             let (data, resp) = try await HTTP.ephemeral.data(for: req)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -147,6 +181,13 @@ enum TraktService {
         throw HTTPError.other("The code expired.")
     }
 
+    /// Trakt no longer issues a client secret to new apps; send one only when
+    /// this build has it, and leave the key out otherwise.
+    private static func addClientSecret(to fields: inout [String: Any]) {
+        let secret = Secrets.traktClientSecret
+        if !secret.isEmpty { fields["client_secret"] = secret }
+    }
+
     private static func parseTokens(_ d: [String: Any]) -> TraktTokens? {
         guard let a = d["access_token"] as? String, let r = d["refresh_token"] as? String else { return nil }
         let created = (d["created_at"] as? Double).map { Date(timeIntervalSince1970: $0) } ?? Date()
@@ -154,16 +195,35 @@ enum TraktService {
         return TraktTokens(accessToken: a, refreshToken: r, expiresAt: created.addingTimeInterval(expires))
     }
 
-    private static func refreshTokens(_ refresh: String) async -> TraktTokens? {
-        guard let url = URL(string: base + "/oauth/token"),
-              let body = try? JSONSerialization.data(withJSONObject: [
-                  "refresh_token": refresh, "client_id": clientID, "client_secret": Secrets.traktClientSecret,
-                  "redirect_uri": "urn:ietf:wg:oauth:2.0:oob", "grant_type": "refresh_token"])
-        else { return nil }
+    /// Refreshes the access token. Network errors are retried twice (1 s, then
+    /// 3 s apart); only a 400/401 from Trakt means the refresh token is dead.
+    private static func refreshTokens(_ refresh: String) async -> RefreshResult {
+        var fields: [String: Any] = ["refresh_token": refresh, "client_id": clientID,
+                                     "redirect_uri": "urn:ietf:wg:oauth:2.0:oob", "grant_type": "refresh_token"]
+        addClientSecret(to: &fields)
+        guard let url = URL(string: authBase + "/oauth/token"),
+              let body = try? JSONSerialization.data(withJSONObject: fields)
+        else { return .failed(.transient) }
         let req = HTTP.request(url, method: "POST", headers: headers(nil), body: body, fresh: true)
-        guard let (data, _) = try? await HTTP.data(req, session: HTTP.ephemeral),
-              let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return parseTokens(d)
+        let delays: [UInt64] = [1, 3]
+        for attempt in 0...delays.count {
+            if attempt > 0 {
+                guard (try? await Task.sleep(nanoseconds: delays[attempt - 1] * 1_000_000_000)) != nil else { break }
+            }
+            do {
+                let (data, _) = try await HTTP.data(req, session: HTTP.ephemeral)
+                guard let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tokens = parseTokens(d) else { return .failed(.transient) }
+                return .tokens(tokens)
+            } catch HTTPError.status(let status) {
+                // An answer from Trakt: a refused token, or an outage not worth
+                // hammering. Either way, no retry now.
+                return .failed(TraktRefreshFailure.classify(status: status))
+            } catch {
+                continue   // no answer (offline, timeout): try again
+            }
+        }
+        return .failed(.transient)
     }
 
     static func username() async -> String? {

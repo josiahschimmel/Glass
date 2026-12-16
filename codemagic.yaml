@@ -4,9 +4,34 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       xcode: "27.2"
+      groups:
+        - trakt
     scripts:
       - name: Prepare public configuration
         script: cp Secrets.example.swift OrivioTV/Secrets.swift
+      - name: Fill Trakt keys
+        # TRAKT_CLIENT_ID / TRAKT_CLIENT_SECRET come from the `trakt` group
+        # (secure variables). Values are never printed; unset leaves them blank
+        # and the build goes on with Trakt off.
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re
+          path = "OrivioTV/Secrets.swift"
+          src = open(path).read()
+          filled = []
+          for name, env in (("traktClientID", "TRAKT_CLIENT_ID"), ("traktClientSecret", "TRAKT_CLIENT_SECRET")):
+              value = os.environ.get(env, "").strip()
+              if not value:
+                  continue
+              literal = value.replace("\\", "\\\\").replace('"', '\\"')
+              src, count = re.subn(r'(static let %s = )""' % name, lambda m: m.group(1) + '"' + literal + '"', src)
+              if count != 1:
+                  raise SystemExit("Secrets.example.swift has no blank %s" % name)
+              filled.append(name)
+          open(path, "w").write(src)
+          print("Trakt keys filled: " + (", ".join(filled) if filled else "none (Trakt off)"))
+          PY
       - name: Build unsigned IPA
         script: |
           set -euo pipefail
