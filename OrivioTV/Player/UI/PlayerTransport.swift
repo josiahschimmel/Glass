@@ -5,7 +5,15 @@ import GlassCore
 /// the scrub HUD and the Subtitles/Audio popovers.
 struct PlayerTransport: View {
     @ObservedObject var vm: PlayerViewModel
+    /// Position, buffer and cache bar (perf item 1: published apart from the model).
+    @ObservedObject private var clock: PlayerClock
     var focus: FocusState<PlayerFocus?>.Binding
+
+    init(vm: PlayerViewModel, focus: FocusState<PlayerFocus?>.Binding) {
+        self.vm = vm
+        self.clock = vm.clock
+        self.focus = focus
+    }
 
     static let side: CGFloat = 86
     static let barY: CGFloat = 1080 - 95
@@ -140,8 +148,8 @@ struct PlayerTransport: View {
         let d = max(vm.duration, 0.001)
         let w = Self.barWidth
         let played = min(1, max(0, shown / d))
-        let cachedFrom = min(1, max(0, vm.currentTime / d))
-        let cachedTo = min(1, max(0, vm.bufferedTime / d))
+        let cachedFrom = min(1, max(0, clock.currentTime / d))
+        let cachedTo = min(1, max(0, clock.bufferedTime / d))
         return ZStack(alignment: .leading) {
             // The focusable bar (Select = scrub, captured by the window catchers).
             Button(action: {}) { Color.clear.frame(width: w, height: 70) }
@@ -149,9 +157,9 @@ struct PlayerTransport: View {
                 .focused(focus, equals: .bar)
                 .disabled(!vm.overlay.transportVisible)
             Capsule().fill(.white.opacity(0.22)).frame(width: w, height: 6)
-            if !vm.cacheSpans.isEmpty {
+            if !clock.cacheSpans.isEmpty {
                 // Every stretch the hybrid disk cache holds (§7.18).
-                ForEach(Array(vm.cacheSpans.enumerated()), id: \.offset) { _, span in
+                ForEach(Array(clock.cacheSpans.enumerated()), id: \.offset) { _, span in
                     Capsule().fill(.white.opacity(0.45))
                         .frame(width: max(2, w * (span.upperBound - span.lowerBound)), height: 6)
                         .offset(x: w * span.lowerBound)
@@ -235,7 +243,7 @@ struct PlayerTransport: View {
 
     private func leftLabel(_ t: Double) -> String {
         if vm.showWallClock {
-            let started = Date().addingTimeInterval(-vm.currentTime / Double(max(vm.speed, 0.1)))
+            let started = Date().addingTimeInterval(-clock.currentTime / Double(max(vm.speed, 0.1)))
             return "Started \(Self.wall.string(from: started))"
         }
         return Self.clock(t)
