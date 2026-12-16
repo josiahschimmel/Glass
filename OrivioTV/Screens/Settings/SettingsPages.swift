@@ -304,11 +304,65 @@ private struct PlaybackSettings: View {
         SettingsGroup(header: "Disk cache", footer: "Experimental. Keeps the film you're watching on disk so rewinds and seeks land on cached bytes. Off by default; turn it off again if a film is slow to start.") {
             ToggleRow(label: "Hybrid disk cache", isOn: $player.value.hybridCache)
         }
+        CacheStorageGroup()
         SettingsGroup(header: "Content & trailers") {
             ToggleRow(label: "Parental guide", isOn: $player.value.parentalGuide)
             PickerRow(label: "Auto-play trailer on Detail", options: [-1, 0, 1, 2, 3, 5], selection: $player.value.detailTrailerDelay) {
                 $0 < 0 ? "Off" : ($0 == 0 ? "Immediately" : "After \($0) s")
             }
+        }
+    }
+}
+
+/// Settings › Playback › Storage: what Glass's cache holds, and Clear cache.
+private struct CacheStorageGroup: View {
+    @ObservedObject private var presenter = PlayerPresenter.shared
+    @State private var usage: StorageUsage?
+    @State private var clearing = false
+    @State private var confirm: ConfirmAction?
+
+    private var blocked: Bool { _ = presenter.request; return CacheCleaner.isBlocked }
+
+    var body: some View {
+        SettingsGroup(header: "Storage", footer: "The total includes your library and watch progress, which are kept. Clear cache removes images and data and engine temp files; settings, Trakt sign-in, watch progress, collections and the Home snapshot stay. Diagnostics are deleted by turning Capture diagnostics off. Not available while something is playing.") {
+            SettingsRow(label: "Cache", detail: usage?.breakdown,
+                        value: usage.map { StoragePolicy.format(bytes: $0.total) } ?? "Measuring…") {
+                refresh()
+            }
+            SettingsRow(label: clearing ? "Clearing…" : "Clear cache",
+                        value: blocked ? "Stop playback first" : usage.map { StoragePolicy.format(bytes: $0.clearable) },
+                        destructive: !blocked) {
+                guard !clearing, !CacheCleaner.isBlocked else { return }
+                confirm = ConfirmAction(title: "Clear cache?", message: "Artwork and catalogs will download again.", button: "Clear") {
+                    clear()
+                }
+            }
+        }
+        .confirmation($confirm)
+        .task { refresh() }
+    }
+
+    private func refresh() {
+        Task {
+            let measured = await Task.detached(priority: .utility) { CacheCleaner.measure() }.value
+            usage = measured
+        }
+    }
+
+    private func clear() {
+        // Checked again: playback can start while the confirmation is up.
+        guard !clearing, !CacheCleaner.isBlocked else { return }
+        clearing = true
+        Task {
+            let before = usage
+            let after = await Task.detached(priority: .userInitiated) { () -> StorageUsage in
+                CacheCleaner.clear()
+                return CacheCleaner.measure()
+            }.value
+            usage = after
+            clearing = false
+            PlayerProbe.event("storage", "cleared before=\(before?.total ?? -1) \(after.diagnosticLine)")
+            ToastCenter.shared.show("Cache cleared")
         }
     }
 }
@@ -443,7 +497,6 @@ struct DeviceFlowSheet: View {
 // MARK: - About
 
 private struct AboutSettings: View {
-    @State private var confirm: ConfirmAction?
     @State private var captureDiagnostics = ProbeGate.isEnabled
 
     private var version: String {
@@ -477,34 +530,84 @@ private struct AboutSettings: View {
                 }
             ))
         }
-        SettingsGroup(footer: "Clears downloaded artwork, catalog and response caches. Your library, collections and settings stay.") {
-            SettingsRow(label: "Clear Cache", destructive: true) {
-                confirm = ConfirmAction(title: "Clear Cache?", message: "Artwork and catalogs will download again.", button: "Clear") {
-                    CacheCleaner.clear()
-                    ToastCenter.shared.show("Cache cleared")
-                }
-            }
-        }
-        .confirmation($confirm)
     }
 }
 
+/// Measures and clears Glass's cache (`StoragePolicy` decides what is what).
+/// Never touches OrivioData (progress, history, settings overflow), settings,
+/// Trakt sign-in, collections, the Home snapshot, the avatar catalog or the
+/// diagnostics log (that goes with its own toggle). Runs off the main actor.
 enum CacheCleaner {
-    /// Keeps the collections library (and anything else in OrivioCache that isn't a cache).
+    /// Playback (or Picture in Picture) is running: the hybrid cache and the
+    /// engine's spools are in use, so Clear cache waits.
+    @MainActor static var isBlocked: Bool {
+        PlayerPresenter.shared.hasPlayback || MediaCacheServer.shared.hasLiveSession
+    }
+
+    static func measure() -> StorageUsage {
+        let fm = FileManager.default
+        var usage = StorageUsage()
+        let caches = Persistence.cachesURL
+        for name in (try? fm.contentsOfDirectory(atPath: caches.path)) ?? [] {
+            let url = caches.appendingPathComponent(name)
+            if name == "OrivioCache" {
+                for child in (try? fm.contentsOfDirectory(atPath: url.path)) ?? [] {
+                    usage.add(size(of: url.appendingPathComponent(child)), to: StoragePolicy.bucket(orivioCacheEntry: child))
+                }
+            } else {
+                usage.add(size(of: url), to: StoragePolicy.bucket(cachesEntry: name))
+            }
+        }
+        let tmp = fm.temporaryDirectory
+        for name in (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? [] {
+            usage.add(size(of: tmp.appendingPathComponent(name)), to: StoragePolicy.bucket(tmpEntry: name) ?? .other)
+        }
+        return usage
+    }
+
+    /// Clears in place: the URLCache's own store (so space comes back now), the
+    /// in-memory images, derived art caches, and engine temp older than this call.
     static func clear() {
+        let started = Date()
+        HTTP.urlCache?.removeAllCachedResponses()
         URLCache.shared.removeAllCachedResponses()
         ImagePipeline.shared.purge()
         let fm = FileManager.default
-        let caches = Persistence.cachesURL
-        let keep: Set<String> = ["OrivioCache"]
-        for name in (try? fm.contentsOfDirectory(atPath: caches.path)) ?? [] where !keep.contains(name) {
-            if name.hasPrefix("orivio-home-catalogs") || name == "URLCache" || name == "player-scratch" || name.hasSuffix(".json") {
-                try? fm.removeItem(at: caches.appendingPathComponent(name))
+        let orivio = Persistence.orivioCacheURL
+        for name in (try? fm.contentsOfDirectory(atPath: orivio.path)) ?? []
+        where StoragePolicy.bucket(orivioCacheEntry: name).clearable {
+            let url = orivio.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            // Folders stay (FocusArtStore made its own once); their files go.
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                for child in (try? fm.contentsOfDirectory(atPath: url.path)) ?? [] {
+                    try? fm.removeItem(at: url.appendingPathComponent(child))
+                }
+            } else {
+                try? fm.removeItem(at: url)
             }
         }
-        let orivio = Persistence.orivioCacheURL
-        for name in (try? fm.contentsOfDirectory(atPath: orivio.path)) ?? [] where !name.hasPrefix("collections") {
-            try? fm.removeItem(at: orivio.appendingPathComponent(name))
+        let scratch = PlayerScratch.directory
+        for entry in (try? fm.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)) ?? [] {
+            try? fm.removeItem(at: entry)
         }
+        PlayerTempSweep.sweepHybridLeftovers()
+        PlayerTempSweep.sweepEngineTemp(olderThan: started)
+        PlayerTempSweep.sweepSpools(olderThan: started)
+    }
+
+    private static func size(of url: URL) -> Int64 {
+        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isDirectoryKey]
+        let values = try? url.resourceValues(forKeys: keys)
+        guard values?.isDirectory == true else {
+            return Int64(values?.totalFileAllocatedSize ?? values?.fileAllocatedSize ?? 0)
+        }
+        var total: Int64 = 0
+        let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys))
+        while let file = walker?.nextObject() as? URL {
+            let v = try? file.resourceValues(forKeys: keys)
+            if v?.isDirectory != true { total += Int64(v?.totalFileAllocatedSize ?? v?.fileAllocatedSize ?? 0) }
+        }
+        return total
     }
 }

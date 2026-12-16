@@ -26,9 +26,6 @@ struct PlayerTransport: View {
                 swipeHint
                 titleLine
             }
-            if let s = vm.scrub {
-                ScrubPreviewImage(previews: vm.previews, target: s.target, duration: vm.duration)
-            }
             bar
             times
             if vm.overlay == .subtitles || vm.overlay == .audio {
@@ -464,31 +461,3 @@ private struct PopoverRowStyle: ButtonStyle {
     }
 }
 
-/// The frame under the scrub target, centred over the playhead (Infuse-style),
-/// clamped to the bar's ends.
-private struct ScrubPreviewImage: View {
-    @ObservedObject var previews: ScrubPreviews
-    let target: Double
-    let duration: Double
-
-    static let size = CGSize(width: 400, height: 225)
-
-    var body: some View {
-        if let image = previews.frame(at: target) {
-            let fraction = duration > 0 ? min(1, max(0, target / duration)) : 0
-            let x = PlayerTransport.side + PlayerTransport.barWidth * fraction - Self.size.width / 2
-            let minX = PlayerTransport.side
-            let maxX = PlayerTransport.side + PlayerTransport.barWidth - Self.size.width
-            Image(uiImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: Self.size.width, height: Self.size.height)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.25), lineWidth: 1))
-                .shadow(color: .black.opacity(0.5), radius: 20, y: 8)
-                .offset(x: min(max(x, minX), maxX), y: PlayerTransport.barY - 40 - Self.size.height)
-                .allowsHitTesting(false)
-                .transition(.opacity)
-        }
-    }
-}

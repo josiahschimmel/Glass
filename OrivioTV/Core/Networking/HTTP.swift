@@ -54,6 +54,11 @@ enum HTTP {
         return URLSession(configuration: config)
     }()
 
+    /// The disk cache `session` actually uses (`Library/Caches/URLCache`). Clear it
+    /// in place: deleting the folder from under its open store frees nothing
+    /// until the app relaunches.
+    static var urlCache: URLCache? { session.configuration.urlCache }
+
     /// A session that never touches any cache (streams, auth, sync).
     static let ephemeral: URLSession = {
         let config = URLSessionConfiguration.ephemeral
