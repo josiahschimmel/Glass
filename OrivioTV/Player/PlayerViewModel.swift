@@ -140,6 +140,8 @@ final class PlayerViewModel: ObservableObject {
     var upNextTask: Task<Void, Never>?
     private var introTask: Task<Void, Never>?
     var swipeRun: (count: Int, last: Date)?
+    /// Arrow-press skip runs (see `skipPress`).
+    var skipRun = SkipRun()
     var lastPanAt = Date.distantPast
     private var openedAt: Date?
 
@@ -713,6 +715,22 @@ final class PlayerViewModel: ObservableObject {
                 self.decisions.log("seek", "watchdog", "picture didn't move — play()")
                 e.play()
             }
+        }
+    }
+
+    /// Arrow-press skips (`SkipRun`): the first press of a run seeks at once;
+    /// presses within 0.65 s of the last add up into one follow-up seek. A press
+    /// the other way seeks at once, together with anything still pending.
+    func skipPress(_ seconds: Double, hud: Bool) {
+        switch skipRun.press(seconds: seconds, at: Date()) {
+        case .seekNow(let amount):
+            let pending = nudgeDelta ?? 0
+            nudgeTask?.cancel()
+            nudgeDelta = nil
+            seek(to: currentTime + pending + amount)
+            if hud { flashQuickSeek(pending + amount) }
+        case .accumulate(let amount):
+            nudge(amount, debounce: SkipRun.window, hud: hud)
         }
     }
 

@@ -290,7 +290,7 @@ extension PlayerViewModel {
             switch edge {
             case .leading, .trailing:
                 let amount = Double(settings.value.skipAmount) * (edge == .leading ? -1 : 1)
-                nudge(amount, debounce: 0.65, hud: overlay == .none)
+                skipPress(amount, hud: overlay == .none)
             case .top:
                 if overlay == .none {
                     if showsSkipIntro { requestedFocus = .skipIntro } else { raiseTransport() }
