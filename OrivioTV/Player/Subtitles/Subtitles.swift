@@ -358,6 +358,7 @@ final class SidecarSubtitle {
                 let parsed = await Self.load(url: url, userAgent: agent)
                 await MainActor.run {
                     self.parts = parsed
+                    self.cueIndex = SubtitleCueIndex(cues: parsed.map { (start: $0.start, end: $0.end) })
                     self.loading = false
                 }
             }
@@ -367,6 +368,8 @@ final class SidecarSubtitle {
     private let downloadURL: URL
     private let userAgent: String?
     private var parts: [SubtitlePart] = []
+    /// Sorted cue lookup (perf item 3): no full scan on each 0.1 s tick.
+    private var cueIndex = SubtitleCueIndex(cues: [])
     private var loading = false
 
     init(subtitleID: String, name: String, url: URL, userAgent: String?) {
@@ -377,7 +380,9 @@ final class SidecarSubtitle {
     }
 
     func search(for time: TimeInterval) -> [SubtitlePart] {
-        parts.filter { $0.start <= time && time < $0.end }
+        // Same cues, same order as filtering every part by `start <= time < end`.
+        guard cueIndex.count == parts.count else { return parts.filter { $0.start <= time && time < $0.end } }
+        return cueIndex.active(at: time).map { parts[$0] }
     }
 
     private static func load(url: URL, userAgent: String?) async -> [SubtitlePart] {
