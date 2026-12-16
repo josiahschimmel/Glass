@@ -244,10 +244,37 @@ final class DeviceFlow: ObservableObject, Identifiable {
     @Published var url: String?
     @Published var code: String?
     @Published var status = "Getting a code…"
+    /// The last attempt ended (expired, denied, network): offer a new code.
+    @Published var failed = false
     var task: Task<Void, Never>?
 
     init(title: String) { self.title = title }
     func cancel() { task?.cancel() }
+}
+
+/// Trakt's device-code sign-in, shared by Settings › Trakt and first launch:
+/// fills `flow` as the code arrives, polls until approved, saves the tokens
+/// and the username, then starts a sync. Throws on expiry, denial, network
+/// errors and cancellation.
+enum TraktConnect {
+    static let notConfiguredMessage = "Trakt isn't set up in this build (it has no Trakt client ID), so it can't be connected here."
+
+    @MainActor static func run(_ flow: DeviceFlow, trakt: TraktStore) async throws {
+        flow.failed = false
+        flow.url = nil
+        flow.code = nil
+        flow.status = "Getting a code…"
+        guard TraktService.isConfigured else { throw HTTPError.other(notConfiguredMessage) }
+        let info = try await TraktService.startDeviceCode()
+        flow.url = info.verificationURL
+        flow.code = info.userCode
+        flow.status = "Waiting for you to approve…"
+        let tokens = try await TraktService.pollDeviceToken(info)
+        trakt.set(tokens, user: nil)
+        let name = await TraktService.username()
+        trakt.set(tokens, user: name)
+        Task { await TraktSync.sync() }
+    }
 }
 
 // MARK: - Playback
@@ -468,18 +495,13 @@ private struct TrackerSettings: View {
         flow = f
         f.task = Task { @MainActor in
             do {
-                let info = try await TraktService.startDeviceCode()
-                f.url = info.verificationURL; f.code = info.userCode; f.status = "Waiting for you to approve…"
-                let tokens = try await TraktService.pollDeviceToken(info)
-                trakt.set(tokens, user: nil)
-                let name = await TraktService.username()
-                trakt.set(tokens, user: name)
+                try await TraktConnect.run(f, trakt: trakt)
                 flow = nil
                 ToastCenter.shared.show("Trakt connected")
-                Task { await TraktSync.sync() }
             } catch is CancellationError {
             } catch {
                 f.status = error.localizedDescription
+                f.failed = true
             }
         }
     }
