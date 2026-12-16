@@ -635,6 +635,17 @@ struct AudioRoute: Equatable, Sendable {
                                                          maxChannels: maxChannels)
     }
 
+    /// Why Auto chose that tier, for the Settings footer: "HDMI, 32 channels".
+    var setupSummary: String? {
+        isPlaceholder ? nil : SetupProfile.routeSummary(kind: SetupProfile.routeKind(portTypes: portTypes),
+                                                        maxChannels: maxChannels)
+    }
+
+    /// One diagnostics line per Auto decision: port types and counts only, no device names.
+    var setupDiagnostic: String {
+        "route=\(SetupProfile.routeKind(portTypes: portTypes)) max=\(maxChannels) rendering=\(mode.rawValue)"
+    }
+
     var outputDescription: String {
         if isPlaceholder { return "Reading…" }
         if let renderingLabel { return renderingLabel }
@@ -708,6 +719,8 @@ final class AudioSetup: ObservableObject {
     @Published private(set) var profile = SetupProfile.full
     @Published private(set) var label = "Auto: Atmos"
     private var detected: AudioTier?
+    private var detectedSummary: String?
+    private var lastDecision: String?
     private var display = (dolbyVision: true, hdr: true)
     private var started = false
     private var settingsWatch: AnyCancellable?
@@ -738,6 +751,12 @@ final class AudioSetup: ObservableObject {
     func update(route: AudioRoute) {
         guard let tier = route.setupTier else { return }
         detected = tier
+        detectedSummary = route.setupSummary
+        let decision = "auto \(route.setupDiagnostic) tier=\(tier.rawValue)"
+        if decision != lastDecision {
+            lastDecision = decision
+            PlayerProbe.event("audio", decision + " setting=\(AppStores.shared.player.value.audioSystem.rawValue)")
+        }
         resolve()
     }
 
@@ -754,7 +773,7 @@ final class AudioSetup: ObservableObject {
         let setting = AppStores.shared.player.value.audioSystem
         let tier = SetupProfile.audio(setting: setting, detected: detected)
         let next = SetupProfile(audio: tier, supportsDolbyVision: display.dolbyVision, supportsHDR: display.hdr)
-        let text = SetupProfile.label(setting: setting, tier: tier)
+        let text = SetupProfile.label(setting: setting, tier: tier, route: detectedSummary)
         if text != label { label = text }
         guard next != profile else { return }
         SetupState.set(next)

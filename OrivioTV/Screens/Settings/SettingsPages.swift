@@ -322,7 +322,7 @@ private struct SubtitlesAudioSettings: View {
     private var languages: [String] { Languages.common }
 
     var body: some View {
-        SettingsGroup(header: "Audio", footer: "Audio system ranks sources for what you're listening on. Auto follows the audio output: now \(audioSetup.label).") {
+        SettingsGroup(header: "Audio", footer: "Audio system ranks sources for what you're listening on. Auto reads the audio output: HDMI with more than 8 channels is Atmos, 6 to 8 is Surround, anything else is Stereo. Now: \(audioSetup.label).") {
             PickerRow(label: "Preferred language", options: languages, selection: $player.value.preferredAudioLanguage, title: Languages.name)
             PickerRow(label: "Audio system", options: AudioSystem.allCases, selection: $player.value.audioSystem, title: \.label)
         }
