@@ -9,7 +9,18 @@ final class ImagePipeline: @unchecked Sendable {
     static let shared = ImagePipeline()
 
     private let cache = NSCache<NSString, UIImage>()
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    /// A fetch and who is waiting on it (perf item 2). When the last on-screen
+    /// waiter goes away (its card scrolled off) the fetch is cancelled, so off-
+    /// screen art stops competing with what is visible. A prefetch has no
+    /// waiter and is never cancelled this way.
+    private struct Flight {
+        let id: UInt64
+        let task: Task<UIImage?, Never>
+        var waiters: Int
+        let prefetch: Bool
+    }
+    private var inFlight: [String: Flight] = [:]
+    private var nextFlightID: UInt64 = 0
     private struct Request {
         let target: URL
         let maxPixel: CGFloat
@@ -69,32 +80,61 @@ final class ImagePipeline: @unchecked Sendable {
         let item = request(url, maxPixel: maxPixel)
         // Visible work bypasses the queue. Awaiting an existing task also lets
         // Swift escalate its priority without starting another download.
-        let (hit, task): (UIImage?, Task<UIImage?, Never>?) = lock.withLock {
+        if Task.isCancelled { return cached(url, maxPixel: maxPixel) }
+        let joined: (hit: UIImage?, flight: Flight?) = lock.withLock {
             if let cached = cache.object(forKey: item.key as NSString) { return (cached, nil) }
-            if let existing = inFlight[item.key] { return (nil, existing) }
+            if var existing = inFlight[item.key] {
+                existing.waiters += 1
+                inFlight[item.key] = existing
+                return (nil, existing)
+            }
             pending.removeAll { $0.key == item.key }
-            return (nil, startLocked(item, priority: .userInitiated))
+            return (nil, startLocked(item, priority: .userInitiated, waiters: 1))
         }
-        if let task { return await task.value }
-        return hit
+        guard let flight = joined.flight else { return joined.hit }
+        return await withTaskCancellationHandler {
+            await flight.task.value
+        } onCancel: { [weak self] in
+            self?.leave(item.key, flight: flight.id)
+        }
     }
 
-    private func startLocked(_ item: Request, priority: TaskPriority) -> Task<UIImage?, Never> {
+    /// A waiter stopped waiting. The last one out cancels a fetch it started;
+    /// anyone joining later starts a fresh one (the entry is gone at once).
+    private func leave(_ key: String, flight id: UInt64) {
+        lock.withLock {
+            guard var f = inFlight[key], f.id == id else { return }
+            f.waiters -= 1
+            if f.waiters > 0 || f.prefetch {
+                inFlight[key] = f
+                return
+            }
+            inFlight[key] = nil
+            f.task.cancel()
+            startPrefetchIfIdleLocked()
+        }
+    }
+
+    private func startLocked(_ item: Request, priority: TaskPriority, waiters: Int) -> Flight {
+        nextFlightID &+= 1
+        let id = nextFlightID
         let task = Task<UIImage?, Never>.detached(priority: priority) { [weak self] in
-            defer { self?.finished(item.key) }
+            defer { self?.finished(item.key, flight: id) }
             guard let data = try? await HTTP.data(item.target, timeout: 20),
                   let img = Self.downsample(data, maxPixel: item.maxPixel, trimBars: item.maxPixel >= 1900) else { return nil }
             let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
             self?.cache.setObject(img, forKey: item.key as NSString, cost: cost)
             return img
         }
-        inFlight[item.key] = task
-        return task
+        let flight = Flight(id: id, task: task, waiters: waiters, prefetch: waiters == 0)
+        inFlight[item.key] = flight
+        return flight
     }
 
-    private func finished(_ key: String) {
+    private func finished(_ key: String, flight id: UInt64) {
         lock.withLock {
-            inFlight[key] = nil
+            // A cancelled fetch must not clear a newer one for the same key.
+            if inFlight[key]?.id == id { inFlight[key] = nil }
             startPrefetchIfIdleLocked()
         }
     }
@@ -105,7 +145,7 @@ final class ImagePipeline: @unchecked Sendable {
         while !pending.isEmpty {
             let next = pending.removeFirst()
             if cache.object(forKey: next.key as NSString) != nil { continue }
-            _ = startLocked(next, priority: .utility)
+            _ = startLocked(next, priority: .utility, waiters: 0)
             break
         }
     }
