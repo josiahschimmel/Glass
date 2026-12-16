@@ -165,6 +165,10 @@ private struct AppearanceSettingsPage: View {
                       onPreview: { a in appearance.preview = a.map { var s = appearance.value; s.accent = $0; return s } })
             ToggleRow(label: "Artwork-tinted backgrounds", isOn: $appearance.value.artworkTint)
         }
+        SettingsGroup(header: "Home") {
+            ToggleRow(label: "Recommendation rows", detail: "\"… to Watch After …\" rows built from what you finished last",
+                      isOn: $home.value.afterWatchingRows)
+        }
         SettingsGroup(header: "Trailers") {
             ToggleRow(label: "Hero video", detail: "Automatically play trailers behind the artwork on Home", isOn: $home.value.heroVideo)
             ToggleRow(label: "Trailer sound", detail: "Play trailers with sound on Home and title pages", isOn: $home.value.trailerSound)

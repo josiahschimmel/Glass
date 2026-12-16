@@ -314,6 +314,8 @@ final class HomeModel: ObservableObject {
     }
 
     func refreshContinueWatching(stores: AppStores, explicitRetry: Bool = false) {
+        // Recommendation rows switched off: drop them now rather than after the next merge.
+        if !stores.home.value.afterWatchingRows, !recommendationRows.isEmpty { recommendationRows = [] }
         let build = ContinueWatchingBuilder.build(stores: stores, explicitRetry: explicitRetry)
         guard cwBuild !== build else { return }
         let sameProfile = cwBuild?.revision.profile == build.revision.profile
@@ -374,9 +376,9 @@ final class HomeModel: ObservableObject {
     /// Up to two rows built from the most recently finished titles.
     private func refreshRecommendations(stores: AppStores, build: ContinueWatchingBuilder.Build, attempt: Int,
                                         merged: [ContinueWatchingItem]) async {
-        // Settings → Layout can switch these off ("… to Watch After …"); the
-        // lookup below is a TMDB round-trip per finished title, so it is not
-        // worth starting when the rows would not be shown.
+        // Settings › Appearance › Home › Recommendation rows switches these off
+        // ("… to Watch After …"); the lookup below is a TMDB round-trip per
+        // finished title, so it is not worth starting when the rows would not be shown.
         guard stores.home.value.afterWatchingRows else {
             if !recommendationRows.isEmpty { recommendationRows = [] }
             return
