@@ -238,6 +238,19 @@ final class AetherPlaybackEngine: PlaybackEngine {
         }
     }
 
+    /// Warm the opening bytes of a source the player is about to open
+    /// (AetherEngine #551): the next episode. Only a later load of exactly this
+    /// URL with exactly these headers adopts them. Call from a detached task;
+    /// cancelling it cancels the fetch and stores nothing. The URL's parts are
+    /// redacted from the engine's lines while it runs.
+    nonisolated static func prewarm(url: URL, headers: [String: String],
+                                    secrets: [String]) async -> (retainedBytes: Int, declined: String?) {
+        let registered = Array(Set(secrets).filter(EngineLog.registerSecret))
+        defer { registered.forEach { EngineLog.unregisterSecret($0) } }
+        let report = await AetherEngine.prewarm(url: url, httpHeaders: headers)
+        return (report.retainedBytes, report.declined)
+    }
+
     /// Called once for each new adapter, before its first load.
     func prepareStartup(trace: PlaybackTrace?, secrets: [String]) {
         guard let core else { return }

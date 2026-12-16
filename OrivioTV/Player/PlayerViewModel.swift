@@ -156,6 +156,15 @@ final class PlayerViewModel: ObservableObject {
     @Published var pickingNextSource = false
     @Published var nextEntries: [StreamEntry] = []
     var nextSourceSearch: StreamSearch?
+    /// The next episode whose search was started ahead of Up Next
+    /// (`PrewarmPolicy.searchStart`), so it starts once per episode.
+    var nextPrefetchVideoID: String?
+    /// Waits for that search, resolves its top link and warms it; cancelling
+    /// it cancels the warm.
+    var prewarmTask: Task<Void, Never>?
+    /// The resolution the warm used. The advance opens exactly this, because a
+    /// warm is keyed by the exact URL and headers of the load.
+    var prewarmedNext: PrewarmedNext?
     /// The error came from an episode advance — Try Again retries the advance.
     var retryAdvance = false
     private(set) var started = false
@@ -378,6 +387,7 @@ final class PlayerViewModel: ObservableObject {
         subtitles.tick(time: t)
         if firstFrameShown { subtitles.autoPickIfNeeded(settings: settings.value) }
         checkIntroAndCredits(t)
+        checkNextPrefetch(t)
         checkUpNextTrigger(t)
         checkStall()
         if let s = scrub, !s.wheel, Date().timeIntervalSince(s.lastInput) > 6 { cancelScrub() }
@@ -1161,6 +1171,7 @@ final class PlayerViewModel: ObservableObject {
     func teardown() {
         guard !isTornDown else { return }
         transitions.teardown()
+        cancelPrewarm()
         cancelPlaybackWork()
         MediaCacheServer.shared.endSession(owner: cacheOwner)
         cacheSpans = []
