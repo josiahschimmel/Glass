@@ -431,7 +431,7 @@ enum AutoSelect {
     static func rankedCandidates(after current: StreamEntry, in all: [StreamEntry], titleKey: String,
                                  ranking: SourceRanking<StreamEntry>) -> [StreamEntry] {
         ranking.failover(after: current, in: all, addon: \.sourceAddonName, resolution: \.resolutionLabel,
-                         isUncachedTorrent: { $0.stream.isTorrent && !$0.isInstant },
+                         isUncachedTorrent: { $0.traits.isUncached(isTorrent: $0.stream.isTorrent) },
                          excluding: { $0.stream.isExternal || RejectedLinks.isRejected($0.rejectionKey, title: titleKey) })
     }
 }

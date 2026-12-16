@@ -248,13 +248,29 @@ extension PlayerViewModel {
             let bounded = pool.filter { allowed.contains($0.sourceAddonName) }
             if !bounded.isEmpty { pool = bounded }
         }
+        // The same Settings link filters as every other pick, with the size
+        // floor scaled to the next episode's runtime (and 1440p graded as
+        // its own tier by the filters and the ranking).
+        if settings.value.linkFilters {
+            let minutes = nextVideo?.runtime ?? LinkSizeFloor.runtimeMinutes(meta.runtime)
+            pool = SourceFilters.apply(pool, settings: settings.value,
+                                       minimumSize: LinkSizeFloor.minimumBytes(runtimeMinutes: minutes, isEpisode: true))
+        }
         let ranked = settings.value.sourceRanking.ordered(pool)
-        guard settings.value.keepSameSourceForNext else { return ranked }
-        let group = entry.stream.behaviorHints?.bingeGroup
-        let sameGroup = group.map { g in ranked.filter { $0.stream.behaviorHints?.bingeGroup == g } } ?? []
-        let sameAddon = ranked.filter { $0.sourceAddonName == entry.sourceAddonName && !sameGroup.contains($0) }
-        let rest = ranked.filter { !sameGroup.contains($0) && !sameAddon.contains($0) }
-        return sameGroup + sameAddon + rest
+        let ordered: [StreamEntry]
+        if settings.value.keepSameSourceForNext {
+            let group = entry.stream.behaviorHints?.bingeGroup
+            let sameGroup = group.map { g in ranked.filter { $0.stream.behaviorHints?.bingeGroup == g } } ?? []
+            let sameAddon = ranked.filter { $0.sourceAddonName == entry.sourceAddonName && !sameGroup.contains($0) }
+            let rest = ranked.filter { !sameGroup.contains($0) && !sameAddon.contains($0) }
+            ordered = sameGroup + sameAddon + rest
+        } else {
+            ordered = ranked
+        }
+        // Uncached last, as in failover: a torrent without a cache hit, or a
+        // link the add-on marks as downloading (⏳ / "[RD download]").
+        let uncached: (StreamEntry) -> Bool = { $0.traits.isUncached(isTorrent: $0.stream.isTorrent) }
+        return ordered.filter { !uncached($0) } + ordered.filter(uncached)
     }
 
     private func advance(to next: MetaVideo, entry e: StreamEntry, entries: [StreamEntry], resolved: ResolvedStream, trace: PlaybackTrace?) {

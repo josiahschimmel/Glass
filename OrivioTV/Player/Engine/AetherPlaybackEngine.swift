@@ -32,6 +32,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
     /// clock-moved fallback; see `FirstFrameGate`.
     private var firstFrame = FirstFrameGate()
     private var firstFrameFallback: Task<Void, Never>?
+    /// When the current open started, for the first-bytes time in the log.
+    private var openStartedAt: CFAbsoluteTime?
     private var audio: [EngineTrack] = []
     private var objectLayout: String?
     private var subtitles: [EngineTrack] = []
@@ -265,6 +267,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
             .sink { [weak self] progress in
                 guard let self else { return }
                 if progress.checkpoint >= .sourceOpened {
+                    if self.sourceBytes != .received, let started = self.openStartedAt {
+                        let ms = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
+                        PlayerProbe.event("open", "first bytes after \(ms) ms")
+                    }
                     self.sourceBytes = .received
                 } else if self.sourceBytes == .unknown {
                     self.sourceBytes = .waiting
@@ -292,6 +298,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         firstFrameFallback?.cancel()
         firstFrame = FirstFrameGate(startPosition: startAt > 0.5 ? startAt : 0)
         sourceBytes = .unknown
+        openStartedAt = CFAbsoluteTimeGetCurrent()
         delegate?.engine(self, state: .preparing)
         var options = LoadOptions()
         options.objectAudioRendering = .render(.l512)

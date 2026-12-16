@@ -99,6 +99,8 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: Session bookkeeping
     private var tickTimer: Timer?
+    /// 0.1 s subtitle clock, running only while a subtitle is selected.
+    private var subtitleTimer: Timer?
     var hideTask: Task<Void, Never>?
     var displayResyncTask: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
@@ -361,7 +363,24 @@ final class PlayerViewModel: ObservableObject {
         e.audioDelay = audioSync
         armWatchdog()
         objectWillChange.send()
-        _ = kind
+    }
+
+    /// Cues land within 0.1 s of their time instead of up to 0.25 s late.
+    private func syncSubtitleTimer() {
+        let wanted = isActive && subtitles.hasSelection
+        if wanted, subtitleTimer == nil {
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.isActive, let e = self.engine else { return }
+                    self.subtitles.tick(time: e.currentTime)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .default)
+            subtitleTimer = timer
+        } else if !wanted, let timer = subtitleTimer {
+            timer.invalidate()
+            subtitleTimer = nil
+        }
     }
 
     private func startTick() {
@@ -384,7 +403,10 @@ final class PlayerViewModel: ObservableObject {
         let buffered = e.bufferedTime
         if abs(buffered - bufferedTime) >= 1 { bufferedTime = buffered }
         if t > sessionFloor, firstFrameShown { sessionFloor = max(sessionFloor, min(t, duration)) }
-        subtitles.tick(time: t)
+        syncSubtitleTimer()
+        // With a subtitle selected the 0.1 s clock ticks it; this one still
+        // clears the cue after None.
+        if subtitleTimer == nil { subtitles.tick(time: t) }
         if firstFrameShown { subtitles.autoPickIfNeeded(settings: settings.value) }
         checkIntroAndCredits(t)
         checkNextPrefetch(t)
@@ -438,17 +460,31 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Watchdogs
 
-    /// No bytes 8 s · load 30 s (no ready) · first frame 25 s after the container opened → failover.
+    /// No bytes 12 s · load 30 s (no ready) · first frame 25 s after the container opened → failover.
     private func armWatchdog() {
         watchdog?.cancel()
+        // Touch the path monitor so it is running before the first check.
+        _ = NetworkPathWatch.shared.isSatisfied
         watchdog = Task { [weak self] in
-            // A source that has sent NOTHING in 8 s is not going to open; the
-            // next link gets the remaining time. The 30 s check below stays
-            // as the backstop for a source that trickles.
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            // A source that has sent NOTHING in 12 s is not going to open; the
+            // next link gets the remaining time. The open logs its first-bytes
+            // time ("[open] first bytes after … ms") to tune this. The 30 s
+            // check below stays as the backstop for a source that trickles.
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
             guard !Task.isCancelled else { return }
+            // No network, no failover: every link would fail the same way.
+            // Wait for the path, then give the open its 12 s again.
+            if !NetworkPathWatch.shared.isSatisfied {
+                self?.decisions.log("watchdog", "no bytes", "network path down — waiting, not failing over")
+                while !NetworkPathWatch.shared.isSatisfied {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled else { return }
+                }
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                guard !Task.isCancelled else { return }
+            }
             if let self, let e = self.engine, !e.isReady, e.sourceBytes == .waiting {
-                self.decisions.log("watchdog", "no bytes", "nothing received in 8 s")
+                self.decisions.log("watchdog", "no bytes", "nothing received in 12 s")
                 self.handleFailure("The stream sent nothing.")
                 return
             }
@@ -474,6 +510,12 @@ final class PlayerViewModel: ObservableObject {
     /// Stall 20 s (re-arms after pause/failover). A paused viewer is not a stall.
     private func checkStall() {
         guard firstFrameShown, !isPaused, engineState == .buffering else { stallSince = nil; return }
+        // No network path: the clock waits with it (20 s once it is back).
+        guard NetworkPathWatch.shared.isSatisfied else {
+            if stallSince != nil { decisions.log("watchdog", "stall", "network path down — waiting, not failing over") }
+            stallSince = nil
+            return
+        }
         if stallSince == nil { stallSince = Date() }
         if let s = stallSince, Date().timeIntervalSince(s) > 20 {
             stallSince = nil
@@ -1108,9 +1150,12 @@ final class PlayerViewModel: ObservableObject {
         if case .error = overlay, triedLinks.contains(entry.rejectionKey) {
             applyVerdict()
         }
-        scrobble("stop")
+        // A finished title already sent its stop (`handleEnded`).
+        if !isFinished { scrobble("stop") }
         exitCover = true
         tickTimer?.invalidate()
+        subtitleTimer?.invalidate()
+        subtitleTimer = nil
         cancelPlaybackWork()
         exitTask = Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -1147,8 +1192,6 @@ final class PlayerViewModel: ObservableObject {
             pip.start(layer: layer)
         } else if PiPCoordinator.supportsGeneric {
             pip.start(genericView: e.view)
-        } else {
-            showToast("Picture in Picture needs the Native engine")
         }
     }
 
@@ -1177,6 +1220,8 @@ final class PlayerViewModel: ObservableObject {
         cacheSpans = []
         previews.stop()
         tickTimer?.invalidate()
+        subtitleTimer?.invalidate()
+        subtitleTimer = nil
         hideTask?.cancel()
         engine?.stop()
         engine = nil

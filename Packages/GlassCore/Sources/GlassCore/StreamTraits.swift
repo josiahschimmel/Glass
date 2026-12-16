@@ -241,6 +241,12 @@ extension StreamTraits {
         }
     }
 
+    /// Uncached for failover and the next-episode pick: a torrent with no
+    /// debrid cache hit, or any link its add-on marks as still downloading.
+    public func isUncached(isTorrent: Bool) -> Bool {
+        isMarkedUncached || (isTorrent && !isCached)
+    }
+
     /// Keep untagged releases when a minimum resolution is configured.
     /// `minimumSizeBytes` comes from `LinkSizeFloor` (runtime-scaled); the
     /// default is the old flat 250 MB, which hid real 20–25 minute episodes.

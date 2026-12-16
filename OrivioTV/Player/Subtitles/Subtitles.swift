@@ -315,6 +315,12 @@ final class SubtitleController: ObservableObject {
         }
     }
 
+    /// A track (embedded or add-on) is selected: the player runs its 0.1 s clock.
+    var hasSelection: Bool {
+        if case .none = selected.source { return false }
+        return true
+    }
+
     /// Called on the player tick. Selecting None stops querying (and clears the cue).
     func tick(time: Double) {
         let t = time - delay
