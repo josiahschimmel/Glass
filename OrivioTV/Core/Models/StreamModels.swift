@@ -106,7 +106,10 @@ struct StreamEntry: Identifiable, Hashable {
     /// The complete release name (Settings → Full stream names).
     let fullName: String
     let addonRank: Int
-    let sourceScore: Int
+    /// Ranked for the current setup (Settings → Audio system, the audio route
+    /// and the display): plain arithmetic on the parsed traits, read once per
+    /// entry by `SourceRanking`.
+    var sourceScore: Int { traits.sourceScore(isLowPower: PerformanceProfile.isLowPower, setup: SetupState.current) }
 
     var resolutionLabel: String? { traits.resolution }
     var sizeBytes: Int64? { traits.sizeBytes }
@@ -131,7 +134,6 @@ struct StreamEntry: Identifiable, Hashable {
         // else every line of the title that isn't add-on decoration.
         let release = lines.filter { l in !l.contains("💾") && !l.contains("👤") && !l.contains("⚙️") && !l.contains("🎬") }
         fullName = stream.behaviorHints?.filename ?? (release.isEmpty ? displayName : release.joined(separator: " "))
-        sourceScore = traits.sourceScore(isLowPower: PerformanceProfile.isLowPower)
         id = "\(addonID)#\(index)#\(stream.url ?? stream.infoHash ?? stream.externalUrl ?? displayName)"
     }
 

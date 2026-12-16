@@ -313,12 +313,14 @@ private struct PlaybackSettings: View {
 
 private struct SubtitlesAudioSettings: View {
     @EnvironmentObject private var player: PlayerSettingsStore
+    @ObservedObject private var audioSetup = AudioSetup.shared
 
     private var languages: [String] { Languages.common }
 
     var body: some View {
-        SettingsGroup(header: "Audio") {
+        SettingsGroup(header: "Audio", footer: "Audio system ranks sources for what you're listening on. Auto follows the audio output: now \(audioSetup.label).") {
             PickerRow(label: "Preferred language", options: languages, selection: $player.value.preferredAudioLanguage, title: Languages.name)
+            PickerRow(label: "Audio system", options: AudioSystem.allCases, selection: $player.value.audioSystem, title: \.label)
         }
         SettingsGroup(header: "Subtitles", footer: "Embedded tracks and OpenSubtitles are limited to English (en, eng, english).") {
             SettingsRow(label: "Language", value: "English") {}

@@ -2,6 +2,8 @@ import SwiftUI
 import AVKit
 import AVFoundation
 import GlassCore
+import GlassPlayback
+import Combine
 
 /// §7.13 swipe-down info sheet: Info · Video · Audio · Subtitles pills over one
 /// wide glass card. Rows become focusable on Down from a pill; Up from any row
@@ -300,6 +302,7 @@ struct PlayerInfoSheet: View {
                 ReadRow(label: "Output", value: a.output ?? route.outputDescription)
                 ReadRow(label: route.isHDMI ? "HDMI output" : "System output", value: route.renderingLabel)
                 ReadRow(label: "Route", value: route.name)
+                ReadRow(label: "Ranking for", value: AudioSetup.shared.label)
                 if let ch = a.channels, ch > 2, route.maxChannels <= 2 {
                     ReadRow(label: "Downmix", value: "Folded to stereo in app")
                     ReadRow(label: "Route Limit", value: "Sink advertising stereo")
@@ -622,6 +625,13 @@ struct AudioRoute: Equatable, Sendable {
 
     var renderingLabel: String? { mode.label(outputChannels: outputChannels) }
 
+    /// Auto's audio tier for this route (`SetupProfile.detectedAudio`). nil
+    /// before the first read.
+    var setupTier: AudioTier? {
+        isPlaceholder ? nil : SetupProfile.detectedAudio(renderingAtmos: mode == .dolbyAtmos, isHDMI: isHDMI,
+                                                         maxChannels: maxChannels)
+    }
+
     var outputDescription: String {
         if isPlaceholder { return "Reading…" }
         if let renderingLabel { return renderingLabel }
@@ -660,4 +670,92 @@ struct AudioRoute: Equatable, Sendable {
 
 extension Array {
     subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+// MARK: - Setup-aware ranking
+
+/// The ranking setup any thread can read (`StreamEntry.sourceScore` is read
+/// wherever entries are sorted). Written by `AudioSetup` on the main actor.
+final class SetupState: @unchecked Sendable {
+    private static let lock = NSLock()
+    private static var value = SetupProfile.full
+
+    static var current: SetupProfile {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    fileprivate static func set(_ profile: SetupProfile) {
+        lock.lock()
+        value = profile
+        lock.unlock()
+    }
+}
+
+/// Settings → Audio system, resolved: Auto follows the audio route (read off
+/// the main actor by `AudioRoute.read`, never AVAudioSession here), and the
+/// display's HDR / Dolby Vision support comes from AetherEngine's own read
+/// (`AetherEngine.displayCapabilities`). Publishes the profile so an open
+/// Sources list re-ranks when the route changes.
+@MainActor
+final class AudioSetup: ObservableObject {
+    static let shared = AudioSetup()
+
+    @Published private(set) var profile = SetupProfile.full
+    @Published private(set) var label = "Auto: Atmos"
+    private var detected: AudioTier?
+    private var display = (dolbyVision: true, hdr: true)
+    private var started = false
+    private var settingsWatch: AnyCancellable?
+
+    private init() {}
+
+    /// At launch: watch the route, the setting and the display.
+    func start() {
+        guard !started else { return }
+        started = true
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil,
+                                               queue: .main) { _ in
+            Task { @MainActor in AudioSetup.shared.readRoute() }
+        }
+        settingsWatch = AppStores.shared.player.$value
+            .map(\.audioSystem)
+            .removeDuplicates()
+            .sink { _ in Task { @MainActor in AudioSetup.shared.resolve() } }
+        refreshDisplay()
+        readRoute()
+    }
+
+    func readRoute() {
+        AudioRoute.read { route in AudioSetup.shared.update(route: route) }
+    }
+
+    /// The player's own reads feed this too.
+    func update(route: AudioRoute) {
+        guard let tier = route.setupTier else { return }
+        detected = tier
+        resolve()
+    }
+
+    /// The display can change with the TV; read again on foreground.
+    /// AetherEngine's read (`AVPlayer.eligibleForHDRPlayback` plus
+    /// `availableHDRModes` for the per-mode split), the same one it routes on.
+    func refreshDisplay() {
+        let caps = AetherEngine.displayCapabilities
+        display = (caps.supportsDolbyVision, caps.supportsHDR)
+        resolve()
+    }
+
+    private func resolve() {
+        let setting = AppStores.shared.player.value.audioSystem
+        let tier = SetupProfile.audio(setting: setting, detected: detected)
+        let next = SetupProfile(audio: tier, supportsDolbyVision: display.dolbyVision, supportsHDR: display.hdr)
+        let text = SetupProfile.label(setting: setting, tier: tier)
+        if text != label { label = text }
+        guard next != profile else { return }
+        SetupState.set(next)
+        profile = next
+        PlayerProbe.event("ranking", "setup audio=\(tier.rawValue) dv=\(next.supportsDolbyVision) hdr=\(next.supportsHDR)")
+    }
 }

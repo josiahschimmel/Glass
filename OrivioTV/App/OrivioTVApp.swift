@@ -30,6 +30,8 @@ struct OrivioTVApp: App {
         ProbeGate.configureFromDefaults()
         stores = AppStores.shared
         ProbeGate.updateManifests(stores.addons.addons.map(\.manifestURL))
+        // Source ranking follows the audio route and the display (Settings → Audio system).
+        AudioSetup.shared.start()
         #if DEBUG
         DebugLog.launchMark("stores", since: t0)
         #endif
@@ -44,7 +46,11 @@ struct OrivioTVApp: App {
                     ProbeGate.updateManifests(stores.addons.addons.map(\.manifestURL))
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active { ProbeGate.setActive(true) }
+                    if phase == .active {
+                        ProbeGate.setActive(true)
+                        AudioSetup.shared.refreshDisplay()
+                        AudioSetup.shared.readRoute()
+                    }
                     if phase == .background { ProbeGate.setActive(false) }
                 }
         }

@@ -11,6 +11,8 @@ public struct StreamTraits: Hashable, Sendable {
     public let isDolbyVision: Bool
     public let isHDR10Plus: Bool
     public let isHDR: Bool
+    /// HDR10 or HDR10+ named, so the file has a base a non-DV panel shows.
+    public let hasHDRBase: Bool
     public let hasAtmos: Bool
     public let isAV1: Bool
     public let isHEVC: Bool
@@ -120,7 +122,8 @@ public struct StreamTraits: Hashable, Sendable {
         let dv = matches(Pattern.dv)
         isDolbyVision = dv
         isHDR10Plus = lower.contains("hdr10+") || lower.contains("hdr10plus")
-        isHDR = isHDR10Plus || matches(Pattern.hdr) || dv
+        hasHDRBase = isHDR10Plus || matches(Pattern.hdr)
+        isHDR = hasHDRBase || dv
         hasAtmos = matches(Pattern.atmos)
         isAV1 = matches(Pattern.av1)
         isHEVC = matches(Pattern.hevc)
@@ -176,7 +179,9 @@ public struct StreamTraits: Hashable, Sendable {
         return Int64(exactly: bytes.rounded(.towardZero))
     }
 
-    public func sourceScore(isLowPower: Bool) -> Int {
+    /// `setup` (Settings → Audio system and the display): `.full` is the
+    /// order Glass has always used.
+    public func sourceScore(isLowPower: Bool, setup: SetupProfile = .full) -> Int {
         var s = 0
         if isCached { s += 1000 }
         s += releaseScore
@@ -186,10 +191,26 @@ public struct StreamTraits: Hashable, Sendable {
         } else {
             if isAV1 { s -= 150 } else if isHEVC { s += 40 } else if isAVC { s += 15 }
         }
-        if isDolbyVision { s += 35 }
-        if isHDR10Plus { s += 30 } else if isHDR { s += 25 }
-        s += audioScore
-        if hasDTS && !hasTrueHD && !hasDDP { s += Self.dtsScore }
+        switch (setup.supportsHDR, setup.supportsDolbyVision) {
+        case (true, true):
+            if isDolbyVision { s += 35 }
+            if isHDR10Plus { s += 30 } else if isHDR { s += 25 }
+        case (true, false):
+            // A DV-only file (no HDR10 base named) sinks below HDR10 copies.
+            if isHDR10Plus { s += 30 } else if hasHDRBase { s += 25 } else if isDolbyVision { s -= 40 }
+        case (false, _):
+            // An SDR panel: SDR copies rank up.
+            if !isHDR { s += 30 }
+        }
+        switch setup.audio {
+        case .atmos:
+            s += audioScore
+            if hasDTS && !hasTrueHD && !hasDDP { s += Self.dtsScore }
+        case .surround:
+            s += surroundAudioScore
+        case .stereo:
+            break   // every format downmixes to two channels alike
+        }
         if !isCached, let seeds = seeders {
             if seeds == 0 { s -= 300 } else if seeds >= 20 { s += 20 } else if seeds >= 5 { s += 10 }
         }
@@ -204,9 +225,32 @@ public struct StreamTraits: Hashable, Sendable {
             case "720p": range = 0.7...6
             default: range = 0.2...3
             }
-            if range.contains(gb) { s += 30 } else if gb > range.upperBound { s += 10 } else if gb < range.lowerBound / 2 { s -= 25 }
+            if setup.audio == .stereo {
+                s += Self.stereoSizeScore(gb: gb, band: range)
+            } else if range.contains(gb) { s += 30 } else if gb > range.upperBound { s += 10 } else if gb < range.lowerBound / 2 { s -= 25 }
         }
         return s
+    }
+
+    /// Surround: TrueHD and E-AC-3 multichannel above stereo formats, with
+    /// no Atmos bonus.
+    public var surroundAudioScore: Int {
+        if hasTrueHD { return 20 }
+        if hasDDP || hasAtmos { return 10 }
+        if hasDTS { return Self.dtsScore }
+        return 0
+    }
+
+    /// Stereo: within a resolution the smaller file starts sooner. 30 at or
+    /// under the band's floor down to 10 at its ceiling, nothing above it,
+    /// capped at the 30 the band gives today; a file under half the floor is
+    /// still suspect.
+    static func stereoSizeScore(gb: Double, band: ClosedRange<Double>) -> Int {
+        if gb < band.lowerBound / 2 { return -25 }
+        if gb > band.upperBound { return 0 }
+        let span = band.upperBound - band.lowerBound
+        let fraction = span > 0 ? min(max((gb - band.lowerBound) / span, 0), 1) : 0
+        return 30 - Int((20 * fraction).rounded())
     }
 
     /// The audio part of `sourceScore`, in `AudioTrackRank`'s order:

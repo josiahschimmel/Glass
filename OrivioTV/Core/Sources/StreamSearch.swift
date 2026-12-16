@@ -84,11 +84,14 @@ final class StreamSearch: ObservableObject {
         let settings: PlayerSettings
         let selected: String?
         let addonOrder: [String]
+        /// The ranking setup: a route change re-ranks the open list.
+        let setup: SetupProfile
     }
     private var cachedList: (key: ListKey, value: SourceList)?
 
     func sourceList(settings: PlayerSettings, selected: String?, addonOrder: [String]) -> SourceList {
-        let key = ListKey(revision: revision, settings: settings, selected: selected, addonOrder: addonOrder)
+        let key = ListKey(revision: revision, settings: settings, selected: selected, addonOrder: addonOrder,
+                          setup: SetupState.current)
         if let cachedList, cachedList.key == key { return cachedList.value }
         let selectedEntries = selected.map { name in entries.filter { $0.addonName == name } } ?? entries
         let list = SourceList(groups: SourceFilters.group(selectedEntries, settings: settings, addonOrder: addonOrder,

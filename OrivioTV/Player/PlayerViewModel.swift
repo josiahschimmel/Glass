@@ -1240,6 +1240,7 @@ final class PlayerViewModel: ObservableObject {
     private func refreshAudioRoute() {
         guard isActive else { return }
         AudioRoute.read { [weak self] route in
+            AudioSetup.shared.update(route: route)
             guard let self, self.isActive, route != self.audioRoute else { return }
             self.audioRoute = route
             PlayerProbe.event("route", route.diagnosticLine)

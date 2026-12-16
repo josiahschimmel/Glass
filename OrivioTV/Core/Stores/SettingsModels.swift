@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 // MARK: - Appearance (per profile)
 
@@ -208,6 +209,9 @@ struct PlayerSettings: SettingsModel {
     var detailTrailerDelay = 3
     // Audio
     var preferredAudioLanguage = "en"
+    /// Source ranking's audio setup. A stored value without it (every install
+    /// before this) reads as Auto.
+    var audioSystem: AudioSystem = .auto
     // Subtitles
     var subtitlesOnByDefault = false
     var subtitleLanguage = "en"
