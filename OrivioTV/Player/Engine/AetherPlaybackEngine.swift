@@ -33,6 +33,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private var objectLayout: String?
     private var subtitles: [EngineTrack] = []
     private let bootError: String?
+    /// Ordered audio languages for the next load's single probe, so the first
+    /// frame opens on the right track instead of reloading after `.ready`.
+    var preferredAudioLanguages: [String] = []
 
     init(isLive: Bool) {
         self.live = isLive
@@ -149,6 +152,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
         }
     }
     var downloadedBytes: Int64 { 0 }
+    /// From the startup ladder: `.sourceOpened` is "the first bytes arrived".
+    private(set) var sourceBytes: SourceByteState = .unknown
     var avPlayerLayer: AVPlayerLayer? { core?.nativePlayerLayer }
 
     var videoInfo: VideoFormatInfo {
@@ -243,6 +248,11 @@ final class AetherPlaybackEngine: PlaybackEngine {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] progress in
                 guard let self else { return }
+                if progress.checkpoint >= .sourceOpened {
+                    self.sourceBytes = .received
+                } else if self.sourceBytes == .unknown {
+                    self.sourceBytes = .waiting
+                }
                 let label: String
                 switch progress.stage {
                 case .connecting, .openingContainer: label = "Opening source"
@@ -263,6 +273,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         loadTask?.cancel()
         ready = false
         announcedFirstFrame = false
+        sourceBytes = .unknown
         delegate?.engine(self, state: .preparing)
         var options = LoadOptions()
         options.objectAudioRendering = .render(.l512)
@@ -273,6 +284,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         options.generatesBackgroundScrubPreviews = false
         options.isLive = live
         options.httpHeaders = headers
+        options.preferredAudioLanguages = preferredAudioLanguages
         let resume = startAt > 0.5 ? startAt : nil
         loadTask = Task { [weak self] in
             do {
@@ -330,7 +342,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         }
     }
 
-    func stop() {
+    func stop(resetDisplayCriteria: Bool) {
         artworkTask?.cancel()
         artworkTask = nil
         core?.nowPlayingCommandInterceptor = nil
@@ -338,7 +350,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         loadTask?.cancel()
         loadTask = nil
         bag.removeAll()
-        core?.stop()
+        core?.stop(resetDisplayCriteria: resetDisplayCriteria)
         registeredSecrets.forEach { EngineLog.unregisterSecret($0) }
         registeredSecrets.removeAll()
     }

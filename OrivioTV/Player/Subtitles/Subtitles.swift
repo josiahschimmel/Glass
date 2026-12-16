@@ -181,6 +181,20 @@ final class SubtitleLayerView: UIView {
     }
 }
 
+/// Subtitles on their own update path (P7): observes the controller, so a cue
+/// change redraws this layer alone. PlayerScreen read `vm.subtitles.parts`
+/// without observing SubtitleController, and cues only changed on screen
+/// because the player model republished `bufferedTime` four times a second.
+struct SubtitleOverlay: View {
+    @ObservedObject var subtitles: SubtitleController
+    let settings: PlayerSettings
+    var bottomInset: CGFloat = 84
+
+    var body: some View {
+        SubtitleLayer(parts: subtitles.parts, settings: settings, bottomInset: bottomInset)
+    }
+}
+
 struct SubtitleLayer: UIViewRepresentable {
     let parts: [SubtitlePart]
     let settings: PlayerSettings
@@ -359,8 +373,9 @@ final class SidecarSubtitle {
     private static func load(url: URL, userAgent: String?) async -> [SubtitlePart] {
         var request = URLRequest(url: url)
         if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+        // P8: UTF-16 (BOM or not) decoded as UTF-8 full of NULs and showed nothing.
         guard let data = try? await URLSession.shared.data(for: request).0,
-              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return [] }
+              let text = SubtitleTextDecoder.decode(data) else { return [] }
         if text.contains("-->") { return parseTimed(text) }
         return []
     }

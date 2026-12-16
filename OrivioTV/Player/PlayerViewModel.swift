@@ -114,7 +114,11 @@ final class PlayerViewModel: ObservableObject {
     private enum CacheRoute { case disabled, direct, proxy }
     private var cacheRoute: CacheRoute = .direct
     private let cacheOwner = UUID()
+    /// Numbers the seeks in the diagnostics capture.
+    private var seekCount = 0
     private var audioSelection = AudioTrackSelection()
+    /// The engine opened on an acceptable track and the policy left it (logged once).
+    private var keptEngineAudio = false
     private var triedLinks: Set<String> = []
     private var sessionStart: Date = Date()
     private var sessionFloor: Double = 0
@@ -280,7 +284,12 @@ final class PlayerViewModel: ObservableObject {
                             trace: PlaybackTrace? = nil) {
         guard isActive else { return }
         cancelPlaybackWork()
-        engine?.stop()
+        // P5: a replacement, never an exit. AetherEngine's default stop resets
+        // preferredDisplayCriteria, so every episode advance, source switch,
+        // failover and retry bounced the TV DV/24p -> menu mode -> DV/24p (two
+        // HDMI handshakes, black, a possible Arc audio drop). The real exit
+        // still releases the display (`exit()` -> `releaseForExit()`).
+        engine?.stop(resetDisplayCriteria: false)
         let e = AetherPlaybackEngine(isLive: false)
         e.delegate = self
         engine = e
@@ -291,6 +300,7 @@ final class PlayerViewModel: ObservableObject {
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         firstFrameShown = false
         audioSelection = AudioTrackSelection()
+        keptEngineAudio = false
         audioInfo = AudioFormatInfo()
         videoInfo = VideoFormatInfo()
         engineState = .preparing
@@ -325,6 +335,13 @@ final class PlayerViewModel: ObservableObject {
             }
             return true
         }
+        // Open on the right audio language: the engine resolves it from its one
+        // probe. Picking after `.ready` is a select(audio:), a full reload
+        // (a 50 GB file opened on Portuguese, then reloaded to English).
+        let languages = AudioAtOpen.preferredLanguages(settings: settings.value.preferredAudioLanguage,
+                                                       remembered: PlaybackMemory.get(titleKey).audioLanguage)
+        e.preferredAudioLanguages = languages
+        if !languages.isEmpty { decisions.log("audio", languages.joined(separator: ", "), "languages handed to the open") }
         e.start(url: playbackURL, headers: headers, startAt: startAt)
         e.audioDelay = audioSync
         armWatchdog()
@@ -347,7 +364,10 @@ final class PlayerViewModel: ObservableObject {
         if abs(t - currentTime) > 0.05 { currentTime = t }
         let d = e.duration
         if d > 0, abs(d - duration) > 0.5 { duration = d }
-        bufferedTime = e.bufferedTime
+        // P7: only a visible change. Publishing every 0.25 s re-ran the whole
+        // PlayerScreen body and VideoHost all session, paused included.
+        let buffered = e.bufferedTime
+        if abs(buffered - bufferedTime) >= 1 { bufferedTime = buffered }
         if t > sessionFloor, firstFrameShown { sessionFloor = max(sessionFloor, min(t, duration)) }
         subtitles.tick(time: t)
         if firstFrameShown { subtitles.autoPickIfNeeded(settings: settings.value) }
@@ -402,11 +422,21 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Watchdogs
 
-    /// Load 30 s (no ready) · first frame 25 s after the container opened → failover.
+    /// No bytes 8 s · load 30 s (no ready) · first frame 25 s after the container opened → failover.
     private func armWatchdog() {
         watchdog?.cancel()
         watchdog = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            // A source that has sent NOTHING in 8 s is not going to open; the
+            // next link gets the remaining time. The 30 s check below stays
+            // as the backstop for a source that trickles.
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled else { return }
+            if let self, let e = self.engine, !e.isReady, e.sourceBytes == .waiting {
+                self.decisions.log("watchdog", "no bytes", "nothing received in 8 s")
+                self.handleFailure("The stream sent nothing.")
+                return
+            }
+            try? await Task.sleep(nanoseconds: 22_000_000_000)
             guard let self, !Task.isCancelled else { return }
             if !(self.engine?.isReady ?? false) {
                 self.decisions.log("watchdog", "load", "no ready after 30 s")
@@ -490,11 +520,14 @@ final class PlayerViewModel: ObservableObject {
                                                  ranking: settings.value.sourceRanking)
         guard let next = ranked.first(where: { !triedLinks.contains($0.rejectionKey) }) else { return false }
         decisions.log("failover", next.sourceAddonName, "link failed: \(message)")
-        switchSource(to: next, at: position, label: "Trying another source…")
+        switchSource(to: next, at: position, label: "Trying another source…", manual: false)
         return true
     }
 
-    func switchSource(to e: StreamEntry, at position: Double? = nil, label: String = "Switching source…") {
+    /// `manual`: the viewer picked this link (Sources). A pick that fails to
+    /// open leaves the playing link alone (P2); a failover keeps failing over.
+    func switchSource(to e: StreamEntry, at position: Double? = nil, label: String = "Switching source…",
+                      manual: Bool = true) {
         guard isActive else { return }
         cancelNextSearch()
         let resumeAt = position ?? max(currentTime, 0)
@@ -524,7 +557,15 @@ final class PlayerViewModel: ObservableObject {
                 trace?.mark("resolve failed")
                 cancelTransition()
                 triedLinks.insert(e.rejectionKey)
-                handleFailure(error.localizedDescription)
+                switch SourceSwitchFailure.outcome(isManualPick: manual) {
+                case .keepCurrent:
+                    // The current link was never touched: it is still playing
+                    // (or still showing its own error card).
+                    decisions.log("source", e.sourceAddonName, "picked link didn't open: \(error.localizedDescription)")
+                    showToast("That source didn't open")
+                case .failOver:
+                    handleFailure(error.localizedDescription)
+                }
             }
         }
     }
@@ -640,7 +681,17 @@ final class PlayerViewModel: ObservableObject {
         if target < currentTime { sessionFloor = min(sessionFloor, target) }
         if let r = introRange, target < r.lowerBound { introDismissed = false }
         let stayPaused = keepPaused ?? isPaused
+        // `[seek] #n from=… target=… ms=… route=…` in the diagnostics capture
+        // (release builds too); the cache tags its serve lines with the same #n.
+        seekCount += 1
+        let seekID = seekCount
+        let from = currentTime
+        let route = cacheRoute == .proxy ? "proxy" : "direct"
+        let seekStarted = CFAbsoluteTimeGetCurrent()
+        if cacheRoute == .proxy { MediaCacheServer.shared.noteSeek(id: seekID) }
         e.seek(to: target) { [weak self, weak e] _ in
+            let ms = Int((CFAbsoluteTimeGetCurrent() - seekStarted) * 1000)
+            PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route)")
             guard let self, self.isActive, let e, self.engine === e else { return }
             if stayPaused { e.pause() }
             self.armSeekPlayWatch(for: e, expectPlaying: !stayPaused, from: target)
@@ -733,6 +784,15 @@ final class PlayerViewModel: ObservableObject {
         func rank(_ track: EngineTrack) -> AudioTrackRank {
             AudioTrackRank(codec: track.codec, isAtmos: track.isAtmos,
                            channels: track.channels, isDefault: track.isDefault)
+        }
+        // The engine already opened on one of these (preferredAudioLanguages):
+        // keep it. Switching here is a full 1.2-1.4 s reload.
+        if AudioAtOpen.keepsEnginePick(selected: e.selectedAudio?.id, acceptable: pool.map(\.id)) {
+            if !keptEngineAudio, let current = e.selectedAudio {
+                keptEngineAudio = true
+                decisions.log("audio", current.displayName, "opened on it — no reload")
+            }
+            return
         }
         guard let best = audioSelection.pick(from: pool, rank: rank) else { return }
         if best.id != e.selectedAudio?.id {
@@ -929,14 +989,12 @@ final class PlayerViewModel: ObservableObject {
             introRange = c.start...max(c.start + 1, c.end)
             decisions.log("intro", "chapter", c.title)
         }
-        let creditWords = ["credit", "outro", "closing", "ending", "end", "ed"]
-        if let c = chapters.first(where: { c in
-            c.start > duration * 0.6 && creditWords.contains { w in
-                let t = c.title.lowercased()
-                return t == w || t.contains(w == "end" || w == "ed" ? "\(w) " : w) || t.hasPrefix(w)
-            }
-        }) {
+        // P1: whole credit names only. Prefix and substring matches took
+        // "The Locked Door", "Edward" and "Endgame" past 60 % for credits,
+        // marked the title watched there and fired Up Next mid-episode.
+        if let c = chapters.first(where: { $0.start > duration * 0.6 && ChapterNames.isCredits($0.title) }) {
             creditsStart = c.start
+            decisions.log("credits", "chapter", c.title)
         }
         if introRange == nil, settings.value.aniSkip, meta.genres.contains(where: { $0.lowercased().contains("anim") }) {
             introTask?.cancel()
@@ -1004,6 +1062,9 @@ final class PlayerViewModel: ObservableObject {
         teardown()
     }
 
+    /// The animated exit in flight, so a deep link can wait for it (P6).
+    private(set) var exitTask: Task<Void, Never>?
+
     /// Keep the cover up while detaching video and waiting for the menu display mode.
     func exit() {
         guard isActive else { return }
@@ -1017,7 +1078,7 @@ final class PlayerViewModel: ObservableObject {
         exitCover = true
         tickTimer?.invalidate()
         cancelPlaybackWork()
-        Task {
+        exitTask = Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !isTornDown else { return }
             engine?.pause()
@@ -1109,7 +1170,13 @@ final class PlayerViewModel: ObservableObject {
             engine?.pause()
             isPaused = true
             pausedAt = Date()
-            overlay = .pauseInfo
+            // P4: an error, Up Next, Still Watching or post-play card stays;
+            // the pause screen replaced it (an error came back as the pause
+            // screen of a dead engine).
+            switch overlay {
+            case .error, .upNext, .stillWatching, .postPlay: break
+            default: overlay = .pauseInfo
+            }
         }
         saveProgress(transient: false)
     }
@@ -1186,6 +1253,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         guard isActive, e === engine, !firstFrameShown else { return }
         firstFrameShown = true
         watchdog?.cancel()
+        // The cache's startup hold lifts 4 s after this.
+        if cacheRoute == .proxy { MediaCacheServer.shared.noteFirstFrame(owner: cacheOwner) }
         loadingStatus = ""
         pendingResume = nil
         if isPaused { e.pause() }

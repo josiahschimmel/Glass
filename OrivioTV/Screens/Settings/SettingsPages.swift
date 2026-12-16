@@ -295,8 +295,10 @@ private struct PlaybackSettings: View {
             }
         }
         SettingsGroup(header: "Player", footer: "Glass plays everything in AetherEngine: TrueHD Atmos as 5.1.2, Dolby Vision Profile 7 as 8.1.") {
-            ToggleRow(label: "Hybrid disk cache", isOn: $player.value.hybridCache)
             PickerRow(label: "Video scaling", options: VideoScaling.allCases, selection: $player.value.videoScaling, title: \.label)
+        }
+        SettingsGroup(header: "Disk cache", footer: "Experimental. Keeps the film you're watching on disk so rewinds and seeks land on cached bytes. Off by default; turn it off again if a film is slow to start.") {
+            ToggleRow(label: "Hybrid disk cache", isOn: $player.value.hybridCache)
         }
         SettingsGroup(header: "Content & trailers") {
             ToggleRow(label: "Parental guide", isOn: $player.value.parentalGuide)

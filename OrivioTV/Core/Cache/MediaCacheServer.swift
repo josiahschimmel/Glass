@@ -1,5 +1,7 @@
 import Foundation
 import Network
+import GlassCore
+import GlassPlayback
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -926,7 +928,65 @@ final class MediaCacheServer {
         return snapshotThumbnailURL
     }
 
+    // MARK: - Startup hold (on q)
+
+    /// STARTUP HOLD. While an engine opens, the pool keeps to the one head
+    /// worker (`parallelLimit` 1), and a read the cache cannot answer from
+    /// disk or an in-flight segment goes straight to the origin (307) instead
+    /// of pulling side fetches, seek jumps or preemptions into the opening.
+    /// Released 4 s after the first frame (`noteFirstFrame`), or by a 60 s
+    /// failsafe; the pool then starts at 2 and the ramp and 429 back-off run
+    /// as before. Re-armed when the same film is re-entered (retry, failover
+    /// to the same link).
+    private var startupHold = false
+    /// Bumped on every arm and teardown, so a stale release never fires.
+    private var startupHoldGeneration = 0
+    private static let startupHoldFailsafe: TimeInterval = 60
+    private static let startupHoldAfterFirstFrame: TimeInterval = 4
+    private static let parallelAfterHold = 2
+
+    private func armStartupHold() {
+        startupHold = true
+        startupHoldGeneration += 1
+        parallelLimit = 1
+        let generation = startupHoldGeneration
+        q.asyncAfter(deadline: .now() + Self.startupHoldFailsafe) { [weak self] in
+            self?.releaseStartupHold(generation: generation, reason: "60 s failsafe")
+        }
+    }
+
+    private func releaseStartupHold(generation: Int, reason: String) {
+        guard startupHold, generation == startupHoldGeneration else { return }
+        startupHold = false
+        // Two, not four: the ramp and the 429 back-off take it from here.
+        parallelLimit = Date() < throttledUntil ? 1 : Self.parallelAfterHold
+        lastRampAt = Date()
+        PlayerProbe.event("cache", "startup hold released (\(reason)) — pool at \(parallelLimit)")
+        requestTrail("startup hold released (\(reason))", important: true)
+        kickPool()
+    }
+
     // MARK: - Public API (called from the main actor)
+
+    /// The player's first frame is up: release the startup hold 4 s later.
+    func noteFirstFrame(owner: UUID) {
+        q.async { [weak self] in
+            guard let self, self.sessionOwner == owner, self.startupHold else { return }
+            let generation = self.startupHoldGeneration
+            self.q.asyncAfter(deadline: .now() + Self.startupHoldAfterFirstFrame) { [weak self] in
+                self?.releaseStartupHold(generation: generation, reason: "first frame + 4 s")
+            }
+        }
+    }
+
+    /// A player seek: reads within 2 s of it are tagged with its number in
+    /// the `[cache] serve` lines.
+    func noteSeek(id: Int) {
+        q.async { [weak self] in
+            self?.lastSeekID = id
+            self?.lastSeekAt = Date()
+        }
+    }
 
     /// Start caching `origin` and return the localhost URL to play instead,
     /// or nil when the stream doesn't qualify (non-http, already proxied,
@@ -981,6 +1041,7 @@ final class MediaCacheServer {
                 guard startListenerLocked() else { return nil }
                 sessionOwner = owner
                 self.onOriginRefusedRanges = onOriginRefusedRanges
+                armStartupHold()
                 return proxyURL(for: origin)
             }
             teardownSessionLocked()
@@ -1035,6 +1096,7 @@ final class MediaCacheServer {
             lastPreemptAt = .distantPast
             rampInterval = Self.rampIntervalMin
             durationSeconds = 0
+            armStartupHold()
             ensurePool()
             publishThumbnailURL()
             return proxyURL(for: origin)
@@ -1166,6 +1228,12 @@ final class MediaCacheServer {
         sideFetchSpans = [:]
         parallelLimit = Self.initialParallel
         throttledUntil = .distantPast
+        startupHold = false
+        startupHoldGeneration += 1
+        servedBytes = [:]
+        serveStarts = [:]
+        redactedRedirects.forEach { EngineLog.unregisterSecret($0) }
+        redactedRedirects = []
         publishThumbnailURL()   // token is cleared above: republishes as nil
         publishSnapshot()
     }
@@ -1181,6 +1249,14 @@ final class MediaCacheServer {
     private func sideFetch(start: Int64, endExclusive: Int64, attempt: Int = 0) {
         guard let url = fetchURL, writeHandle != nil, !redirectAll else { return }
         guard sideFetchers[start] == nil else { return }   // already in flight
+        // Not during the startup hold (re-armed while one waited): try again
+        // once it lifts.
+        guard !startupHold else {
+            q.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt)
+            }
+            return
+        }
         // NEVER drop the request on the floor: the connection that triggered
         // it is sitting in `serve` waiting for those bytes, and with nobody
         // fetching them it waits out the full 60s stall timeout — the
@@ -1197,12 +1273,22 @@ final class MediaCacheServer {
         sideFetchers[start] = SideFetcher(
             origin: url, headers: sessionHeaders,
             start: start, endExclusive: endExclusive, queue: q
-        ) { [weak self] data in
+        ) { [weak self] data, status in
             guard let self else { return }
             self.sideFetchers[start] = nil
             self.sideFetchSpans[start] = nil
             if let data, self.writeHandle != nil {
                 self.downloaderWrote(data, at: start, isSideFetch: true)
+            } else if let status, status == 429 || status == 503, attempt < 3, self.writeHandle != nil {
+                // THE POOL'S THROTTLE, not a back-off of its own: the provider
+                // counts this connection against the same ceiling, so the
+                // refusal lowers the pool, and the retry waits for the pool's
+                // throttle window like every worker does.
+                self.noteOriginThrottled(status: status)
+                let wait = max(self.throttledUntil.timeIntervalSinceNow, 1)
+                self.q.asyncAfter(deadline: .now() + wait) { [weak self] in
+                    self?.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt + 1)
+                }
             } else if attempt < 3 {
                 // A second miss against the resolved CDN URL may mean it went
                 // stale — go back through the add-on for the next try.
@@ -1424,6 +1510,8 @@ final class MediaCacheServer {
     private func drop(_ connection: NWConnection) {
         connection.cancel()
         connections.removeValue(forKey: ObjectIdentifier(connection))
+        servedBytes.removeValue(forKey: ObjectIdentifier(connection))
+        serveStarts.removeValue(forKey: ObjectIdentifier(connection))
         // A reader that is gone must stop steering the cache. Left behind, its
         // entry pins `minActiveRead()` at a position nobody is reading, which
         // is enough on its own to stop the whole download: eviction protects
@@ -1506,16 +1594,14 @@ final class MediaCacheServer {
         guard !token.isEmpty, path.hasPrefix("/m/\(token)/") || cacheOnly else {
             sendSimple(connection, "404 Not Found"); return
         }
-        var requestedRange: (Int64, Int64?)?   // (start, inclusive end?)
+        var requestedRange: ByteRangeRequest?
         for line in lines.dropFirst() {
             let lower = line.lowercased()
-            guard lower.hasPrefix("range:"), let eq = line.range(of: "bytes=") else { continue }
-            let spec = line[eq.upperBound...].split(separator: "-", maxSplits: 1,
-                                                    omittingEmptySubsequences: false)
-            guard let first = spec.first, let start = Int64(first.trimmingCharacters(in: .whitespaces))
-            else { continue }
-            let end = spec.count > 1 ? Int64(spec[1].trimmingCharacters(in: .whitespaces)) : nil
-            requestedRange = (start, end)
+            guard lower.hasPrefix("range:"), let eq = line.range(of: "bytes="),
+                  let parsed = ByteRangeRequest.parse(line[eq.upperBound...]) else { continue }
+            // `bytes=-N` (the tail prefetch) used to fail to parse and get the
+            // whole file as a 200; it is now the last N bytes, as a 206.
+            requestedRange = parsed
         }
         // The first origin response tells us the length; wait briefly for it.
         awaitMetadata(deadline: Date().addingTimeInterval(Self.metadataTimeout)) { [weak self] ready in
@@ -1536,7 +1622,11 @@ final class MediaCacheServer {
                 else { self.sendRedirect(connection) }
                 return
             }
-            self.beginResponse(connection, method: method, range: requestedRange, cacheOnly: cacheOnly)
+            let range = requestedRange.map { r -> (Int64, Int64?) in
+                let resolved = r.resolved(total: self.totalLength)
+                return (resolved.start, resolved.endInclusive)
+            }
+            self.beginResponse(connection, method: method, range: range, cacheOnly: cacheOnly)
         }
     }
 
@@ -1567,6 +1657,19 @@ final class MediaCacheServer {
 
         requestTrail("\(cacheOnly ? "/t" : "/m") \(method) start=\(start) end=\(endExclusive)"
             + " covEnd=\(coverageEnd(from: start)) head=\(downloadHead) ranges=\(ranges.count)")
+        // STARTUP HOLD, decided before any header goes out: a read that is
+        // neither on disk nor inside a segment a worker is fetching goes to
+        // the origin. No side fetch, no seek jump, no reader registered.
+        if startupHold, !cacheOnly, rangeCapable, start < total, coverageEnd(from: start) == start,
+           !workers.contains(where: { worker in
+               guard let pending = worker.pendingSegment else { return false }
+               return pending.start <= start && start < pending.end
+           }) {
+            requestTrail("HOLD -> origin \(start)..<\(endExclusive)", important: true)
+            PlayerProbe.event("cache", "startup hold: read at \(start / 1_048_576)MB not cached — sent to the origin")
+            sendRedirect(connection)
+            return
+        }
         // Cache-only lane: what's on disk or a fast refusal — no jump, no
         // redirect, no waiting on the network.
         if cacheOnly {
@@ -1626,6 +1729,13 @@ final class MediaCacheServer {
             noteRead(connection, start)
             PlayerProbe.event("cache", "reader OPEN at \(start / 1_048_576)MB"
                 + " covered=\(coverageEnd(from: start) > start) readers=\(readOffsets.count)")
+            let covered = coverageEnd(from: start) - start
+            let firstChunk = Int64(ServeChunkRamp.size(alreadySent: 0, steady: Self.mediaChunk))
+            let seek: Int? = Date().timeIntervalSince(lastSeekAt) <= 2 ? lastSeekID : nil
+            serveStarts[ObjectIdentifier(connection)] = ServeStart(
+                startMB: start / 1_048_576,
+                kind: covered >= min(firstChunk, endExclusive - start) ? "hit" : (covered > 0 ? "partial" : "miss"),
+                requestedAt: CFAbsoluteTimeGetCurrent(), seekID: seek)
             // A read that lands where the cache isn't IS the seek — move the
             // pool onto it now rather than waiting for it to starve.
             repositionForSeek(to: start)
@@ -1724,6 +1834,7 @@ final class MediaCacheServer {
                 return
             }
             if stalledSince == nil { requestTrail("waiting at \(offset) head=\(downloadHead)") }
+            serveStarts[key]?.waitedForNetwork = true
             // A READER WAITING IS ALSO PROGRESS. `resumeIfRoom` used to be
             // called only from the send-completion path — i.e. only while
             // bytes were actually flowing — so a window that had filled to its
@@ -1756,7 +1867,7 @@ final class MediaCacheServer {
             }
             return
         }
-        let count = Int(min(Int64(mediaRead ? Self.mediaChunk : Self.chunk), available - offset))
+        let count = Int(min(Int64(mediaRead ? mediaChunkSize(for: key) : Self.chunk), available - offset))
         // The read-ahead already holds this chunk: straight onto the wire.
         if let r = readyChunks.removeValue(forKey: key) {
             if r.offset == offset {
@@ -1836,6 +1947,10 @@ final class MediaCacheServer {
             closeReader(reader, key); drop(connection); return
         }
         let next = offset + Int64(data.count)
+        if mediaRead {
+            servedBytes[key, default: 0] += Int64(data.count)
+            if let first = serveStarts.removeValue(forKey: key) { logServeStart(first) }
+        }
         #if DEBUG
         if mediaRead { startLagSamplerIfNeeded() }
         #endif
@@ -1847,7 +1962,7 @@ final class MediaCacheServer {
             let available = min(coverageEnd(from: next), endExclusive)
             if available > next {
                 readChunk(reader, key, offset: next,
-                          count: Int(min(Int64(Self.mediaChunk), available - next)),
+                          count: Int(min(Int64(mediaChunkSize(for: key)), available - next)),
                           mediaRead: true, then: nil)
             }
         }
@@ -1912,6 +2027,45 @@ final class MediaCacheServer {
         PlayerProbe.event("cache", String(format: "disk read %dMB took %.0fms", bytes >> 20, ms))
     }
 
+    // MARK: - Serve diagnostics and first-chunk ramp (on q)
+
+    private struct ServeStart {
+        var startMB: Int64
+        /// hit: the first chunk was on disk; partial: some of it; miss: none.
+        var kind: String
+        var requestedAt: CFAbsoluteTime
+        var seekID: Int?
+        var waitedForNetwork = false
+    }
+    /// A playback read from its request to its first chunk, per connection.
+    private var serveStarts: [ObjectIdentifier: ServeStart] = [:]
+    /// Bytes sent so far per playback connection, for the chunk ramp.
+    private var servedBytes: [ObjectIdentifier: Int64] = [:]
+    private var lastSeekID = 0
+    private var lastSeekAt = Date.distantPast
+    /// Resolved URLs already registered with EngineLog's redaction.
+    private var redactedRedirects: Set<String> = []
+
+    /// ~512 KB, then 2 MB, then `mediaChunk`: the first bytes of a read leave
+    /// before a full 8 MB disk read has finished.
+    private func mediaChunkSize(for key: ObjectIdentifier) -> Int {
+        ServeChunkRamp.size(alreadySent: servedBytes[key] ?? 0, steady: Self.mediaChunk)
+    }
+
+    /// `[cache] serve start=…MB hit|partial|miss firstByteMs=… waitedForNetwork=…`.
+    /// Reads within 2 s of a seek carry its number and are never capped; the
+    /// rest share the 18-line trail budget.
+    private func logServeStart(_ s: ServeStart) {
+        if s.seekID == nil {
+            guard loggedRequests < 18 else { return }
+            loggedRequests += 1
+        }
+        let ms = Int((CFAbsoluteTimeGetCurrent() - s.requestedAt) * 1000)
+        PlayerProbe.event("cache", "serve start=\(s.startMB)MB \(s.kind) firstByteMs=\(ms)"
+            + " waitedForNetwork=\(s.waitedForNetwork ? "yes" : "no")"
+            + (s.seekID.map { " seek=#\($0)" } ?? ""))
+    }
+
     private func finish(_ connection: NWConnection) {
         connection.send(content: nil, contentContext: .finalMessage, isComplete: true,
                         completion: .contentProcessed { [weak self] _ in
@@ -1928,8 +2082,14 @@ final class MediaCacheServer {
 
     /// Fail-open path: hand the engine the origin and get out of the way.
     private func sendRedirect(_ connection: NWConnection) {
-        guard let origin else { sendSimple(connection, "404 Not Found"); return }
-        let head = "HTTP/1.1 307 Temporary Redirect\r\nLocation: \(origin.absoluteString)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        // Where the add-on's link resolved to, when known: the engine skips
+        // the resolver hop (the same reason the pool fetches go there).
+        guard let target = fetchURL else { sendSimple(connection, "404 Not Found"); return }
+        if target != origin, redactedRedirects.insert(target.absoluteString).inserted {
+            // A signed CDN link: keep it out of the engine's log lines.
+            EngineLog.registerSecret(target.absoluteString)
+        }
+        let head = "HTTP/1.1 307 Temporary Redirect\r\nLocation: \(target.absoluteString)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] _ in
             self?.q.async { self?.drop(connection) }
         })
@@ -2067,120 +2227,131 @@ final class MediaCacheServer {
             fillPool()
             return .allow
         case 429, 503:
-            // REMEMBER THE CEILING, STEP DOWN ONE, AND STOP RE-DISCOVERING IT.
-            //
-            // Halving to 1 and climbing back was a sawtooth that spent most of
-            // the session at the bottom of its own teeth. Measured over a
-            // minute on the device: sixteen samples at `pool=1/1` against one
-            // each at 3, 4, 5 and 8 — it found the provider's limit, crashed to
-            // a single connection, and spent the next stretch climbing back to
-            // find the same limit again. Throughput averaged 12.9 MB/s while
-            // the link was plainly capable of more.
-            //
-            // The level that just refused IS information. Keep it, sit one
-            // below it, and probe above it only rarely — which is how a
-            // congestion window is supposed to behave.
-            // A REFUSAL AT ONE CONNECTION IS NOT A CONCURRENCY CEILING.
-            //
-            // There is no level below one to fall back to, so recording it as
-            // the ceiling made the ramp compute its maximum as `ceiling - 1`
-            // = ZERO and `parallelLimit < 0` is never true: the pool was pinned
-            // at a single connection for the rest of the session, whatever the
-            // provider would actually have allowed. The probe caught it exactly
-            // — `limit=1 workers=8 interval=5s ceiling=1`, eight connections
-            // sitting idle while one did all the work at half the achievable
-            // speed. A 429 at one connection is a RATE limit or a transient;
-            // back off in time, never pin the level.
-            let previousLimit = parallelLimit
-            let previousCeiling = throttleCeiling
-            if parallelLimit > 1 {
-                throttleCeiling = min(throttleCeiling ?? Int.max, parallelLimit)
-            }
-            // `?? 1` here was the same mistake a second time: with no ceiling
-            // recorded it read as `1 - 1 = 0` and crashed the limit to one on a
-            // single 429, which is the very halving-to-the-floor this change
-            // exists to stop.
-            parallelLimit = max(1, min(parallelLimit - 1, (throttleCeiling ?? Int.max) - 1))
-            throttledUntil = Date().addingTimeInterval(8)
-            rampInterval = min(rampInterval * 2, Self.rampIntervalMax)
-            lastRampAt = Date()
-            // LOG THE TRANSITION, NOT EVERY 429. A provider that is simply
-            // rate-limiting keeps returning 429 every retry; logging each one
-            // flushed the colour trail (40 entries, shared with every
-            // display-mode decision) and evicted exactly the HDR/DV lines a
-            // "why is this dark" investigation needs. Only speak when the
-            // ceiling or the settled level actually changes.
-            if parallelLimit != previousLimit || throttleCeiling != previousCeiling {
-                requestTrail("origin throttled (\(response.statusCode)) — ceiling is"
-                    + " \(throttleCeiling ?? 0), settling at \(parallelLimit)", important: true)
-                PlayerProbe.event("cache", "origin throttled (\(response.statusCode)) —"
-                    + " ceiling \(throttleCeiling ?? 0), now \(parallelLimit) connection(s)")
-            } else {
-                PlayerProbe.count("cache.throttled")
-            }
-            publishSnapshot()
+            noteOriginThrottled(status: response.statusCode)
             return .retryLater(4)
         default:
-            let status = response.statusCode
-            // THE RESOLVED URL WENT STALE, not the film. Debrid CDN links are
-            // signed and expire (or are revoked when the add-on mints a new
-            // one); forget it and let this worker go back through the add-on,
-            // which answers with a fresh redirect. A refusal of the add-on's
-            // OWN url still falls through to the failure below.
-            let refusedURL = response.url
-            // 400 is in the set because TorBox's CDN answers an EXPIRED signed
-            // link with 400, not 403 — seen on the device after a 20-hour sleep
-            // on a paused film: three retries of the dead link, the add-on
-            // written off as "refuses byte ranges", and a failover that lost
-            // Dolby Vision and started playing on its own. Only the RESOLVED
-            // URL is treated this way; a 400 from the add-on's own URL still
-            // fails below.
-            let staleLinkStatuses: Set<Int> = [400, 401, 403, 404, 410]
-            // A sibling's refusal of the link that was ALREADY found stale:
-            // the re-resolve is under way, so this worker just tries again.
-            if staleLinkStatuses.contains(status), let stale = staleResolvedOrigin,
-               let refusedURL, refusedURL == stale, refusedURL != resolvedOrigin,
-               staleLinkRetries < 12 {
-                staleLinkRetries += 1
-                return .retryLater(0.5)
-            }
-            if resolvedOrigin != nil, staleLinkStatuses.contains(status) {
-                requestTrail("resolved URL refused (\(status)) — re-resolving through the add-on",
-                             important: true)
-                PlayerProbe.event("cache", "resolved URL refused (\(status)) — re-resolving")
-                staleResolvedOrigin = resolvedOrigin
-                resolvedOrigin = nil
-                return .retryLater(0.5)
-            }
-            // SAY WHICH RANGE. A 416 on a link that otherwise plays means the
-            // range we asked for was outside the file, and without the numbers
-            // there is no way to tell whose arithmetic was wrong — the pool's,
-            // a side fetch's, or a `totalLength` the origin has since changed
-            // its mind about.
-            failSession("origin answered \(status) for a range starting at"
-                + " \(requestedOffset) of \(totalLength)")
-            // ONLY WHEN IT IS REALLY THE ADDON, AND ONLY AS A LAST WORD.
-            //
-            // Firing on any status after one failure was far too eager and
-            // would have blacklisted a GOOD source: this session answered 416
-            // — Range Not Satisfiable — which says the range WE asked for was
-            // wrong, not that the origin refuses ranges, and a persistent
-            // exclusion on the strength of it would have cost the viewer one of
-            // their best addons for good. A server that genuinely cannot do
-            // ranges answers 200 with the whole body; 416 and 500 are things
-            // that happen to links that work.
-            //
-            // So: never on 416, and only once the three retries this class
-            // already makes have all been spent.
-            if status != 416, recoveryAttempts >= Self.maxRecoveryAttempts {
-                let note = "answered \(status) to every range request, across"
-                    + " \(Self.maxRecoveryAttempts) retries"
-                // Capture the reporting session's callback before crossing queues.
-                let notify = onOriginRefusedRanges
-                DispatchQueue.main.async { notify?(note) }
-            }
-            return .abandon
+            return refusalVerdict(response, requestedOffset: requestedOffset)
         }
+    }
+
+    /// The pool's throttle bookkeeping for a 429/503, from a worker or a side
+    /// fetch.
+    private func noteOriginThrottled(status: Int) {
+        // REMEMBER THE CEILING, STEP DOWN ONE, AND STOP RE-DISCOVERING IT.
+        //
+        // Halving to 1 and climbing back was a sawtooth that spent most of
+        // the session at the bottom of its own teeth. Measured over a
+        // minute on the device: sixteen samples at `pool=1/1` against one
+        // each at 3, 4, 5 and 8 — it found the provider's limit, crashed to
+        // a single connection, and spent the next stretch climbing back to
+        // find the same limit again. Throughput averaged 12.9 MB/s while
+        // the link was plainly capable of more.
+        //
+        // The level that just refused IS information. Keep it, sit one
+        // below it, and probe above it only rarely — which is how a
+        // congestion window is supposed to behave.
+        // A REFUSAL AT ONE CONNECTION IS NOT A CONCURRENCY CEILING.
+        //
+        // There is no level below one to fall back to, so recording it as
+        // the ceiling made the ramp compute its maximum as `ceiling - 1`
+        // = ZERO and `parallelLimit < 0` is never true: the pool was pinned
+        // at a single connection for the rest of the session, whatever the
+        // provider would actually have allowed. The probe caught it exactly
+        // — `limit=1 workers=8 interval=5s ceiling=1`, eight connections
+        // sitting idle while one did all the work at half the achievable
+        // speed. A 429 at one connection is a RATE limit or a transient;
+        // back off in time, never pin the level.
+        let previousLimit = parallelLimit
+        let previousCeiling = throttleCeiling
+        if parallelLimit > 1 {
+            throttleCeiling = min(throttleCeiling ?? Int.max, parallelLimit)
+        }
+        // `?? 1` here was the same mistake a second time: with no ceiling
+        // recorded it read as `1 - 1 = 0` and crashed the limit to one on a
+        // single 429, which is the very halving-to-the-floor this change
+        // exists to stop.
+        parallelLimit = max(1, min(parallelLimit - 1, (throttleCeiling ?? Int.max) - 1))
+        throttledUntil = Date().addingTimeInterval(8)
+        rampInterval = min(rampInterval * 2, Self.rampIntervalMax)
+        lastRampAt = Date()
+        // LOG THE TRANSITION, NOT EVERY 429. A provider that is simply
+        // rate-limiting keeps returning 429 every retry; logging each one
+        // flushed the colour trail (40 entries, shared with every
+        // display-mode decision) and evicted exactly the HDR/DV lines a
+        // "why is this dark" investigation needs. Only speak when the
+        // ceiling or the settled level actually changes.
+        if parallelLimit != previousLimit || throttleCeiling != previousCeiling {
+            requestTrail("origin throttled (\(status)) — ceiling is"
+                + " \(throttleCeiling ?? 0), settling at \(parallelLimit)", important: true)
+            PlayerProbe.event("cache", "origin throttled (\(status)) —"
+                + " ceiling \(throttleCeiling ?? 0), now \(parallelLimit) connection(s)")
+        } else {
+            PlayerProbe.count("cache.throttled")
+        }
+        publishSnapshot()
+    }
+
+    /// Any other refusal (stale resolved link, or a real failure).
+    private func refusalVerdict(_ response: HTTPURLResponse, requestedOffset: Int64) -> ResponseVerdict {
+        let status = response.statusCode
+        // THE RESOLVED URL WENT STALE, not the film. Debrid CDN links are
+        // signed and expire (or are revoked when the add-on mints a new
+        // one); forget it and let this worker go back through the add-on,
+        // which answers with a fresh redirect. A refusal of the add-on's
+        // OWN url still falls through to the failure below.
+        let refusedURL = response.url
+        // 400 is in the set because TorBox's CDN answers an EXPIRED signed
+        // link with 400, not 403 — seen on the device after a 20-hour sleep
+        // on a paused film: three retries of the dead link, the add-on
+        // written off as "refuses byte ranges", and a failover that lost
+        // Dolby Vision and started playing on its own. Only the RESOLVED
+        // URL is treated this way; a 400 from the add-on's own URL still
+        // fails below.
+        let staleLinkStatuses: Set<Int> = [400, 401, 403, 404, 410]
+        // A sibling's refusal of the link that was ALREADY found stale:
+        // the re-resolve is under way, so this worker just tries again.
+        if staleLinkStatuses.contains(status), let stale = staleResolvedOrigin,
+           let refusedURL, refusedURL == stale, refusedURL != resolvedOrigin,
+           staleLinkRetries < 12 {
+            staleLinkRetries += 1
+            return .retryLater(0.5)
+        }
+        if resolvedOrigin != nil, staleLinkStatuses.contains(status) {
+            requestTrail("resolved URL refused (\(status)) — re-resolving through the add-on",
+                         important: true)
+            PlayerProbe.event("cache", "resolved URL refused (\(status)) — re-resolving")
+            staleResolvedOrigin = resolvedOrigin
+            resolvedOrigin = nil
+            return .retryLater(0.5)
+        }
+        // SAY WHICH RANGE. A 416 on a link that otherwise plays means the
+        // range we asked for was outside the file, and without the numbers
+        // there is no way to tell whose arithmetic was wrong — the pool's,
+        // a side fetch's, or a `totalLength` the origin has since changed
+        // its mind about.
+        failSession("origin answered \(status) for a range starting at"
+            + " \(requestedOffset) of \(totalLength)")
+        // ONLY WHEN IT IS REALLY THE ADDON, AND ONLY AS A LAST WORD.
+        //
+        // Firing on any status after one failure was far too eager and
+        // would have blacklisted a GOOD source: this session answered 416
+        // — Range Not Satisfiable — which says the range WE asked for was
+        // wrong, not that the origin refuses ranges, and a persistent
+        // exclusion on the strength of it would have cost the viewer one of
+        // their best addons for good. A server that genuinely cannot do
+        // ranges answers 200 with the whole body; 416 and 500 are things
+        // that happen to links that work.
+        //
+        // So: never on 416, and only once the three retries this class
+        // already makes have all been spent.
+        if status != 416, recoveryAttempts >= Self.maxRecoveryAttempts {
+            let note = "answered \(status) to every range request, across"
+                + " \(Self.maxRecoveryAttempts) retries"
+            // Capture the reporting session's callback before crossing queues.
+            let notify = onOriginRefusedRanges
+            DispatchQueue.main.async { notify?(note) }
+        }
+        return .abandon
     }
 
     /// Remember where the add-on's link resolved to, once, from a good
@@ -2257,7 +2428,7 @@ final class MediaCacheServer {
         let leadSeconds = bytesPerSecond > 0 ? Double(leadBytes) / bytesPerSecond : .infinity
         let starving = leadSeconds < Self.rampUrgentLeadSeconds
         let interval = starving ? Self.rampIntervalMin : rampInterval
-        if !isSideFetch, Date() > throttledUntil,
+        if !isSideFetch, !startupHold, Date() > throttledUntil,
            Date().timeIntervalSince(lastRampAt) > interval {
             // A probe that has survived this long was a good one — walk the
             // interval back down so a provider that frees up is found again
@@ -2301,7 +2472,9 @@ final class MediaCacheServer {
         q.asyncAfter(deadline: .now() + delay) { [weak self, weak worker] in
             guard let self, !self.redirectAll, !self.pausedForSpace else { return }
             guard let worker, worker.isIdle else { return }
-            if self.workers.count(where: { !$0.isIdle }) < self.parallelLimit {
+            // During the startup hold the pool decides (one worker); the
+            // segment is unclaimed and `pickChunk` hands it out again.
+            if !self.startupHold, self.workers.count(where: { !$0.isIdle }) < self.parallelLimit {
                 worker.start(at: offset, endExclusive: end)
             } else {
                 self.kickPool()
@@ -2612,7 +2785,7 @@ final class MediaCacheServer {
     /// the viewer jumped. The short coalescing window is only so an engine's
     /// burst of probe reads around a seek point counts as one move.
     private func repositionForSeek(to offset: Int64) {
-        guard rangeCapable, totalLength > 0, !redirectAll, !pausedForSpace else { return }
+        guard rangeCapable, totalLength > 0, !redirectAll, !pausedForSpace, !startupHold else { return }
         // THIS is a place the viewer went — a jump, not the next stretch of the
         // film. Hanging this off `noteRead` instead recorded an anchor every
         // 256 MB of ordinary watching, so the list filled with the last sixteen
@@ -2628,7 +2801,10 @@ final class MediaCacheServer {
         }
         if covered { return }
         guard Date().timeIntervalSince(lastPreemptAt) > 0.25 else { return }
-        let segment = min(offset + Self.chunkBytes, totalLength)
+        // A small first segment at the target (2 MB, not 16): the reader can
+        // only use bytes contiguous with it, and the rest of the pool tiles
+        // forward from there.
+        let segment = min(offset + Self.frontierChunkBytes, totalLength)
         // Spare capacity first — no reason to take work away if there is any.
         if workers.count(where: { !$0.isIdle }) < parallelLimit,
            let idle = workers.first(where: \.isIdle) {
@@ -2636,6 +2812,7 @@ final class MediaCacheServer {
             requestTrail("SEEK-JUMP -> \(offset) (spare worker)", important: true)
             PlayerProbe.event("cache", "SEEK-JUMP -> \(offset / 1_048_576)MB (spare worker)")
             idle.start(at: offset, endExclusive: segment)
+            idle.seekJumpLabel = "\(offset / 1_048_576)MB"
             return
         }
         guard let victim = workers
@@ -2648,6 +2825,7 @@ final class MediaCacheServer {
             + " -> \(offset / 1_048_576)MB (took a worker)")
         victim.cancelSegment()
         victim.start(at: offset, endExclusive: segment)
+        victim.seekJumpLabel = "\(offset / 1_048_576)MB"
         abandonWorkFarFrom(offset)
     }
 
@@ -2695,7 +2873,7 @@ final class MediaCacheServer {
     /// for minutes. Nothing repositions the pool any more (the old `jump` went
     /// with the demand-driven rework), so this is the only thing that can.
     private func preemptForStarvedReader() {
-        guard rangeCapable, totalLength > 0, !redirectAll, !pausedForSpace else { return }
+        guard rangeCapable, totalLength > 0, !redirectAll, !pausedForSpace, !startupHold else { return }
         // Starving = not one byte on disk at this reader's own offset.
         guard let starved = readOffsets.values
             .filter({ $0 < totalLength && coverageEnd(from: $0) == $0 })
@@ -2821,6 +2999,16 @@ final class MediaCacheServer {
             if best == nil || lead < best!.lead { best = (lead, gap) }
         }
         if let best { return bounded(best.gap) }
+        // REWIND MARGIN before the long run forward. Once the opening burst is
+        // in, fetch the `keepBehindBytes` behind the playing reader before
+        // filling ahead: filling forward to the end of the file first left
+        // "back up thirty seconds" on the network for the whole film.
+        if !bursting {
+            let anchor = liveReadAnchor()
+            if let gap = nextUnclaimedGap(from: max(0, anchor - keepBehindBytes)), gap.start < anchor {
+                return bounded((gap.start, min(gap.end, anchor)))
+            }
+        }
         // Past the lookahead ceiling the background fill stands down — the
         // demand loop above is unaffected, so a reader that seeks out there is
         // still fed at once.
@@ -3668,14 +3856,15 @@ final class MediaCacheServer {
 /// first and anything but a 206 is cancelled before a byte is buffered.
 private final class SideFetcher: NSObject, URLSessionDataDelegate {
     private let span: Int64
-    private let completion: (Data?) -> Void
+    /// The bytes, or nil with the HTTP status when the origin refused.
+    private let completion: (Data?, Int?) -> Void
     private var session: URLSession!
     private var buffer = Data()
     private var finished = false
 
     init(origin: URL, headers: [String: String]? = nil,
          start: Int64, endExclusive: Int64, queue: DispatchQueue,
-         completion: @escaping (Data?) -> Void) {
+         completion: @escaping (Data?, Int?) -> Void) {
         span = endExclusive - start
         self.completion = completion
         super.init()
@@ -3700,9 +3889,9 @@ private final class SideFetcher: NSObject, URLSessionDataDelegate {
     func urlSession(_: URLSession, dataTask _: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard (response as? HTTPURLResponse)?.statusCode == 206 else {
+        guard let status = (response as? HTTPURLResponse)?.statusCode, status == 206 else {
             completionHandler(.cancel)
-            finish(nil)
+            finish(nil, status: (response as? HTTPURLResponse)?.statusCode)
             return
         }
         completionHandler(.allow)
@@ -3733,11 +3922,11 @@ private final class SideFetcher: NSObject, URLSessionDataDelegate {
         session.invalidateAndCancel()
     }
 
-    private func finish(_ data: Data?) {
+    private func finish(_ data: Data?, status: Int? = nil) {
         guard !finished else { return }
         finished = true
         session.invalidateAndCancel()
-        completion(data)
+        completion(data, status)
     }
 }
 
@@ -3761,6 +3950,10 @@ private final class SegmentDownloader: NSObject, URLSessionDataDelegate {
     private var segmentEnd: Int64?
     private var retries = 0
     private var cancelled = false
+    /// Set by the pool right after a seek-jump `start`: the first byte of
+    /// that segment logs its time to first byte. Cleared by every `start`.
+    var seekJumpLabel: String?
+    private var segmentStartedAt = CFAbsoluteTimeGetCurrent()
 
     /// URLSession hands data over in 16-64 KB pieces, and every one of them
     /// used to become a seek, a write, a range merge and a snapshot copy on
@@ -3896,6 +4089,8 @@ private final class SegmentDownloader: NSObject, URLSessionDataDelegate {
         segmentEnd = endExclusive
         requestedOffset = offset
         writeOffset = offset
+        seekJumpLabel = nil
+        segmentStartedAt = CFAbsoluteTimeGetCurrent()
         // The resolved CDN URL once the pool has one (on q, like every call
         // here), so each chunk skips the add-on's resolver hop.
         var request = URLRequest(url: server?.fetchURL ?? origin)
@@ -3959,6 +4154,11 @@ private final class SegmentDownloader: NSObject, URLSessionDataDelegate {
         guard !cancelled, dataTask === task, server != nil else { return }
         buffer.append(data)
         bytesSinceMark += data.count
+        if !hasReceivedBytes, let label = seekJumpLabel {
+            seekJumpLabel = nil
+            let ms = Int((CFAbsoluteTimeGetCurrent() - segmentStartedAt) * 1000)
+            PlayerProbe.event("cache", "seek-jump segment at \(label) first byte \(ms)ms")
+        }
         if !hasReceivedBytes || bytesSinceMark >= Self.progressMarkBytes {
             hasReceivedBytes = true
             progressMarkAt = CFAbsoluteTimeGetCurrent()

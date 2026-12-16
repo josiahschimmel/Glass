@@ -198,7 +198,9 @@ struct PlayerSettings: SettingsModel {
     var reuseWindowHours = 24
     // Player
     var engine: EnginePreference = .auto
-    var hybridCache = true
+    /// Off by default (experimental). Existing installs keep whatever they
+    /// had stored.
+    var hybridCache = false
     var videoScaling: VideoScaling = .normal
     // Content
     var parentalGuide = true

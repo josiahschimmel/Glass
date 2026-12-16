@@ -26,16 +26,19 @@ enum DeepLinks {
         switch host {
         case "meta", "detail", "resume", "play":
             guard let link = TopShelfLink(url: url, bundleID: bundleID), MetaItem.isOnDemandType(link.type) else { return }
-            // Persist the old position before reading progress or changing routes.
-            PlayerPresenter.shared.dismissForDeepLink()
-            router.tab = .home
-            router.popToRoot(.home)
-            let actions = PlayActions(router: router)
-            let meta = MetaItem(id: link.metaID, type: link.type, name: link.title)
-            if host == "meta" || host == "detail" {
-                actions.openDetail(meta)
-            } else {
-                play(link, meta: meta, actions: actions)
+            Task {
+                // Persist the old position before reading progress or changing
+                // routes; a title that is playing leaves through its exit.
+                await PlayerPresenter.shared.dismissForDeepLink()
+                router.tab = .home
+                router.popToRoot(.home)
+                let actions = PlayActions(router: router)
+                let meta = MetaItem(id: link.metaID, type: link.type, name: link.title)
+                if host == "meta" || host == "detail" {
+                    actions.openDetail(meta)
+                } else {
+                    play(link, meta: meta, actions: actions)
+                }
             }
         case "x-callback-url", "callback", "external":
             let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
