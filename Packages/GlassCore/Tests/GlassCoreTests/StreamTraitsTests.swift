@@ -103,7 +103,7 @@ final class StreamTraitsTests: XCTestCase {
 
     func testGradingAndReleaseTagHaveIndependentPriority() {
         let cases: [(String, String?, String?)] = [
-            ("720p 1440p 1080p", "1080p", "1440p"), ("1080p UHD", "2160p", "4K"),
+            ("720p 1440p 1080p", "1080p", "1440p"), ("1080p UHD", "1080p", "1080p"), ("UHD", "2160p", "4K"),
             ("4k", "2160p", "4K"), ("576p", "480p", "576p"), ("SD", "480p", "SD"),
             ("480i", nil, "480i"), ("DVD rip", nil, "480p"), ("", nil, nil)
         ]
@@ -126,5 +126,20 @@ final class StreamTraitsTests: XCTestCase {
         XCTAssertFalse(plain.isDolbyVision)
         XCTAssertFalse(plain.hasAtmos)
         XCTAssertEqual(plain.sourceScore(isLowPower: false), 40)
+    }
+
+    // S2
+    func testExplicit1080pBeatsUHD() {
+        let t = StreamTraits(allText: "Movie.2019.1080p.UHD.BluRay.DDP7.1.HDR.x265", name: nil)
+        XCTAssertEqual(t.resolution, "1080p")
+        XCTAssertEqual(t.resolutionTag, "1080p")
+        let hd = StreamTraits(allText: "Movie 720p UHD BluRay", name: nil)
+        XCTAssertEqual(hd.resolution, "720p")
+    }
+
+    func testUHDAloneAnd2160pStayFourK() {
+        XCTAssertEqual(StreamTraits(allText: "Movie.UHD.BluRay.REMUX.HEVC", name: nil).resolutionTag, "4K")
+        XCTAssertEqual(StreamTraits(allText: "Movie 2160p UHD BluRay", name: nil).resolution, "2160p")
+        XCTAssertEqual(StreamTraits(allText: "Movie 4K 1080p", name: nil).resolutionTag, "4K")
     }
 }

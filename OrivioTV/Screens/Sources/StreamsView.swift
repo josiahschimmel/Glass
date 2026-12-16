@@ -57,7 +57,7 @@ struct StreamsView: View {
         var sig: StreamSignature?
         if case .resume = request.mode { sig = progress.progress(for: titleKey)?.signature }
         return AutoSelect.Context(titleKey: titleKey, autoLink: profiles.active.autoLink, settings: settings,
-                                  resumeSignature: sig)
+                                  resumeSignature: sig, minimumLinkSize: search.minimumLinkSize)
     }
 
     var body: some View {
@@ -280,6 +280,16 @@ struct StreamsView: View {
 
     /// Focus has landed on the first link once (after that the viewer drives).
     @State private var landedOnFirst = false
+    /// The viewer chose "Show Hidden Links" after the filters hid every link (S1).
+    @State private var showHiddenLinks = false
+
+    /// The list's settings: the link filters are off once the viewer asked to see what they hid.
+    private var listSettings: PlayerSettings {
+        guard showHiddenLinks else { return settings }
+        var s = settings
+        s.linkFilters = false
+        return s
+    }
 
     /// Put focus on the first link when the list first has one — the top of
     /// the list. The old check only stepped in when focus looked "adrift" (no
@@ -305,8 +315,9 @@ struct StreamsView: View {
     }
 
     private var list: some View {
-        let snapshot = search.sourceList(settings: settings, selected: addonFilter, addonOrder: addons.addons.map(\.displayName))
+        let snapshot = search.sourceList(settings: listSettings, selected: addonFilter, addonOrder: addons.addons.map(\.displayName))
         let groups = snapshot.groups
+        let hidAll = settings.linkFilters && !showHiddenLinks && snapshot.filtersHidAll
         let firstID = groups.first?.tiers.first?.entries.first?.id
         let addonNames = snapshot.addonNames
         return ScrollView(.vertical, showsIndicators: false) {
@@ -327,6 +338,9 @@ struct StreamsView: View {
                 }
                 if search.isComplete && search.entries.isEmpty {
                     emptyState
+                } else if hidAll {
+                    hiddenLinksRow(count: snapshot.selectedCount)
+                    statusRows
                 } else {
                     ForEach(groups) { g in groupView(g, firstID: firstID) }
                     statusRows
@@ -339,8 +353,32 @@ struct StreamsView: View {
         }
         .scrollClipDisabled()
         .onChange(of: firstID) { _, id in if id != nil { focusFirstLink() } }
+        .onChange(of: hidAll) { _, hid in if hid { focusFirstLink() } }
         .onChange(of: search.isComplete) { _, done in if done { focusFirstLink() } }
-        .onAppear { if firstID != nil { focusFirstLink() } }
+        .onAppear { if firstID != nil || hidAll { focusFirstLink() } }
+    }
+
+    /// Every link was hidden by the Settings filters (the size floor, minimum
+    /// resolution, HDR / Dolby Vision only, AV1, cached only). Without this the
+    /// page was blank with nothing to focus.
+    private func hiddenLinksRow(count: Int) -> some View {
+        Button {
+            landedOnFirst = false
+            showHiddenLinks = true
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Your link filters hide all \(count) link\(count == 1 ? "" : "s")")
+                    .font(.system(size: 30, weight: .semibold))
+                Text("Size, resolution, HDR, AV1 or cached-only filters in Settings → Playback left nothing to show. Select to show the hidden links for this title.")
+                    .textStyle(.caption, color: Palette.textSecondary)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 22)
+            .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
+        }
+        .buttonStyle(SourceRowStyle())
+        .modifier(FirstLinkFocus(isFirst: true, focused: $firstLinkFocused))
     }
 
     private func groupView(_ g: SourceGroup, firstID: String?) -> some View {

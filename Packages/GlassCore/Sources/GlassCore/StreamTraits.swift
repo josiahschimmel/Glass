@@ -40,7 +40,11 @@ public struct StreamTraits: Hashable, Sendable {
         static let bluRay = compile(#"(blu-?ray|bdrip|brrip)"#)
         static let webDL = compile(#"web-?dl"#)
         static let webRip = compile(#"web-?rip"#)
-        static let uhd = compile(#"(2160p|\b4k\b|\buhd\b)"#)
+        static let uhd = compile(#"(2160p|\b4k\b)"#)
+        /// "UHD" alone is weaker than an explicit resolution: "1080p.UHD.BluRay"
+        /// is a 1080p encode of a UHD disc.
+        static let uhdWord = compile(#"\buhd\b"#)
+        static let explicitHD = compile(#"(?<![0-9])(1080p|1080i|720p)\b"#)
         static let fhd = compile(#"\bfhd\b"#)
         static let lowResolution = compile(#"(480p|576p|\bsd\b)"#)
         static let dvd = compile(#"\b(dvd ?rip|dvd5|dvd9|dvd)\b"#)
@@ -86,7 +90,7 @@ public struct StreamTraits: Hashable, Sendable {
             regex.firstMatch(in: nameLower, range: nameRange) != nil
         }
 
-        if matches(Pattern.uhd) {
+        if matches(Pattern.uhd) || (matches(Pattern.uhdWord) && !matches(Pattern.explicitHD)) {
             resolution = "2160p"
             resolutionTag = "4K"
         } else {
@@ -211,9 +215,12 @@ extension StreamTraits {
     }
 
     /// Keep untagged releases when a minimum resolution is configured.
+    /// `minimumSizeBytes` comes from `LinkSizeFloor` (runtime-scaled); the
+    /// default is the old flat 250 MB, which hid real 20–25 minute episodes.
     public func passesLinkFilters(isTorrent: Bool, minimumResolution: String?, hideAV1: Bool,
-                                  hdrOnly: Bool, dolbyVisionOnly: Bool, cachedOnly: Bool) -> Bool {
-        if let sizeBytes, sizeBytes > 0, sizeBytes < 250 * 1_048_576 { return false }
+                                  hdrOnly: Bool, dolbyVisionOnly: Bool, cachedOnly: Bool,
+                                  minimumSizeBytes: Int64 = LinkSizeFloor.defaultBytes) -> Bool {
+        if let sizeBytes, sizeBytes > 0, sizeBytes < minimumSizeBytes { return false }
         if let minimumResolution, let resolution,
            Self.resolutionValue(resolution) < Self.resolutionValue(minimumResolution) { return false }
         if hideAV1 && isAV1 { return false }
@@ -280,5 +287,51 @@ extension SourceRanking where Entry: Identifiable {
             groups[group].append(entry)
         }
         return groups.flatMap { ordered($0) }
+    }
+}
+
+/// The smallest file the link filters keep. A flat 250 MB hid real 20–25
+/// minute episodes, and with every link hidden Sources was blank. The floor
+/// now follows the runtime: about 2 MB a minute, never under 40 MB, never
+/// over the old 250 MB.
+public enum LinkSizeFloor {
+    public static let defaultBytes: Int64 = 250 * 1_048_576
+    static let bytesPerMinute: Int64 = 2 * 1_048_576
+    static let lowestBytes: Int64 = 40 * 1_048_576
+    /// An episode whose runtime is unknown: short shows are common, and a
+    /// sample file is still far smaller.
+    static let unknownEpisodeBytes: Int64 = 50 * 1_048_576
+
+    public static func minimumBytes(runtimeMinutes: Int?, isEpisode: Bool) -> Int64 {
+        if let runtimeMinutes, runtimeMinutes > 0 {
+            return min(defaultBytes, max(lowestBytes, Int64(runtimeMinutes) * bytesPerMinute))
+        }
+        return isEpisode ? unknownEpisodeBytes : defaultBytes
+    }
+
+    /// Minutes from add-on runtime text: "45 min", "2h 10min", "1h", "1 h 5 m", "120".
+    public static func runtimeMinutes(_ text: String?) -> Int? {
+        guard let text = text?.lowercased(), !text.isEmpty else { return nil }
+        var total = 0
+        var number = ""
+        var sawUnit = false
+        var chars = Array(text)
+        chars.append(" ")
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c.isNumber {
+                number.append(c)
+            } else if c == "h", let n = Int(number) {
+                total += n * 60; number = ""; sawUnit = true
+            } else if c == "m", let n = Int(number) {
+                total += n; number = ""; sawUnit = true
+            } else if c != " " && !number.isEmpty {
+                number = ""
+            }
+            i += 1
+        }
+        if !sawUnit, let n = Int(text.trimmingCharacters(in: .whitespaces)) { total = n }
+        return total > 0 ? total : nil
     }
 }
