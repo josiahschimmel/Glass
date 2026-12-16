@@ -318,6 +318,8 @@ private struct AudioFormatOverlay: View {
     @State private var hasShownTrueHDAtmos = false
     private static let onScreen: Duration = .seconds(15)
     private static let textSize: CGFloat = 50
+    /// The logo is sized to the badge text's cap height.
+    private static let capHeight = UIFont.systemFont(ofSize: textSize, weight: .semibold).capHeight
 
     var body: some View {
         content
@@ -350,11 +352,34 @@ private struct AudioFormatOverlay: View {
         if badge.isAtmos {
             HStack(spacing: 20) {
                 Text(badge.codecText)
-                AtmosMark(height: Self.textSize * 0.72)
+                AtmosLogo(height: Self.capHeight)
                 if let layout = badge.layoutText { Text("· " + layout) }
             }
         } else {
             Text(badge.text)
+        }
+    }
+}
+
+/// The Atmos logo on the badge: the "DolbyAtmosLogo" image from the asset
+/// catalog when the app has one (a single-colour vector, rendered as a white
+/// template, aspect ratio kept), otherwise Glass's own `AtmosMark`.
+private struct AtmosLogo: View {
+    let height: CGFloat
+    private static let assetName = "DolbyAtmosLogo"
+    private static let hasAsset = UIImage(named: assetName) != nil
+
+    var body: some View {
+        if Self.hasAsset {
+            Image(Self.assetName)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(height: height)
+                .foregroundStyle(.white)
+                .accessibilityHidden(true)
+        } else {
+            AtmosMark(height: height)
         }
     }
 }
