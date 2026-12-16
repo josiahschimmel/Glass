@@ -808,8 +808,10 @@ final class PlayerViewModel: ObservableObject {
                            channels: track.channels, isDefault: track.isDefault)
         }
         // The engine already opened on one of these (preferredAudioLanguages):
-        // keep it. Switching here is a full 1.2-1.4 s reload.
-        if AudioAtOpen.keepsEnginePick(selected: e.selectedAudio?.id, acceptable: pool.map(\.id)) {
+        // keep it unless a better codec tier sits in the same pool (AC-3 opened
+        // over a DD+ Atmos track). Switching is a full 1.2-1.4 s reload.
+        if AudioAtOpen.keepsEnginePick(selected: e.selectedAudio, pool: pool, id: { (t: EngineTrack) -> String in t.id },
+                                       rank: rank) {
             if !keptEngineAudio, let current = e.selectedAudio {
                 keptEngineAudio = true
                 decisions.log("audio", current.displayName, "opened on it — no reload")

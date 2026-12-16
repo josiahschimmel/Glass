@@ -1,7 +1,9 @@
 /// Compare candidates within the user's selected language. Track metadata
 /// guides selection, while live renderer telemetry drives the playback badge.
 public struct AudioTrackRank: Comparable, Sendable {
-    private let tier: Int
+    /// Codec tier: TrueHD Atmos 4, E-AC-3 Atmos 3, TrueHD 2, E-AC-3 1, else 0.
+    /// Internal so `AudioAtOpen` can compare tiers without the tie-breaks.
+    let tier: Int
     private let tieBreak: Int
     fileprivate var isTrueHDAtmos: Bool { tier == 4 }
 

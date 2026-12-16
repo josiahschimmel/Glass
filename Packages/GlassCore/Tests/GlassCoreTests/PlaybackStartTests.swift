@@ -102,8 +102,59 @@ final class AudioAtOpenTests: XCTestCase {
     }
 
     func testEnginePickInTheAcceptablePoolIsKept() {
-        XCTAssertTrue(AudioAtOpen.keepsEnginePick(selected: "a2", acceptable: ["a1", "a2"]))
-        XCTAssertFalse(AudioAtOpen.keepsEnginePick(selected: "a3", acceptable: ["a1", "a2"]))
-        XCTAssertFalse(AudioAtOpen.keepsEnginePick(selected: nil as String?, acceptable: ["a1"]))
+        let a1 = Track(id: "a1", codec: "eac3", atmos: false, channels: 6)
+        let a2 = Track(id: "a2", codec: "eac3", atmos: false, channels: 6)
+        let a3 = Track(id: "a3", codec: "eac3", atmos: false, channels: 6)
+        XCTAssertTrue(keeps(a2, in: [a1, a2]))
+        XCTAssertFalse(keeps(a3, in: [a1, a2]), "not in the language pool")
+        XCTAssertFalse(keeps(nil, in: [a1]))
+    }
+
+    // MARK: - Within-language Atmos (item 4)
+
+    struct Track: Equatable {
+        var id: String
+        var codec: String
+        var atmos: Bool
+        var channels: Int
+        var isDefault = false
+    }
+
+    private func rank(_ t: Track) -> AudioTrackRank {
+        AudioTrackRank(codec: t.codec, isAtmos: t.atmos, channels: t.channels, isDefault: t.isDefault)
+    }
+
+    private func keeps(_ selected: Track?, in pool: [Track]) -> Bool {
+        AudioAtOpen.keepsEnginePick(selected: selected, pool: pool, id: { $0.id }, rank: rank)
+    }
+
+    func testAC3FirstUpgradesToDDPlusAtmos() {
+        let ac3 = Track(id: "a1", codec: "ac3", atmos: false, channels: 6, isDefault: true)
+        let ddpAtmos = Track(id: "a2", codec: "eac3", atmos: true, channels: 6)
+        XCTAssertFalse(keeps(ac3, in: [ac3, ddpAtmos]), "the engine opened on AC-3: upgrade")
+        var selection = AudioTrackSelection()
+        XCTAssertEqual(selection.pick(from: [ac3, ddpAtmos], rank: rank), ddpAtmos)
+    }
+
+    func testTrueHDAtmosPickIsKept() {
+        let truehd = Track(id: "a1", codec: "truehd", atmos: true, channels: 8)
+        let ddpAtmos = Track(id: "a2", codec: "eac3", atmos: true, channels: 6)
+        let ac3 = Track(id: "a3", codec: "ac3", atmos: false, channels: 6)
+        XCTAssertTrue(keeps(truehd, in: [truehd, ddpAtmos, ac3]))
+    }
+
+    func testSameCodecDifferentChannelsIsKept() {
+        let ddp51 = Track(id: "a1", codec: "eac3", atmos: false, channels: 6)
+        let ddp71 = Track(id: "a2", codec: "eac3", atmos: false, channels: 8, isDefault: true)
+        XCTAssertTrue(keeps(ddp51, in: [ddp51, ddp71]), "tier only, not channel tie-breaks")
+    }
+
+    func testAManualPickIsNeverOverridden() {
+        let ac3 = Track(id: "a1", codec: "ac3", atmos: false, channels: 6)
+        let ddpAtmos = Track(id: "a2", codec: "eac3", atmos: true, channels: 6)
+        XCTAssertFalse(keeps(ac3, in: [ac3, ddpAtmos]))
+        var selection = AudioTrackSelection()
+        selection.didSelectManually()
+        XCTAssertNil(selection.pick(from: [ac3, ddpAtmos], rank: rank), "the policy finds nothing to select")
     }
 }
