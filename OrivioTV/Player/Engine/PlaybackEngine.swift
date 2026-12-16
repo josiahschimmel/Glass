@@ -156,7 +156,7 @@ protocol PlaybackEngine: AnyObject {
     /// Seconds; positive = voices later.
     var audioDelay: Double { get set }
     var downloadedBytes: Int64 { get }
-    /// First bytes of the current open, for the 8 s no-bytes failover.
+    /// First bytes of the current open, for the 12 s no-bytes failover.
     var sourceBytes: SourceByteState { get }
     /// Bridge for Picture in Picture on the native engine.
     var avPlayerLayer: AVPlayerLayer? { get }

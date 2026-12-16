@@ -35,6 +35,67 @@ extension PlayerViewModel {
         }
     }
 
+    /// The next episode's search starts ahead of Up Next (two minutes before
+    /// its trigger, never before 85 % of the episode), and when it completes
+    /// its top link is resolved and warmed, so the advance opens on bytes that
+    /// are already here.
+    func checkNextPrefetch(_ t: Double) {
+        guard firstFrameShown, duration > 60, let next = nextVideo, next.id != nextPrefetchVideoID,
+              !upNextCancelled, !isSwitchingSource, !pickingNextSource else { return }
+        let trigger = creditsStart ?? (duration - Double(settings.value.upNextSecondsBeforeEnd))
+        guard let start = PrewarmPolicy.searchStart(trigger: trigger, duration: duration),
+              t >= start, t < duration - 0.5 else { return }
+        nextPrefetchVideoID = next.id
+        let search = searchForNext(next)
+        prewarmTask?.cancel()
+        prewarmTask = Task { [weak self, weak search] in
+            while let search, !search.isComplete {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if Task.isCancelled { return }
+            }
+            guard let self, let search, !Task.isCancelled, self.isActive,
+                  self.nextSourceSearch === search, self.nextVideo?.id == next.id else { return }
+            await self.prewarm(next, from: search)
+        }
+    }
+
+    private func prewarm(_ next: MetaVideo, from search: StreamSearch) async {
+        guard let top = rankNextCandidates(search.entries).first else { return }
+        let candidate = PrewarmPolicy.Candidate(
+            isCached: top.traits.isCached, isMarkedUncached: top.traits.isMarkedUncached,
+            isExternal: top.stream.isExternal, isRejected: RejectedLinks.isRejected(top.rejectionKey, title: next.id))
+        guard PrewarmPolicy.shouldPrewarm(candidate, hybridCache: settings.value.hybridCache) else {
+            PlayerProbe.event("prewarm", "retained=0 declined=\(settings.value.hybridCache ? "hybrid cache on" : "top link not cached")")
+            return
+        }
+        let resolved: ResolvedStream
+        do {
+            resolved = try await StreamResolver.resolve(top, video: next, timeout: 15)
+        } catch {
+            PlayerProbe.event("prewarm", "retained=0 declined=resolve failed")
+            return
+        }
+        guard !Task.isCancelled, isActive, nextVideo?.id == next.id else { return }
+        prewarmedNext = PrewarmedNext(videoID: next.id, entryID: top.id, resolved: resolved)
+        let url = resolved.url, headers = resolved.headers
+        let secrets = [top.stream.url, url.absoluteString].compactMap { $0 }.flatMap { LogSecrets.fragments(of: $0) }
+        let warm = Task.detached(priority: .utility) {
+            await AetherPlaybackEngine.prewarm(url: url, headers: headers, secrets: secrets)
+        }
+        let report = await withTaskCancellationHandler {
+            await warm.value
+        } onCancel: {
+            warm.cancel()
+        }
+        PlayerProbe.event("prewarm", "retained=\(report.retainedBytes) declined=\(report.declined ?? "-")")
+    }
+
+    func cancelPrewarm() {
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        prewarmedNext = nil
+    }
+
     /// Appears at the credits chapter or **Show Up Next** seconds before the end.
     func checkUpNextTrigger(_ t: Double) {
         guard firstFrameShown, duration > 60, nextVideo != nil, !upNextCancelled, !isSwitchingSource,
@@ -154,9 +215,16 @@ extension PlayerViewModel {
                 if i > 0 { try? await Task.sleep(nanoseconds: UInt64(i) * 500_000_000) }
                 guard transitions.isCurrent(token) else { return }
                 trace?.mark("resolve started")
-                let result = try? await StreamResolver.resolve(c, video: next, timeout: 25) { [weak self] status in
-                    guard let self, self.transitions.isCurrent(token) else { return }
-                    self.loadingStatus = status
+                let result: ResolvedStream?
+                if let warm = prewarmedNext, warm.videoID == next.id, warm.entryID == c.id {
+                    // The warm is keyed by this exact URL and these headers.
+                    result = warm.resolved
+                    trace?.mark("resolve reused (prewarmed)")
+                } else {
+                    result = try? await StreamResolver.resolve(c, video: next, timeout: 25) { [weak self] status in
+                        guard let self, self.transitions.isCurrent(token) else { return }
+                        self.loadingStatus = status
+                    }
                 }
                 guard transitions.isCurrent(token) else { return }
                 guard let resolved = result else { trace?.mark("resolve failed"); continue }
@@ -180,16 +248,33 @@ extension PlayerViewModel {
             let bounded = pool.filter { allowed.contains($0.sourceAddonName) }
             if !bounded.isEmpty { pool = bounded }
         }
+        // The same Settings link filters as every other pick, with the size
+        // floor scaled to the next episode's runtime (and 1440p graded as
+        // its own tier by the filters and the ranking).
+        if settings.value.linkFilters {
+            let minutes = nextVideo?.runtime ?? LinkSizeFloor.runtimeMinutes(meta.runtime)
+            pool = SourceFilters.apply(pool, settings: settings.value,
+                                       minimumSize: LinkSizeFloor.minimumBytes(runtimeMinutes: minutes, isEpisode: true))
+        }
         let ranked = settings.value.sourceRanking.ordered(pool)
-        guard settings.value.keepSameSourceForNext else { return ranked }
-        let group = entry.stream.behaviorHints?.bingeGroup
-        let sameGroup = group.map { g in ranked.filter { $0.stream.behaviorHints?.bingeGroup == g } } ?? []
-        let sameAddon = ranked.filter { $0.sourceAddonName == entry.sourceAddonName && !sameGroup.contains($0) }
-        let rest = ranked.filter { !sameGroup.contains($0) && !sameAddon.contains($0) }
-        return sameGroup + sameAddon + rest
+        let ordered: [StreamEntry]
+        if settings.value.keepSameSourceForNext {
+            let group = entry.stream.behaviorHints?.bingeGroup
+            let sameGroup = group.map { g in ranked.filter { $0.stream.behaviorHints?.bingeGroup == g } } ?? []
+            let sameAddon = ranked.filter { $0.sourceAddonName == entry.sourceAddonName && !sameGroup.contains($0) }
+            let rest = ranked.filter { !sameGroup.contains($0) && !sameAddon.contains($0) }
+            ordered = sameGroup + sameAddon + rest
+        } else {
+            ordered = ranked
+        }
+        // Uncached last, as in failover: a torrent without a cache hit, or a
+        // link the add-on marks as downloading (⏳ / "[RD download]").
+        let uncached: (StreamEntry) -> Bool = { $0.traits.isUncached(isTorrent: $0.stream.isTorrent) }
+        return ordered.filter { !uncached($0) } + ordered.filter(uncached)
     }
 
     private func advance(to next: MetaVideo, entry e: StreamEntry, entries: [StreamEntry], resolved: ResolvedStream, trace: PlaybackTrace?) {
+        prewarmedNext = nil
         if request.shuffle { shuffleOrder.removeAll { $0 == next.id } }
         setNowPlaying(video: next, entry: e, entries: entries, url: resolved.url, headers: resolved.headers)
         let resume = AppStores.shared.progress.progress(for: next.id).flatMap { $0.isResumable ? $0.position : nil }
@@ -290,7 +375,7 @@ extension PlayerViewModel {
             switch edge {
             case .leading, .trailing:
                 let amount = Double(settings.value.skipAmount) * (edge == .leading ? -1 : 1)
-                nudge(amount, debounce: 0.65, hud: overlay == .none)
+                skipPress(amount, hud: overlay == .none)
             case .top:
                 if overlay == .none {
                     if showsSkipIntro { requestedFocus = .skipIntro } else { raiseTransport() }
@@ -398,6 +483,7 @@ extension PlayerViewModel {
     }
 
     func cancelNextSearch() {
+        cancelPrewarm()
         nextSourceSearch?.onEntries = nil
         nextSourceSearch?.cancel()
         nextSourceSearch = nil

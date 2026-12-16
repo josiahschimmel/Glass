@@ -167,10 +167,19 @@ public enum AudioAtOpen {
     }
 
     /// After the load: the engine's own pick stands when it is one of the
-    /// acceptable tracks (the language the policy would choose from). A
-    /// `select(audio:)` is a full reload of 1.2–1.4 s.
-    public static func keepsEnginePick<ID: Equatable>(selected: ID?, acceptable: [ID]) -> Bool {
+    /// acceptable tracks (the language the policy would choose from) AND no
+    /// track there has a better codec tier (`AudioTrackRank`: TrueHD Atmos >
+    /// E-AC-3 Atmos > TrueHD > E-AC-3 > other). Channel counts and the default
+    /// flag don't count: a 5.1 vs 7.1 of the same codec isn't worth a 1.2–1.4 s
+    /// `select(audio:)` reload, but AC-3 over a DD+ Atmos track in the same
+    /// language is. Otherwise `AudioTrackSelection` picks the best (and never
+    /// overrides a manual choice).
+    public static func keepsEnginePick<Track, ID: Equatable>(selected: Track?, pool: [Track], id: (Track) -> ID,
+                                                             rank: (Track) -> AudioTrackRank) -> Bool {
         guard let selected else { return false }
-        return acceptable.contains(selected)
+        let selectedID = id(selected)
+        guard pool.contains(where: { id($0) == selectedID }) else { return false }
+        let bestTier = pool.map { rank($0).tier }.max() ?? 0
+        return rank(selected).tier >= bestTier
     }
 }

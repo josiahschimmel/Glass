@@ -74,19 +74,44 @@ enum TraktSync {
         }
         guard !PlayerPresenter.shared.hasPlayback else { return }
         let (shows, _) = try await TraktService.request("/sync/watched/shows")
+        // Trakt's numbers (TMDB's) go through the show's episode map: a row
+        // lands in `tt…:S:E` only for the episode it certainly is.
+        var unmappedIDs: Set<String> = []
         for s in shows as? [[String: Any]] ?? [] {
             let show = s["show"] as? [String: Any]
             guard let id = ids(show) else { continue }
+            var episodes: [(season: Int, episode: Int, watchedAt: Date)] = []
             for season in s["seasons"] as? [[String: Any]] ?? [] {
                 guard let sn = season["number"] as? Int, sn > 0 else { continue }
                 for ep in season["episodes"] as? [[String: Any]] ?? [] {
                     guard let en = ep["number"] as? Int else { continue }
-                    remote.append(WatchedItem(id: "\(id):\(sn):\(en)", metaID: id, type: "series", season: sn, episode: en,
-                                              watchedAt: date(ep["last_watched_at"]), name: show?["title"] as? String))
+                    episodes.append((sn, en, date(ep["last_watched_at"])))
                 }
             }
+            var map: TrackerEpisodeMap?
+            if id.hasPrefix("tt") {
+                map = await TraktEpisodeMaps.map(show: id, needing: episodes.map { ($0.season, $0.episode) })
+            }
+            guard !PlayerPresenter.shared.hasPlayback else { return }
+            for ep in episodes {
+                let traktID = "\(id):\(ep.season):\(ep.episode)"
+                var videoID = traktID
+                if id.hasPrefix("tt") {
+                    guard let map, map.covers(season: ep.season, episode: ep.episode) else {
+                        // No map (fetch failed): no row, but the push below
+                        // still treats Trakt as having it, as before.
+                        unmappedIDs.insert(traktID)
+                        continue
+                    }
+                    guard let mapped = map.videoID(show: id, season: ep.season, episode: ep.episode) else { continue }
+                    videoID = mapped
+                }
+                guard let numbers = TraktEpisodeMaps.numbers(of: videoID) else { continue }
+                remote.append(WatchedItem(id: videoID, metaID: id, type: "series", season: numbers.season, episode: numbers.episode,
+                                          watchedAt: ep.watchedAt, name: show?["title"] as? String))
+            }
         }
-        let remoteIDs = Set(remote.map(\.id))
+        let remoteIDs = Set(remote.map(\.id)).union(unmappedIDs)
         watched.mergeFromTracker(remote)
 
         // Push local marks Trakt doesn't have (imdb ids only), each once (T2):
@@ -100,6 +125,7 @@ enum TraktSync {
                                                 remoteIDs: remoteIDs, sent: sent).map(\.id))
         let missing = candidates.filter { due.contains($0.id) }
         var posted: [TraktHistoryLedger.Mark] = []
+        var sending: [WatchedItem] = []
         defer {
             // Only what Trakt accepted is remembered: a failed POST throws
             // before `posted` is filled, so those marks go again next pass.
@@ -113,17 +139,23 @@ enum TraktSync {
             var showMap: [String: [Int: [[String: Any]]]] = [:]
             for w in missing {
                 let at = iso.string(from: w.watchedAt)
-                if let s = w.season, let e = w.episode {
-                    showMap[w.metaID, default: [:]][s, default: []].append(["number": e, "watched_at": at])
+                if w.season != nil, w.episode != nil {
+                    // In Trakt's numbers; an episode the map can't place isn't sent.
+                    guard let n = TraktEpisodeMaps.traktNumbers(show: w.metaID, videoID: w.id,
+                                                                fallback: (w.season, w.episode)) else { continue }
+                    showMap[w.metaID, default: [:]][n.season, default: []].append(["number": n.episode, "watched_at": at])
                 } else {
                     movieBody.append(["ids": ["imdb": w.metaID], "watched_at": at])
                 }
+                sending.append(w)
             }
             let showBody: [[String: Any]] = showMap.map { id, seasons in
                 ["ids": ["imdb": id], "seasons": seasons.map { ["number": $0.key, "episodes": $0.value] }]
             }
-            try await TraktService.request("/sync/history", method: "POST", body: ["movies": movieBody, "shows": showBody])
-            posted = missing.map { TraktHistoryLedger.Mark(id: $0.id, watchedAt: $0.watchedAt) }
+            if !sending.isEmpty {
+                try await TraktService.request("/sync/history", method: "POST", body: ["movies": movieBody, "shows": showBody])
+                posted = sending.map { TraktHistoryLedger.Mark(id: $0.id, watchedAt: $0.watchedAt) }
+            }
         }
         // Removals made here.
         let removed = watched.removed.ids.keys.filter { remoteIDs.contains($0) }
@@ -133,7 +165,9 @@ enum TraktSync {
             for id in removed {
                 let parts = id.split(separator: ":").map(String.init)
                 if parts.count >= 3, let s = Int(parts[parts.count - 2]), let e = Int(parts[parts.count - 1]) {
-                    showMap[parts.dropLast(2).joined(separator: ":"), default: [:]][s, default: []].append(["number": e])
+                    let show = parts.dropLast(2).joined(separator: ":")
+                    guard let n = TraktEpisodeMaps.traktNumbers(show: show, videoID: id, fallback: (s, e)) else { continue }
+                    showMap[show, default: [:]][n.season, default: []].append(["number": n.episode])
                 } else {
                     movies.append(["ids": ["imdb": id]])
                 }
@@ -163,9 +197,19 @@ enum TraktSync {
                                           background: id.hasPrefix("tt") ? TraktService.backdropURL(imdb: id) : nil))
             } else {
                 let show = item["show"] as? [String: Any], ep = item["episode"] as? [String: Any]
-                guard let id = ids(show), let s = ep?["season"] as? Int, let e = ep?["number"] as? Int else { continue }
+                guard let id = ids(show), let ts = ep?["season"] as? Int, let te = ep?["number"] as? Int else { continue }
+                // Trakt's numbers through the show's episode map (see history).
+                var videoID = "\(id):\(ts):\(te)"
+                if id.hasPrefix("tt") {
+                    let map = await TraktEpisodeMaps.map(show: id, needing: [(ts, te)])
+                    guard !PlayerPresenter.shared.hasPlayback else { return }
+                    guard let mapped = map?.videoID(show: id, season: ts, episode: te) else { continue }
+                    videoID = mapped
+                }
+                guard let numbers = TraktEpisodeMaps.numbers(of: videoID) else { continue }
+                let s = numbers.season, e = numbers.episode
                 let dur = Double((ep?["runtime"] as? Int ?? show?["runtime"] as? Int ?? 45) * 60)
-                rows.append(WatchProgress(id: "\(id):\(s):\(e)", metaID: id, type: "series", videoID: "\(id):\(s):\(e)", season: s, episode: e,
+                rows.append(WatchProgress(id: videoID, metaID: id, type: "series", videoID: videoID, season: s, episode: e,
                                           position: dur * pct, duration: dur, updatedAt: at, name: show?["title"] as? String ?? "",
                                           poster: id.hasPrefix("tt") ? TraktService.posterURL(imdb: id) : nil,
                                           background: id.hasPrefix("tt") ? TraktService.backdropURL(imdb: id) : nil,
@@ -281,5 +325,88 @@ enum TraktLedgers {
         for base in [history, watchlist, ratings] {
             Persistence.set(nil, forKey: Persistence.key(base, profile: profile))
         }
+    }
+}
+
+// MARK: - Episode numbering
+
+/// Trakt numbers episodes like TMDB; the meta add-on may not (a double
+/// episode it splits shifts every number after it). Watched and playback rows
+/// go through each show's `TrackerEpisodeMap`, so a Trakt number never lands
+/// in `tt…:S:E` unless the episode is certainly that one (EpisodeNumbering's
+/// date and title rule; unsure stays unmapped). Maps are kept for a week and
+/// rebuilt when a newer episode shows up.
+@MainActor
+enum TraktEpisodeMaps {
+    private static let storeKey = "trakt.episodeMaps.v1"
+    private static var maps: [String: TrackerEpisodeMap] = load()
+
+    /// A map for the show covering `needed`, rebuilt when the stored one is a
+    /// week old or misses one. nil when none can be built (then the stored
+    /// one, if any, still answers for what it covers).
+    static func map(show: String, needing needed: [(Int, Int)]) async -> TrackerEpisodeMap? {
+        let now = Date()
+        if let stored = maps[show], stored.isFresh(now: now),
+           needed.allSatisfy({ stored.covers(season: $0.0, episode: $0.1) }) {
+            return stored
+        }
+        guard let built = await build(show: show, now: now) else { return maps[show] }
+        maps[show] = built
+        save()
+        return built
+    }
+
+    /// Trakt's numbers for a local episode id: the stored map's, or the id's
+    /// own when the show has no map (as before). nil when the map can't place it.
+    static func traktNumbers(show: String, videoID: String,
+                             fallback: (Int?, Int?)) -> (season: Int, episode: Int)? {
+        if show.hasPrefix("tt"), let map = maps[show] {
+            return map.trackerNumbers(show: show, videoID: videoID)
+        }
+        guard let s = fallback.0, let e = fallback.1 else { return nil }
+        return (s, e)
+    }
+
+    /// Season and episode from an id ending in `:S:E`.
+    static func numbers(of videoID: String) -> (season: Int, episode: Int)? {
+        let parts = videoID.split(separator: ":")
+        guard parts.count >= 3, let s = Int(parts[parts.count - 2]), let e = Int(parts[parts.count - 1]) else { return nil }
+        return (s, e)
+    }
+
+    private static func build(show: String, now: Date) async -> TrackerEpisodeMap? {
+        guard let (obj, _) = try? await TraktService.request("/shows/\(show)/seasons?extended=full,episodes") else { return nil }
+        var tracker: [EpisodeNumbering.Episode] = []
+        for season in obj as? [[String: Any]] ?? [] {
+            for ep in season["episodes"] as? [[String: Any]] ?? [] {
+                guard let s = ep["season"] as? Int, let e = ep["number"] as? Int, s > 0 else { continue }
+                tracker.append(.init(id: "\(s):\(e)", season: s, episode: e,
+                                     released: airDate(ep["first_aired"]), title: ep["title"] as? String ?? ""))
+            }
+        }
+        guard !tracker.isEmpty else { return nil }
+        let full = await MetaService.fetch(MetaItem(id: show, type: "series", name: ""))
+        let meta = full.videos.map { (v: MetaVideo) -> EpisodeNumbering.Episode in
+            EpisodeNumbering.Episode(id: v.id, season: v.season, episode: v.episode, released: v.released, title: v.title)
+        }
+        guard !meta.isEmpty else { return nil }
+        return TrackerEpisodeMap(show: show, tracker: tracker, meta: meta, now: now)
+    }
+
+    private static func airDate(_ value: Any?) -> Date? {
+        guard let text = value as? String else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: text) ?? DateParsing.isoNoFraction.date(from: text)
+    }
+
+    private static func load() -> [String: TrackerEpisodeMap] {
+        guard let data = UserDefaults.standard.data(forKey: storeKey),
+              let maps = try? JSONDecoder().decode([String: TrackerEpisodeMap].self, from: data) else { return [:] }
+        return maps
+    }
+
+    private static func save() {
+        if let data = try? JSONEncoder().encode(maps) { UserDefaults.standard.set(data, forKey: storeKey) }
     }
 }

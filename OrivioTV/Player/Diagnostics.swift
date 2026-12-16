@@ -283,3 +283,32 @@ private final class ColorProbeServer: @unchecked Sendable {
         if !discard { didFlush() }
     }
 }
+
+/// Whether the device has a usable network path. While it doesn't, the stall
+/// and no-bytes watchdogs wait instead of failing over: with the network
+/// down every link fails, and failing over just burns through them.
+final class NetworkPathWatch: @unchecked Sendable {
+    static let shared = NetworkPathWatch()
+    private let monitor = NWPathMonitor()
+    private let lock = NSLock()
+    private var satisfied = true
+
+    var isSatisfied: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return satisfied
+    }
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let ok = path.status == .satisfied
+            self.lock.lock()
+            let changed = self.satisfied != ok
+            self.satisfied = ok
+            self.lock.unlock()
+            if changed { PlayerProbe.event("network", ok ? "path satisfied" : "path unsatisfied") }
+        }
+        monitor.start(queue: DispatchQueue(label: "glass.network-path", qos: .utility))
+    }
+}

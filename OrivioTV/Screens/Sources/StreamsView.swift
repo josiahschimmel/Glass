@@ -14,6 +14,8 @@ struct StreamsView: View {
     @EnvironmentObject private var addons: AddonManager
     @EnvironmentObject private var presenter: PlayerPresenter
     @EnvironmentObject private var badgeStore: StreamBadgeStore
+    /// A route change (AirPods on, the Arc back) re-ranks the open list.
+    @ObservedObject private var audioSetup = AudioSetup.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pageWidth) private var pageWidth
     @Environment(\.railBleed) private var bleed

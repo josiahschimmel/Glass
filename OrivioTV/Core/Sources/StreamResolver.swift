@@ -6,6 +6,13 @@ struct ResolvedStream {
     var headers: [String: String]
 }
 
+/// The next episode's link as resolved for its prewarm (`PlayerViewModel.prewarm`).
+struct PrewarmedNext {
+    let videoID: String
+    let entryID: String
+    let resolved: ResolvedStream
+}
+
 @MainActor
 enum StreamResolver {
     /// - Parameter onStatus: progress text for overlays ("Resolving via Real-Debrid").

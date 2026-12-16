@@ -164,6 +164,22 @@ public enum EpisodeNumbering {
     /// True for ids made of a TMDB show id and TMDB numbering.
     public static func isTMDBNumbered(_ videoID: String) -> Bool { videoID.hasPrefix("tmdb:") }
 
+    /// Each meta video id paired with the TMDB-numbered episode (TMDB, or
+    /// Trakt, which numbers like TMDB) it certainly is: `metaVideoID`'s rule,
+    /// and a TMDB-numbered meta video pairs by its numbers. A meta id that
+    /// two episodes claim pairs with neither. Keys are meta video ids, values
+    /// the TMDB-side `Episode.id`s.
+    public static func pairs(tmdb: [Episode], meta: [Episode]) -> [String: String] {
+        var claims: [String: [String]] = [:]
+        for t in tmdb {
+            let direct = meta.first { isTMDBNumbered($0.id) && $0.season == t.season && $0.episode == t.episode }
+            if let hit = direct?.id ?? metaVideoID(for: t, in: meta) {
+                claims[hit, default: []].append(t.id)
+            }
+        }
+        return claims.compactMapValues { $0.count == 1 ? $0[0] : nil }
+    }
+
     static func normalizedTitle(_ title: String) -> String {
         let kept = title.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
         return String(String.UnicodeScalarView(kept))
@@ -178,5 +194,64 @@ public enum EpisodeNumbering {
     /// which can fall on the next day.
     private static func sameDate(_ a: Date, _ b: Date) -> Bool {
         abs(a.timeIntervalSince(b)) <= 36 * 3600
+    }
+}
+
+/// One show's Trakt episode numbers mapped to the meta add-on's video ids
+/// (`EpisodeNumbering.pairs`), kept between syncs. Only the episodes whose id
+/// is not simply `show:S:E` are stored, so a show that numbers like the meta
+/// add-on costs a few bytes.
+public struct TrackerEpisodeMap: Codable, Equatable, Sendable {
+    public static let maxAge: TimeInterval = 7 * 24 * 3600
+
+    public var savedAt: Date
+    /// Season → highest Trakt episode number that was looked at.
+    public var covered: [Int: Int]
+    /// "S:E" → meta video id, or "" when the match isn't certain.
+    public var exceptions: [String: String]
+
+    /// `tracker` ids are "S:E" in the tracker's (TMDB) numbering.
+    public init(show: String, tracker: [EpisodeNumbering.Episode], meta: [EpisodeNumbering.Episode], now: Date) {
+        savedAt = now
+        covered = [:]
+        exceptions = [:]
+        let paired = EpisodeNumbering.pairs(tmdb: tracker, meta: meta)
+        var byTracker: [String: String] = [:]
+        for (metaID, trackerID) in paired { byTracker[trackerID] = metaID }
+        for t in tracker {
+            guard let season = t.season, let episode = t.episode, season > 0 else { continue }
+            covered[season] = max(covered[season] ?? 0, episode)
+            let found = byTracker[t.id]
+            if found != "\(show):\(season):\(episode)" { exceptions[t.id] = found ?? "" }
+        }
+    }
+
+    public func isFresh(now: Date) -> Bool { now.timeIntervalSince(savedAt) < Self.maxAge }
+
+    public func covers(season: Int, episode: Int) -> Bool { (covered[season] ?? 0) >= episode }
+
+    /// The meta video id for a Trakt episode this map covers; nil when it
+    /// isn't certain (then the row stays out of `show:S:E`).
+    public func videoID(show: String, season: Int, episode: Int) -> String? {
+        guard covers(season: season, episode: episode) else { return nil }
+        guard let exception = exceptions["\(season):\(episode)"] else { return "\(show):\(season):\(episode)" }
+        return exception.isEmpty ? nil : exception
+    }
+
+    /// The Trakt numbers for a meta video id of this show, for removals.
+    public func trackerNumbers(show: String, videoID: String) -> (season: Int, episode: Int)? {
+        if let key = exceptions.first(where: { $0.value == videoID })?.key {
+            return Self.numbers(key)
+        }
+        let prefix = "\(show):"
+        guard videoID.hasPrefix(prefix), let numbers = Self.numbers(String(videoID.dropFirst(prefix.count))),
+              exceptions["\(numbers.season):\(numbers.episode)"] == nil else { return nil }
+        return numbers
+    }
+
+    private static func numbers(_ key: String) -> (season: Int, episode: Int)? {
+        let parts = key.split(separator: ":")
+        guard parts.count == 2, let s = Int(parts[0]), let e = Int(parts[1]) else { return nil }
+        return (s, e)
     }
 }

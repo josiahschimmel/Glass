@@ -121,7 +121,7 @@ struct DetailSections: View {
 
     /// Fill missing still/overview/air date/runtime from TMDB.
     private func enriched(_ v: MetaVideo) -> MetaVideo {
-        guard let s = v.season, let e = v.episode, let info = model.episodeInfo[s]?[e] else { return v }
+        guard let info = model.tmdbInfo(for: v) else { return v }
         var copy = v
         if copy.thumbnail == nil { copy.thumbnail = info.still }
         if (copy.overview ?? "").isEmpty { copy.overview = info.overview }
