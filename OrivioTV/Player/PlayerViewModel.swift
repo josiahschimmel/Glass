@@ -1233,9 +1233,10 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 guard let self, !Task.isCancelled, self.engineState == .buffering, self.firstFrameShown else { return }
                 self.showRebuffer = true
             }
-        case .playing:
-            if !firstFrameShown { engineDidRenderFirstFrame(e) }
-        case .paused:
+        case .playing, .paused:
+            // The first frame comes from the engine's startup ladder
+            // (`engineDidRenderFirstFrame`), never from `.playing`: that
+            // arrives before the picture and cancelled the 25 s watchdog.
             break
         case .ended:
             // An "end" before any picture is a load failure, not a finished title.

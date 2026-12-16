@@ -28,7 +28,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private var rateValue: Float = 1
     private var delayValue: Double = 0
     private var ready = false
-    private var announcedFirstFrame = false
+    /// First frame from the startup ladder (`.presenting`), with a
+    /// clock-moved fallback; see `FirstFrameGate`.
+    private var firstFrame = FirstFrameGate()
+    private var firstFrameFallback: Task<Void, Never>?
     private var audio: [EngineTrack] = []
     private var objectLayout: String?
     private var subtitles: [EngineTrack] = []
@@ -253,6 +256,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 } else if self.sourceBytes == .unknown {
                     self.sourceBytes = .waiting
                 }
+                if progress.isComplete { self.announceFirstFrameIfDue(presenting: true) }
                 let label: String
                 switch progress.stage {
                 case .connecting, .openingContainer: label = "Opening source"
@@ -272,7 +276,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
         }
         loadTask?.cancel()
         ready = false
-        announcedFirstFrame = false
+        firstFrameFallback?.cancel()
+        firstFrame = FirstFrameGate(startPosition: startAt > 0.5 ? startAt : 0)
         sourceBytes = .unknown
         delegate?.engine(self, state: .preparing)
         var options = LoadOptions()
@@ -349,6 +354,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
         core?.setNowPlayingInfo([:])
         loadTask?.cancel()
         loadTask = nil
+        firstFrameFallback?.cancel()
+        firstFrameFallback = nil
         bag.removeAll()
         core?.stop(resetDisplayCriteria: resetDisplayCriteria)
         registeredSecrets.forEach { EngineLog.unregisterSecret($0) }
@@ -380,6 +387,29 @@ final class AetherPlaybackEngine: PlaybackEngine {
         delegate?.engineTracksChanged(self)
     }
 
+    private func announceFirstFrameIfDue(presenting: Bool) {
+        let playing = core?.state == .playing
+        guard firstFrame.shouldAnnounce(presenting: presenting, isPlaying: playing, currentTime: currentTime) else { return }
+        firstFrameFallback?.cancel()
+        firstFrameFallback = nil
+        trace?.mark(presenting ? "first frame (presenting)" : "first frame (clock moved)")
+        delegate?.engineDidRenderFirstFrame(self)
+    }
+
+    /// For a path that never reaches `.presenting`: while playing, check the
+    /// clock four times a second until it has moved 0.5 s past the start.
+    private func watchFirstFrameFallback() {
+        guard !firstFrame.announced, firstFrameFallback == nil else { return }
+        firstFrameFallback = Task { @MainActor [weak self] in
+            for _ in 0..<240 {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, !Task.isCancelled, !self.firstFrame.announced else { return }
+                self.announceFirstFrameIfDue(presenting: false)
+            }
+            self?.firstFrameFallback = nil
+        }
+    }
+
     private func apply(_ state: PlaybackState) {
         switch state {
         case .idle, .loading:
@@ -390,10 +420,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 delegate?.engine(self, state: .ready)
             }
             delegate?.engine(self, state: .playing)
-            if !announcedFirstFrame {
-                announcedFirstFrame = true
-                delegate?.engineDidRenderFirstFrame(self)
-            }
+            // Not a first frame by itself: `.playing` comes before the item is
+            // ready. `.presenting` announces it; this only arms the fallback.
+            watchFirstFrameFallback()
         case .paused:
             if !ready {
                 ready = true
