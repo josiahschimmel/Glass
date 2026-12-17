@@ -107,12 +107,7 @@ final class StreamSearch: ObservableObject {
         self.video = video
     }
 
-    /// The link filters' size floor for this title (S1): scaled by the
-    /// episode's or the title's runtime instead of a flat 250 MB.
-    var minimumLinkSize: Int64 {
-        let minutes = video?.runtime ?? LinkSizeFloor.runtimeMinutes(meta.runtime)
-        return LinkSizeFloor.minimumBytes(runtimeMinutes: minutes, isEpisode: video != nil)
-    }
+    var minimumLinkSize: Int64 { LinkSizeFloor.defaultBytes }
 
     var pendingCount: Int { states.filter { $0.status == .searching }.count }
     var answeredCount: Int { states.count - pendingCount }

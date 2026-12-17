@@ -248,13 +248,8 @@ extension PlayerViewModel {
             let bounded = pool.filter { allowed.contains($0.sourceAddonName) }
             if !bounded.isEmpty { pool = bounded }
         }
-        // The same Settings link filters as every other pick, with the size
-        // floor scaled to the next episode's runtime (and 1440p graded as
-        // its own tier by the filters and the ranking).
         if settings.value.linkFilters {
-            let minutes = nextVideo?.runtime ?? LinkSizeFloor.runtimeMinutes(meta.runtime)
-            pool = SourceFilters.apply(pool, settings: settings.value,
-                                       minimumSize: LinkSizeFloor.minimumBytes(runtimeMinutes: minutes, isEpisode: true))
+            pool = SourceFilters.apply(pool, settings: settings.value)
         }
         let ranked = settings.value.sourceRanking.ordered(pool)
         let ordered: [StreamEntry]

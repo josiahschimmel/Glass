@@ -1,4 +1,5 @@
 import Foundation
+import GlassCore
 
 struct MetaLink: Codable, Hashable {
     var name: String
@@ -339,21 +340,7 @@ struct MetaItem: Codable, Hashable, Identifiable {
     }
 
     var runtimeMinutes: Int? {
-        guard let runtime else { return nil }
-        let lower = runtime.lowercased()
-        var total = 0
-        var found = false
-        let scanner = Scanner(string: lower)
-        while !scanner.isAtEnd {
-            if let n = scanner.scanInt() {
-                found = true
-                let rest = lower[scanner.currentIndex...].trimmingCharacters(in: .whitespaces)
-                if rest.hasPrefix("h") { total += n * 60 } else { total += n }
-            } else {
-                _ = scanner.scanCharacter()
-            }
-        }
-        return found && total > 0 ? total : nil
+        LinkSizeFloor.runtimeMinutes(runtime)
     }
 
     var runtimeFormatted: String? {

@@ -13,8 +13,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Secrets stub
-        run: cp Secrets.example.swift OrivioTV/Secrets.swift
+      - name: Configure Trakt
+        env:
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+
+          source = Path("Secrets.example.swift").read_text()
+          for field, name in (("traktClientID", "TRAKT_CLIENT_ID"),
+                              ("traktClientSecret", "TRAKT_CLIENT_SECRET")):
+              value = os.environ.get(name, "").strip()
+              if not value:
+                  print(f"::warning::{name} missing, leaving {field} blank")
+                  continue
+              if not value.isprintable():
+                  raise SystemExit(f"Invalid control character in {name}")
+              placeholder = f'static let {field} = ""'
+              if source.count(placeholder) != 1:
+                  raise SystemExit(f"Expected one blank {field} in Secrets.example.swift")
+              escaped = value.replace('\\', '\\\\').replace('"', '\\"')
+              source = source.replace(placeholder, placeholder[:-1] + escaped + '"')
+          Path("OrivioTV/Secrets.swift").write_text(source)
+          PYTHON
 
       - name: Unsigned Release IPA
         run: |
@@ -46,6 +69,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Test lenient numeric decoding
+        run: |
+          xcrun swiftc OrivioTV/Core/Models/Lenient.swift scripts/LenientNumberTests.swift -o "$RUNNER_TEMP/LenientNumberTests"
+          "$RUNNER_TEMP/LenientNumberTests"
 
       - name: GlassCore tvOS unit tests
         working-directory: Packages/GlassCore
