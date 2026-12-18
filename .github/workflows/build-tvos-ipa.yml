@@ -16,24 +16,21 @@ jobs:
       - name: Configure Trakt
         env:
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
-          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
         run: |
           python3 - <<'PYTHON'
           import os
           from pathlib import Path
 
           source = Path("Secrets.example.swift").read_text()
-          for field, name in (("traktClientID", "TRAKT_CLIENT_ID"),
-                              ("traktClientSecret", "TRAKT_CLIENT_SECRET")):
-              value = os.environ.get(name, "").strip()
-              if not value:
-                  print(f"::warning::{name} missing, leaving {field} blank")
-                  continue
+          value = os.environ.get("TRAKT_CLIENT_ID", "").strip()
+          if not value:
+              print("::warning::TRAKT_CLIENT_ID missing, leaving traktClientID blank")
+          else:
               if not value.isprintable():
-                  raise SystemExit(f"Invalid control character in {name}")
-              placeholder = f'static let {field} = ""'
+                  raise SystemExit("Invalid control character in TRAKT_CLIENT_ID")
+              placeholder = 'static let traktClientID = ""'
               if source.count(placeholder) != 1:
-                  raise SystemExit(f"Expected one blank {field} in Secrets.example.swift")
+                  raise SystemExit("Expected one blank traktClientID in Secrets.example.swift")
               escaped = value.replace('\\', '\\\\').replace('"', '\\"')
               source = source.replace(placeholder, placeholder[:-1] + escaped + '"')
           Path("OrivioTV/Secrets.swift").write_text(source)
