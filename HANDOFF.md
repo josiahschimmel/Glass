@@ -1,5 +1,12 @@
 # Glass v1 handoff
 
+## 0.21 (21) on codex/v0.21-p0-p1-fixes — `09712b4`
+
+- `.github/workflows/build-tvos-ipa.yml`, `project.yml`, `Glass.xcodeproj/project.pbxproj` — Trakt injection and release versions.
+- `Lenient.swift`, `MetaModels.swift`, `TrackerSync.swift`, `StreamTraits.swift`, `StreamSearch.swift`, `PlayerViewModel+Flow.swift` — checked numbers and runtimes, flat 250 MiB floor.
+- `PlayerViewModel.swift`, `StreamModels.swift`, `TraktService.swift` — seek ownership, first-frame recovery, direct link identity and refresh invalidation.
+- `scripts/LenientNumberTests.swift` and `LinkFiltersTests.swift` cover numeric and filter regressions. Xcode CI and device checks pending.
+
 ## Polish 2 (first frame, skips, audio route, Atmos pick, cache 307s, prewarm, watchdogs, LoadOptions, episode numbering)
 
 `codex/polish-2`, stacked on `codex/aetherengine-7.83.1` (#37). One commit per item; item 8 (LoadOptions) is last.

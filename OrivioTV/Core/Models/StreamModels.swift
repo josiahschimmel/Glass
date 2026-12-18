@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GlassCore
 
@@ -106,6 +107,7 @@ struct StreamEntry: Identifiable, Hashable {
     /// The complete release name (Settings → Full stream names).
     let fullName: String
     let addonRank: Int
+    private let directKey: String?
     /// Ranked for the current setup (Settings → Audio system, the audio route
     /// and the display): plain arithmetic on the parsed traits, read once per
     /// entry by `SourceRanking`.
@@ -121,6 +123,7 @@ struct StreamEntry: Identifiable, Hashable {
         self.addonName = addonName
         self.addonID = addonID
         self.addonRank = index
+        directKey = Self.directKey(for: stream)
         let traits = StreamTraits(allText: stream.allText, name: stream.name, videoSize: stream.behaviorHints?.videoSize)
         self.traits = traits
         let title = StreamTraits.unwrapped(stream.title ?? stream.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -159,8 +162,21 @@ struct StreamEntry: Identifiable, Hashable {
         return name
     }
 
-    /// Survives sessions — never the URL (debrid links are re-signed each resolve).
+    /// Persist only a digest for direct links. A different signed URL or
+    /// different request headers can work even for the same release.
+    private static func directKey(for stream: Stream) -> String? {
+        guard let url = stream.url, !url.isEmpty else { return nil }
+        var digest = SHA256()
+        digest.update(data: Data(url.utf8))
+        for (name, value) in stream.proxyRequestHeaders.sorted(by: { $0.key < $1.key }) {
+            digest.update(data: Data("\0\(name)\0\(value)".utf8))
+        }
+        return "direct:" + Data(digest.finalize()).base64EncodedString()
+    }
+
     var rejectionKey: String {
+        if let directKey { return directKey }
+        if let id = stream.ytId, !id.isEmpty { return "yt:\(id)" }
         if let hash = stream.infoHash { return "hash:\(hash)#\(stream.fileIdx ?? -1)" }
         if let file = stream.behaviorHints?.filename, !file.isEmpty { return "file:\(sourceAddonName)|\(file)" }
         return "name:\(sourceAddonName)|\(displayName)|\(displayDetail)"

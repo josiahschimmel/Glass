@@ -191,7 +191,7 @@ enum TraktSync {
             if item["type"] as? String == "movie" {
                 let m = item["movie"] as? [String: Any]
                 guard let id = ids(m) else { continue }
-                let dur = Double((m?["runtime"] as? Int ?? 120) * 60)
+                let dur = Double(m?["runtime"] as? Int ?? 120) * 60
                 rows.append(WatchProgress(id: id, metaID: id, type: "movie", position: dur * pct, duration: dur, updatedAt: at,
                                           name: m?["title"] as? String ?? "", poster: id.hasPrefix("tt") ? TraktService.posterURL(imdb: id) : nil,
                                           background: id.hasPrefix("tt") ? TraktService.backdropURL(imdb: id) : nil))
@@ -208,7 +208,7 @@ enum TraktSync {
                 }
                 guard let numbers = TraktEpisodeMaps.numbers(of: videoID) else { continue }
                 let s = numbers.season, e = numbers.episode
-                let dur = Double((ep?["runtime"] as? Int ?? show?["runtime"] as? Int ?? 45) * 60)
+                let dur = Double(ep?["runtime"] as? Int ?? show?["runtime"] as? Int ?? 45) * 60
                 rows.append(WatchProgress(id: videoID, metaID: id, type: "series", videoID: videoID, season: s, episode: e,
                                           position: dur * pct, duration: dur, updatedAt: at, name: show?["title"] as? String ?? "",
                                           poster: id.hasPrefix("tt") ? TraktService.posterURL(imdb: id) : nil,

@@ -38,6 +38,7 @@ final class TraktStore: ObservableObject, ProfileScoped {
     var isSignedIn: Bool { tokens != nil }
 
     func reloadForActiveProfile() {
+        TraktService.resetRefresh()
         let p = ProfileScope.current
         tokens = Persistence.loadScoped(TraktTokens.self, base: "trakt.tokens.v1", profile: p)
         username = Persistence.string(forKey: Persistence.key("trakt.user.v1", profile: p))
@@ -45,6 +46,11 @@ final class TraktStore: ObservableObject, ProfileScoped {
     }
 
     func set(_ t: TraktTokens?, user: String?) {
+        TraktService.resetRefresh()
+        save(t, user: user)
+    }
+
+    fileprivate func save(_ t: TraktTokens?, user: String?) {
         let p = ProfileScope.current
         // A different Trakt account (or none) starts the sync memory afresh.
         if t == nil || user != username { TraktLedgers.clear(profile: p) }
@@ -73,10 +79,19 @@ enum TraktService {
         case failed(TraktRefreshFailure)
     }
 
-    private static var refreshTask: Task<RefreshResult, Never>?
+    @MainActor private static var sessionID = UUID()
+    @MainActor private static var refreshTask: Task<RefreshResult, Never>?
     /// After a refresh that failed for now, the next try waits a minute, so a
     /// sync pass during an outage doesn't sit through the retries per request.
-    private static var refreshRetryAfter: Date?
+    @MainActor private static var refreshRetryAfter: Date?
+
+    @MainActor
+    fileprivate static func resetRefresh() {
+        sessionID = UUID()
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshRetryAfter = nil
+    }
 
     // MARK: Requests
 
@@ -85,9 +100,12 @@ enum TraktService {
         let store = AppStores.shared.trakt
         guard var t = store.tokens else { return nil }
         if t.expiresAt < Date().addingTimeInterval(300) {
-            // Serialized refresh.
+            // Both the owner and waiters may outlive a profile change or logout.
+            let session = sessionID
             if let running = refreshTask {
-                guard case .tokens(let r) = await running.value else {
+                let result = await running.value
+                guard session == sessionID else { return nil }
+                guard case .tokens(let r) = result else {
                     return t.expiresAt > Date() ? t.accessToken : nil
                 }
                 t = r
@@ -98,11 +116,12 @@ enum TraktService {
                 let task = Task<RefreshResult, Never> { await refreshTokens(refresh) }
                 refreshTask = task
                 let result = await task.value
+                guard session == sessionID else { return nil }
                 refreshTask = nil
                 switch result {
                 case .tokens(let r):
                     refreshRetryAfter = nil
-                    store.set(r, user: store.username)
+                    store.save(r, user: store.username)
                     t = r
                 case .failed(.signedOut):
                     refreshRetryAfter = nil
