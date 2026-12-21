@@ -986,7 +986,8 @@ final class PlayerViewModel: ObservableObject {
 
     /// Direct http(s) files play through the localhost caching proxy, which
     /// downloads the film to disk at line speed and serves seeks from it. Fails
-    /// open: the proxy answers 307 to the origin whenever it can't help, and
+    /// open: the proxy relays the origin while it recovers from a failure,
+    /// answers 307 to the origin when it can't help at all, and
     /// `beginSession` itself declines HLS and anything non-http.
     func cachedPlaybackURL(_ origin: URL, headers: [String: String]) -> URL {
         let wasProxied = cacheRoute == .proxy
@@ -999,8 +1000,8 @@ final class PlayerViewModel: ObservableObject {
         let proxied = MediaCacheServer.shared.beginSession(origin: origin, headers: headers.isEmpty ? nil : headers,
                                                            owner: cacheOwner) { [weak self, weak engine] note in
             guard let self, self.isActive, let engine, self.engine === engine else { return }
-            self.decisions.log("cache", "source refuses ranges", note)
-            self.failOverToNextLink("This source refuses byte ranges — no caching or seeking.")
+            self.decisions.log("cache", "source unusable", note)
+            self.failOverToNextLink("This source stopped sending this title.")
         }
         guard let proxied else {
             decisions.log("cache", "declined", "HLS, non-http, or the listener is unavailable — direct playback")

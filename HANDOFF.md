@@ -1,5 +1,20 @@
 # Glass v1 handoff
 
+## Disk cache reliability on `claude/disk-cache-reliability`
+
+Stacked on `codex/v0.21-p0-p1-fixes` (#43). Owner-approved `MediaCacheServer` change: the hybrid disk cache stays and gets fixed, for instant skip and rewind. Still off by default. Decisions live in GlassCore `CacheReliability.swift` (`CacheReliabilityTests`). Device checks pending.
+
+1. **Quiet is not dead.** `CacheDemandClock` times how long a waiting reader has had nothing, not how long ago the last write was. The first skip after a pause used to fail the session on the spot. It holds while the network path is down. The full-window wedge check uses the same clock, and `reapStalledWorkers` judges each worker by its own progress.
+2. **A failure is not the end.** While a retry is booked (5, 15, 45 s), reads are relayed from the origin through the proxy (`startRelay`, ordered chunks on one shared session) instead of answered with a 307, which AetherEngine pins. A 307 is left for a cache that is not coming back, and no retry is booked after one. 60 s of healthy running resets the attempts.
+3. **Rewinding before the window** (or before a mid-film resume point) moves the pool there like any seek. `CacheReadRoute.passThrough` is gone.
+4. **Storage.** The budget leaves room for AetherEngine's own segments (up to 2 GiB) on top of the 4 GB floor. Pending hole punches and deleted cache files count as free. At the floor the window is trimmed and stays trimmed, and a film that fitted becomes a window instead of losing its file.
+5. **Right file, right place.** Every 206 is checked against the known length and the requested start before a byte is written; a 200 of another length is refused.
+6. **Speed.** A skip after the first frame ends the startup hold and opens up to 4 connections (429 limits still apply). The archive's visited places are real seeks only. Workers send the current request headers.
+
+Not changed: LoadOptions, the engine pin, the 4 GB floor, `beginSession`'s `q.sync` on the main actor.
+
+Device checks (capture on): pause 3 min then skip 30 min (no `SESSION FAILED`); resume at 1 h, rewind 10 min twice (second is `hit`); network off 20 s mid-film (recovers, cache used again); a 60 GB film to the end (no repeating `STORAGE FLOOR`); TrueHD Atmos and Dolby Vision still engage.
+
 ## 0.21 (21) on codex/v0.21-p0-p1-fixes — `09712b4`
 
 - `.github/workflows/build-tvos-ipa.yml`, `project.yml`, `Glass.xcodeproj/project.pbxproj` — Trakt injection and release versions.
