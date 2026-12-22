@@ -1,5 +1,18 @@
 # Glass v1 handoff
 
+## Disk cache speed on `claude/disk-cache-speed`
+
+Stacked on `claude/disk-cache-reliability` (#44). Owner-approved. Decisions live in GlassCore `CacheSpeed.swift` (`CacheSpeedTests`). Device checks pending.
+
+1. **Rewind soon after a resume or skip.** At 30 s of road ahead (was 60) one connection fetches behind the playhead, nearest film first: 30 s back, then 2 min (`RewindFill`, `pickChunk`). It needs a second connection feeding the front, and stands down during the startup hold. Past 60 s the whole margin fills as before, now nearest first.
+2. **Opening a film doesn't freeze the interface.** `beginSession` was a `q.sync` on the main actor. It now waits up to 50 ms. If `q` is still busy with the last film and the listener is up, it returns the URL at once and the session starts under that token when `q` gets to it (`CacheStartHandoff`). The engine's first request is accepted on `q` after that start.
+
+The other speed items (4 connections for an early skip, real seeks only in visited places, current headers) are in #44.
+
+Not changed: LoadOptions, the engine pin, the 4 GB floor, 429 back-off, redaction, off by default.
+
+Device checks (capture on): resume at 1 h, wait 45 s, go back 30 s and 90 s (`hit` in `[cache] serve`); go from episode to episode 5 times and switch source 5 times (no freeze, playback starts, no jump to another source); wake the Apple TV from sleep and start a film.
+
 ## Disk cache reliability on `claude/disk-cache-reliability`
 
 Stacked on `codex/v0.21-p0-p1-fixes` (#43). Owner-approved `MediaCacheServer` change: the hybrid disk cache stays and gets fixed, for instant skip and rewind. Still off by default. Decisions live in GlassCore `CacheReliability.swift` (`CacheReliabilityTests`). Device checks pending.
