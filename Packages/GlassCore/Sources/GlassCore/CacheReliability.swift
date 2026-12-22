@@ -98,6 +98,12 @@ public struct ContentRange: Equatable, Sendable {
     /// nil for `*`.
     public var total: Int64?
 
+    public init(start: Int64, end: Int64, total: Int64?) {
+        self.start = start
+        self.end = end
+        self.total = total
+    }
+
     public static func parse(_ header: String?) -> ContentRange? {
         guard let header else { return nil }
         let trimmed = header.trimmingCharacters(in: .whitespaces)
