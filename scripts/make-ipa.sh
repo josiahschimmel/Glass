@@ -10,6 +10,9 @@
 set -euo pipefail
 cd "${0:A:h}/.."
 
+# Rear-speaker test branch: GlassPlayback builds against the patched engine.
+./scripts/fetch-patched-engine.sh
+
 DIST_ID="com.josiahschimmel.glass"
 OUT_DIR="ipa_out"
 # Info.plist holds $(MARKETING_VERSION); project.yml is the real source.

@@ -56,3 +56,6 @@ THEME_SYSTEM.md
 # that have no business in a public repo. The graph is rebuildable from source
 # in one command, so nothing here is worth tracking.
 graphify-out/
+
+# Rear-speaker test: AetherEngine cloned and patched by scripts/fetch-patched-engine.sh.
+Vendor/AetherEngine/
