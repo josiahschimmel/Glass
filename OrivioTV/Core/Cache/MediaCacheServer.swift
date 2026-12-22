@@ -25,9 +25,12 @@ import UIKit
 ///   many small files, useless to cache this way) and are screened out by
 ///   extension before a session starts.
 /// * Fail OPEN: anything unexpected — origin refuses ranges mid-flight, disk
-///   fills, downloader dies — flips the session to redirect mode, and every
-///   subsequent request is answered with a 307 to the origin. The engines
-///   follow redirects, so the worst case is exactly today's direct playback.
+///   fills, downloader dies — takes the session off its cache file. While a
+///   retry is on its way the reads are RELAYED from the origin through this
+///   proxy (`startRelay`), because AetherEngine pins a redirect target: one
+///   307 and it never asks the cache again, however well the retry goes. Only
+///   when the cache is not coming back is the engine sent to the origin with a
+///   307, which is exactly today's direct playback.
 /// * A deep forward seek REPOSITIONS the downloader to the seek point (the
 ///   viewer's position wins over sequential completeness); the gap left
 ///   behind is filled after the tail finishes.
@@ -36,9 +39,8 @@ import UIKit
 ///   as playback advances, blocks well behind the playhead are hole-punched
 ///   out of the sparse file (APFS `F_PUNCHHOLE`) and the download resumes.
 ///   The window keeps a rewind margin behind the viewer; a request for bytes
-///   the window has already passed is relayed from the origin uncached, for
-///   that reader only (never a 307: AetherEngine pins a redirect target for
-///   the rest of the session). Needs a range-capable origin.
+///   the window has passed (or never held) moves the pool back to them like
+///   any other seek. Needs a range-capable origin.
 ///
 /// Everything runs on one serial queue — listener, connections, and the
 /// URLSession delegate all target it, so there is no shared-state locking to
@@ -112,7 +114,7 @@ final class MediaCacheServer {
     /// download workers send a bare request and a header-gated CDN answers 403
     /// — the engine's own headers only ever reach localhost, so the proxy must
     /// carry them on to the origin. Queue-confined, like `origin`.
-    private var sessionHeaders: [String: String]?
+    fileprivate private(set) var sessionHeaders: [String: String]?
     private var token = ""
     private var fileURL: URL?
     private var writeHandle: FileHandle?
@@ -370,7 +372,8 @@ final class MediaCacheServer {
     /// The old 1.5 GB slack left the box sitting exactly on that cliff — which
     /// is why the cache "worked" while taking the Apple TV down with it. 4 GB is
     /// the floor tvOS needs for its own caches, logs, swap and updates.
-    private static let slackBytes: Int64 = 4096 * 1_048_576
+    /// (`CacheBudget` also sets aside what AetherEngine writes for itself.)
+    private static let slackBytes: Int64 = CacheBudget.floorBytes
     /// How often the write path re-samples REAL free space.
     ///
     /// The budget is decided once, when the file's length is learned. A session
@@ -379,8 +382,6 @@ final class MediaCacheServer {
     /// budget that was safe at second one is not a promise about minute ninety.
     /// Sampling is a cheap stat, but not free enough to sit on every 4 MB flush.
     private static let freeSpaceCheckInterval: TimeInterval = 5
-    /// A window smaller than this isn't worth running.
-    private static let minWindowBytes: Int64 = 2048 * 1_048_576
     /// Never evict the container header (MKV SeekHead/Tracks, MP4 moov-at-
     /// front): an engine reopen re-reads it.
     private static let headerProtectBytes: Int64 = 8 * 1_048_576
@@ -460,8 +461,6 @@ final class MediaCacheServer {
     /// where `downloadDead` is suppressed (`pausedForSpace`), so it is the only
     /// clock that can hand a wedged reader back to the origin.
     private static let wedgeTimeout: TimeInterval = 12
-    /// When the download parked for space, so the deadlock above is escapable.
-    private var pausedForSpaceSince: Date?
     /// How long the first request may wait for the origin to reveal the file
     /// length before the session falls back to direct playback.
     private static let metadataTimeout: TimeInterval = 12
@@ -508,8 +507,8 @@ final class MediaCacheServer {
     private var sideFetchers: [Int64: SideFetcher] = [:]
     /// Their byte spans, so chunk assignment treats them as claimed.
     private var sideFetchSpans: [Int64: Int64] = [:]
-    /// Readers behind the sliding window, fed straight from the origin
-    /// (`passThrough`), keyed by their connection.
+    /// Readers fed straight from the origin while a failed cache is on its way
+    /// back (`startRelay`), keyed by their connection.
     private var relays: [ObjectIdentifier: PassThroughRelay] = [:]
     /// The end of the CONTIGUOUS run of cached bytes in front of the reader —
     /// the only frontier that means anything to a player, since it can only
@@ -945,6 +944,8 @@ final class MediaCacheServer {
     /// as before. Re-armed when the same film is re-entered (retry, failover
     /// to the same link).
     private var startupHold = false
+    /// The picture is up: from here a skip is the viewer's, and worth the pool.
+    private var firstFrameSeen = false
     /// Bumped on every arm and teardown, so a stale release never fires.
     private var startupHoldGeneration = 0
     private static let startupHoldFailsafe: TimeInterval = 60
@@ -953,6 +954,7 @@ final class MediaCacheServer {
 
     private func armStartupHold() {
         startupHold = true
+        firstFrameSeen = false
         startupHoldGeneration += 1
         parallelLimit = 1
         let generation = startupHoldGeneration
@@ -978,6 +980,7 @@ final class MediaCacheServer {
     func noteFirstFrame(owner: UUID) {
         q.async { [weak self] in
             guard let self, self.sessionOwner == owner, self.startupHold else { return }
+            self.firstFrameSeen = true
             let generation = self.startupHoldGeneration
             self.q.asyncAfter(deadline: .now() + Self.startupHoldAfterFirstFrame) { [weak self] in
                 self?.releaseStartupHold(generation: generation, reason: "first frame + 4 s")
@@ -989,9 +992,27 @@ final class MediaCacheServer {
     /// the `[cache] serve` lines.
     func noteSeek(id: Int) {
         q.async { [weak self] in
-            self?.lastSeekID = id
-            self?.lastSeekAt = Date()
+            guard let self else { return }
+            self.lastSeekID = id
+            self.lastSeekAt = Date()
+            self.openPoolForSeek()
         }
+    }
+
+    /// A skip in the first half-minute used to be fed by the startup hold's one
+    /// connection, or by the two the ramp had reached. Once the picture is up
+    /// the hold has done its job: end it, and give the skip the connections a
+    /// session is allowed to open with. A provider that has refused a level, or
+    /// is refusing now, still sets the limit.
+    private func openPoolForSeek() {
+        guard writeHandle != nil, !redirectAll else { return }
+        if startupHold {
+            guard firstFrameSeen else { return }
+            releaseStartupHold(generation: startupHoldGeneration, reason: "viewer skipped")
+        }
+        guard Date() > throttledUntil else { return }
+        let allowed = min(Self.initialParallel, max(1, (throttleCeiling ?? Int.max) - 1))
+        if parallelLimit < allowed { parallelLimit = allowed }
     }
 
     /// Start caching `origin` and return the localhost URL to play instead,
@@ -1041,8 +1062,8 @@ final class MediaCacheServer {
             if self.origin == origin, !token.isEmpty,
                writeHandle != nil, failureReason == nil {
                 // Same film, possibly re-entered with refreshed headers (a
-                // re-signed link keeps the origin). Keep the bytes, but let the
-                // pool use the current headers from here on.
+                // re-signed link keeps the origin). Keep the bytes; every
+                // segment a worker starts from here on carries these headers.
                 sessionHeaders = headers
                 guard startListenerLocked() else { return nil }
                 sessionOwner = owner
@@ -1058,6 +1079,7 @@ final class MediaCacheServer {
             resolvedOrigin = nil
             staleResolvedOrigin = nil
             staleLinkRetries = 0
+            wrongBytesCount = 0
             sessionHeaders = headers
             token = UUID().uuidString
             redirectAll = false
@@ -1067,13 +1089,15 @@ final class MediaCacheServer {
             loggedRequests = 0
             sideFetchers = [:]
             sideFetchSpans = [:]
-            for relay in relays.values { relay.fetcher?.cancel() }
+            for relay in relays.values { relay.cancel() }
             relays = [:]
             budget = 0
             windowed = false
             pausedForSpace = false
-            pausedForSpaceSince = nil
             recoveryAttempts = 0
+            recoveryPending = false
+            recoveredAt = nil
+            demand = CacheDemandClock()
             evictionBroken = false
             evictedTotal = 0
             readOffsets = [:]
@@ -1156,6 +1180,7 @@ final class MediaCacheServer {
             // that cancels stuck segments and kicks the pool.
             self.reapStalledWorkers()
             self.lastWriteAt = Date()
+            self.demand = CacheDemandClock()
             self.readTouchedAt = [:]
         }
     }
@@ -1191,19 +1216,7 @@ final class MediaCacheServer {
         // are released behind it. A rename the process doesn't outlive is not a
         // leak — `PlayerTempSweep` clears the whole hybrid-cache directory at
         // launch, which is the one moment no session can own anything in it.
-        if let fileURL {
-            let doomed = fileURL.deletingLastPathComponent()
-                .appendingPathComponent("expired-\(UUID().uuidString).bin")
-            do {
-                try FileManager.default.moveItem(at: fileURL, to: doomed)
-                DispatchQueue.global(qos: .utility).async {
-                    try? FileManager.default.removeItem(at: doomed)
-                }
-            } catch {
-                try? FileManager.default.removeItem(at: fileURL)
-            }
-        }
-        fileURL = nil
+        discardCacheFileLocked()
         origin = nil
         resolvedOrigin = nil
         staleResolvedOrigin = nil
@@ -1216,8 +1229,10 @@ final class MediaCacheServer {
         budget = 0
         windowed = false
         pausedForSpace = false
-        pausedForSpaceSince = nil
         recoveryAttempts = 0
+        recoveryPending = false
+        recoveredAt = nil
+        demand = CacheDemandClock()
         evictionBroken = false
         evictedTotal = 0
         readOffsets = [:]
@@ -1234,7 +1249,7 @@ final class MediaCacheServer {
         for fetcher in sideFetchers.values { fetcher.cancel() }
         sideFetchers = [:]
         sideFetchSpans = [:]
-        for relay in relays.values { relay.fetcher?.cancel() }
+        for relay in relays.values { relay.cancel() }
         relays = [:]
         parallelLimit = Self.initialParallel
         throttledUntil = .distantPast
@@ -1275,8 +1290,8 @@ final class MediaCacheServer {
         }
         sideFetchSpans[start] = endExclusive
         sideFetchers[start] = SideFetcher(
-            origin: url, headers: sessionHeaders,
-            start: start, endExclusive: endExclusive, queue: q
+            session: sharedFetchSession(), origin: url, headers: sessionHeaders,
+            start: start, endExclusive: endExclusive, knownTotal: totalLength
         ) { [weak self] data, status in
             guard let self else { return }
             self.sideFetchers[start] = nil
@@ -1295,8 +1310,10 @@ final class MediaCacheServer {
                 }
             } else if attempt < 3 {
                 // A second miss against the resolved CDN URL may mean it went
-                // stale — go back through the add-on for the next try.
+                // stale — go back through the add-on for the next try. A
+                // refusal says so outright.
                 if attempt >= 1 { self.resolvedOrigin = nil }
+                self.noteFetchFailed(status: status)
                 // Backed-off retry — a 429 here clears in seconds.
                 self.q.asyncAfter(deadline: .now() + Double(attempt + 1) * 2) { [weak self] in
                     self?.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt + 1)
@@ -1307,20 +1324,63 @@ final class MediaCacheServer {
         }
     }
 
-    /// Relay one reader behind the sliding window straight from the origin.
+    /// What a failed one-off fetch (side fetch, relay chunk) says about the
+    /// link and the connection it went out on.
+    private func noteFetchFailed(status: Int?) {
+        guard let status else {
+            // No answer at all: the connection may be the problem, and a shared
+            // session would put the retry on the same one. What is in flight
+            // finishes; new fetches get a fresh session.
+            fetchSession?.finishTasksAndInvalidate()
+            fetchSession = nil
+            return
+        }
+        // Refused, or a 206 that wasn't these bytes: a stale signed link.
+        if status == 206 || Self.staleLinkStatuses.contains(status), let stale = resolvedOrigin {
+            staleResolvedOrigin = stale
+            resolvedOrigin = nil
+        }
+    }
+
+    /// One session for side fetches and relay chunks, so they reuse connections
+    /// instead of paying a new TLS handshake every few megabytes. Each fetch is
+    /// its own task's delegate; callbacks land on `q`.
+    private var fetchSession: URLSession?
+
+    private func sharedFetchSession() -> URLSession {
+        if let fetchSession { return fetchSession }
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10       // idle, not total
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // The bytes go to our own cache file or straight to the player;
+        // letting URLCache take a second copy is pure overhead.
+        config.urlCache = nil
+        let delegateQueue = OperationQueue()
+        delegateQueue.underlyingQueue = q
+        delegateQueue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: config, delegate: nil, delegateQueue: delegateQueue)
+        fetchSession = session
+        return session
+    }
+
+    /// Relay one reader straight from the origin while the cache is down but
+    /// coming back (`recoveryPending`).
     ///
-    /// Those bytes were evicted and the window will not go back for them, so
-    /// nothing here is written to the cache. It used to be a 307, which
-    /// AetherEngine follows and then PINS for the rest of the session (its
-    /// reader records the resolved URL): every later read, the ones the cache
-    /// does hold included, went to the origin. The relay asks the origin for the
-    /// reader's range a chunk at a time, one chunk ahead of the send, so memory
-    /// stays at two chunks and a slow reader slows the fetching.
-    private func passThrough(_ connection: NWConnection, head: String, method: String,
-                             start: Int64, endExclusive: Int64) {
+    /// It used to be a 307, which AetherEngine follows and then PINS for the
+    /// rest of the session (its reader records the resolved URL). The cache's
+    /// own retry then brought the download back for a reader that never
+    /// returned, and the two competed for the provider's connections. Through
+    /// the relay the engine stays on the proxy: it reads in 32 MB ranges, so
+    /// within one of those it is asking the cache again.
+    ///
+    /// Chunks are fetched a few at a time and sent in order, so memory stays
+    /// bounded and a slow reader slows the fetching.
+    private func startRelay(_ connection: NWConnection, method: String, ranged: Bool,
+                            start: Int64, endExclusive: Int64) {
         let id = ObjectIdentifier(connection)
-        requestTrail("PASS-THROUGH \(start)..<\(endExclusive)", important: true)
-        PlayerProbe.event("cache", "pass-through at \(start / 1_048_576)MB (behind the window, not cached)")
+        requestTrail("RELAY \(start)..<\(endExclusive)", important: true)
+        PlayerProbe.event("cache", "relay at \(start / 1_048_576)MB (cache is restarting, not cached)")
+        let head = responseHead(ranged: ranged, start: start, endExclusive: endExclusive)
         connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             self.q.async {
@@ -1328,61 +1388,80 @@ final class MediaCacheServer {
                 if error != nil || method == "HEAD" { self.finish(connection); return }
                 let relay = PassThroughRelay(connection: connection, start: start, endExclusive: endExclusive)
                 self.relays[id] = relay
-                self.relayFetch(relay)
+                self.relayFill(relay)
             }
         })
     }
 
-    private func relayFetch(_ relay: PassThroughRelay) {
-        let id = ObjectIdentifier(relay.connection)
-        guard relays[id] === relay, relay.fetcher == nil, relay.ready == nil else { return }
-        guard let chunk = PassThroughPlan.nextChunk(from: relay.fetchFrom, endExclusive: relay.endExclusive) else { return }
-        guard let url = fetchURL, !redirectAll else { drop(relay.connection); return }
-        relay.fetcher = SideFetcher(
-            origin: url, headers: sessionHeaders,
-            start: chunk.start, endExclusive: chunk.endExclusive, queue: q
+    /// How many chunks a relay may have on the go: one when the provider has
+    /// just refused us, or is known to allow no more.
+    private var relayChunksAhead: Int {
+        Date() < throttledUntil || (throttleCeiling ?? Int.max) <= 2 ? 1 : PassThroughPlan.chunksAhead
+    }
+
+    private func relayFill(_ relay: PassThroughRelay) {
+        guard relays[ObjectIdentifier(relay.connection)] === relay else { return }
+        let limit = relayChunksAhead
+        while relay.outstanding.count < limit {
+            let size = relay.fetchFrom == relay.start ? PassThroughPlan.firstChunkBytes : PassThroughPlan.chunkBytes
+            guard let chunk = PassThroughPlan.nextChunk(from: relay.fetchFrom, endExclusive: relay.endExclusive,
+                                                        chunk: size) else { return }
+            relay.fetchFrom = chunk.endExclusive
+            relay.outstanding.insert(chunk.start)
+            relayFetch(relay, start: chunk.start, endExclusive: chunk.endExclusive, attempt: 0)
+        }
+    }
+
+    private func relayFetch(_ relay: PassThroughRelay, start: Int64, endExclusive: Int64, attempt: Int) {
+        guard relays[ObjectIdentifier(relay.connection)] === relay, relay.fetchers[start] == nil else { return }
+        guard let url = fetchURL else { drop(relay.connection); return }
+        relay.fetchers[start] = SideFetcher(
+            session: sharedFetchSession(), origin: url, headers: sessionHeaders,
+            start: start, endExclusive: endExclusive, knownTotal: totalLength
         ) { [weak self, weak relay] data, status in
-            guard let self, let relay, self.relays[id] === relay else { return }
-            relay.fetcher = nil
-            if let data, Int64(data.count) == chunk.endExclusive - chunk.start {
-                relay.attempt = 0
-                relay.fetchFrom = chunk.endExclusive
-                relay.ready = data
+            guard let self, let relay, self.relays[ObjectIdentifier(relay.connection)] === relay else { return }
+            relay.fetchers[start] = nil
+            if let data, Int64(data.count) == endExclusive - start {
+                relay.landed[start] = data
                 self.relayPump(relay)
-            } else if relay.attempt < 3 {
-                relay.attempt += 1
-                var wait = Double(relay.attempt)
+            } else if attempt < 3 {
+                var wait = Double(attempt + 1)
                 if let status, status == 429 || status == 503 {
                     // Same provider ceiling as the pool: the refusal lowers it.
                     self.noteOriginThrottled(status: status)
                     wait = max(self.throttledUntil.timeIntervalSinceNow, 1)
+                } else {
+                    self.noteFetchFailed(status: status)
                 }
                 self.q.asyncAfter(deadline: .now() + wait) { [weak self, weak relay] in
                     guard let self, let relay else { return }
-                    self.relayFetch(relay)
+                    self.relayFetch(relay, start: start, endExclusive: endExclusive, attempt: attempt + 1)
                 }
             } else {
-                self.requestTrail("PASS-THROUGH failed at \(chunk.start) — reader will fail over", important: true)
+                self.requestTrail("RELAY failed at \(start) — reader will fail over", important: true)
                 self.drop(relay.connection)
             }
         }
     }
 
     private func relayPump(_ relay: PassThroughRelay) {
-        let id = ObjectIdentifier(relay.connection)
-        guard relays[id] === relay, !relay.sending, let data = relay.ready else { return }
-        relay.ready = nil
+        guard relays[ObjectIdentifier(relay.connection)] === relay, !relay.sending,
+              let data = relay.landed.removeValue(forKey: relay.sent) else { return }
+        relay.outstanding.remove(relay.sent)
         relay.sending = true
-        relayFetch(relay)   // one chunk ahead while this one goes out
+        relayFill(relay)   // keep fetching while this one goes out
         relay.connection.send(content: data, completion: .contentProcessed { [weak self, weak relay] error in
             guard let self else { return }
             self.q.async {
-                guard let relay, self.relays[id] === relay else { return }
+                guard let relay, self.relays[ObjectIdentifier(relay.connection)] === relay else { return }
                 relay.sending = false
                 relay.sent += Int64(data.count)
                 if error != nil { self.drop(relay.connection); return }
+                // Where the viewer is, for the pool to start from when the
+                // cache comes back. A small metadata read says nothing about it.
+                if relay.endExclusive - relay.start > Self.sideFetchMaxBytes { self.lastReadOffset = relay.sent }
                 if relay.sent >= relay.endExclusive {
-                    self.relays[id] = nil
+                    self.relays[ObjectIdentifier(relay.connection)] = nil
                     self.finish(relay.connection)
                     return
                 }
@@ -1598,7 +1677,7 @@ final class MediaCacheServer {
     private func drop(_ connection: NWConnection) {
         connection.cancel()
         connections.removeValue(forKey: ObjectIdentifier(connection))
-        relays.removeValue(forKey: ObjectIdentifier(connection))?.fetcher?.cancel()
+        relays.removeValue(forKey: ObjectIdentifier(connection))?.cancel()
         servedBytes.removeValue(forKey: ObjectIdentifier(connection))
         serveStarts.removeValue(forKey: ObjectIdentifier(connection))
         // A reader that is gone must stop steering the cache. Left behind, its
@@ -1695,27 +1774,37 @@ final class MediaCacheServer {
         // The first origin response tells us the length; wait briefly for it.
         awaitMetadata(deadline: Date().addingTimeInterval(Self.metadataTimeout)) { [weak self] ready in
             guard let self else { return }
-            guard ready, !self.redirectAll, self.totalLength > 0 else {
+            let range = { () -> (Int64, Int64?)? in
+                requestedRange.map { r in
+                    let resolved = r.resolved(total: self.totalLength)
+                    return (resolved.start, resolved.endInclusive)
+                }
+            }
+            if self.redirectAll {
+                // The cache-only lane never touches the origin — its whole
+                // contract is "disk or nothing".
+                if cacheOnly { self.sendSimple(connection, "503 Service Unavailable"); return }
+                // Coming back: keep the engine on the proxy (see `startRelay`).
+                guard self.recoveryPending, self.rangeCapable, self.totalLength > 0 else {
+                    self.sendRedirect(connection)
+                    return
+                }
+                self.beginResponse(connection, method: method, range: range())
+                return
+            }
+            guard ready, self.totalLength > 0 else {
                 // An origin that hasn't answered the opening request by now is
                 // not going to be a useful cache source. Bail the SESSION, not
                 // just this request: redirecting one request left the session
                 // alive, so every subsequent request paid the same wait again
                 // and startup crawled instead of falling back.
-                if !self.redirectAll, self.totalLength <= 0 {
-                    self.failSession("origin sent no length within \(Int(Self.metadataTimeout))s",
-                                     retryable: false)
-                }
-                // The cache-only lane never redirects to the origin — its whole
-                // contract is "disk or nothing".
+                self.failSession("origin sent no length within \(Int(Self.metadataTimeout))s",
+                                 retryable: false)
                 if cacheOnly { self.sendSimple(connection, "503 Service Unavailable") }
                 else { self.sendRedirect(connection) }
                 return
             }
-            let range = requestedRange.map { r -> (Int64, Int64?) in
-                let resolved = r.resolved(total: self.totalLength)
-                return (resolved.start, resolved.endInclusive)
-            }
-            self.beginResponse(connection, method: method, range: range, cacheOnly: cacheOnly)
+            self.beginResponse(connection, method: method, range: range(), cacheOnly: cacheOnly)
         }
     }
 
@@ -1746,12 +1835,17 @@ final class MediaCacheServer {
 
         requestTrail("\(cacheOnly ? "/t" : "/m") \(method) start=\(start) end=\(endExclusive)"
             + " covEnd=\(coverageEnd(from: start)) head=\(downloadHead) ranges=\(ranges.count)")
+        // The cache is down for a moment. What is already on disk is still
+        // good; anything else comes from the origin, through here.
+        if redirectAll, coverageEnd(from: start) < endExclusive {
+            startRelay(connection, method: method, ranged: range != nil, start: start, endExclusive: endExclusive)
+            return
+        }
         // No 307 from here on, startup hold or not: AetherEngine pins any
         // redirect target it follows for the rest of the session, so one
         // redirect silently took every later read off the cache. During the
         // hold a small read side-fetches and an open-ended one moves the single
         // worker to it (`repositionForSeek(force:)` below).
-        var passThroughRead = false
         // Cache-only lane: what's on disk or a fast refusal — no jump, no
         // redirect, no waiting on the network.
         if cacheOnly {
@@ -1767,51 +1861,21 @@ final class MediaCacheServer {
         // nothing repositions, nothing thrashes, and several concurrent probe
         // readers each just become demand.
         else {
-            let windowStart = windowed
-                ? ranges.first(where: { $0.end > Self.headerProtectBytes })?.start : nil
             let read = CacheReadRoute.Read(
                 start: start, endExclusive: endExclusive, total: total,
                 covered: coverageEnd(from: start) > start, cacheOnly: false,
-                rangeCapable: rangeCapable, behindWindow: windowStart.map { start < $0 } ?? false)
+                rangeCapable: rangeCapable)
             switch CacheReadRoute.decide(read, sideFetchMaxBytes: Self.sideFetchMaxBytes) {
             case .sideFetch:
                 requestTrail("SIDE-FETCH \(start)..<\(endExclusive)")
                 sideFetch(start: start, endExclusive: endExclusive)
-            case .passThrough:
-                // Behind the sliding window — those bytes were EVICTED and the
-                // window will not go back for them. This one reader is relayed
-                // from the origin, uncached; a 307 would have moved the whole
-                // session off the cache.
-                passThroughRead = true
             case .serve, .repositionAndServe:
                 break   // the media-read path below registers and repositions
             }
         }
-        let mediaRead = !cacheOnly && !passThroughRead && endExclusive - start > Self.sideFetchMaxBytes
+        let mediaRead = !cacheOnly && endExclusive - start > Self.sideFetchMaxBytes
 
-        let contentType: String
-        switch origin?.pathExtension.lowercased() {
-        case "mp4", "m4v": contentType = "video/mp4"
-        case "mkv": contentType = "video/x-matroska"
-        case "avi": contentType = "video/x-msvideo"
-        case "ts": contentType = "video/mp2t"
-        default: contentType = "application/octet-stream"
-        }
-        var head = range == nil
-            ? "HTTP/1.1 200 OK\r\n"
-            : "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \(start)-\(endExclusive - 1)/\(total)\r\n"
-        head += """
-        Content-Type: \(contentType)\r
-        Content-Length: \(endExclusive - start)\r
-        Accept-Ranges: bytes\r
-        Connection: close\r
-        \r
-
-        """
-        if passThroughRead {
-            passThrough(connection, head: head, method: method, start: start, endExclusive: endExclusive)
-            return
-        }
+        let head = responseHead(ranged: range != nil, start: start, endExclusive: endExclusive)
         // Only PLAYBACK readers steer eviction, demand and the playhead
         // estimate. Metadata reads must not: one cue read at the tail of a
         // 22 GB file dragged the "playhead" to the end of the film, which
@@ -1851,6 +1915,29 @@ final class MediaCacheServer {
         })
     }
 
+    private func responseHead(ranged: Bool, start: Int64, endExclusive: Int64) -> String {
+        let contentType: String
+        switch origin?.pathExtension.lowercased() {
+        case "mp4", "m4v": contentType = "video/mp4"
+        case "mkv": contentType = "video/x-matroska"
+        case "avi": contentType = "video/x-msvideo"
+        case "ts": contentType = "video/mp2t"
+        default: contentType = "application/octet-stream"
+        }
+        var head = !ranged
+            ? "HTTP/1.1 200 OK\r\n"
+            : "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \(start)-\(endExclusive - 1)/\(totalLength)\r\n"
+        head += """
+        Content-Type: \(contentType)\r
+        Content-Length: \(endExclusive - start)\r
+        Accept-Ranges: bytes\r
+        Connection: close\r
+        \r
+
+        """
+        return head
+    }
+
     /// Pump bytes from the cache file to the player as they become available.
     /// Backpressure is the send-completion; availability gaps poll at 80ms —
     /// crude, but local, cheap, and immune to lost-wakeup bugs.
@@ -1878,7 +1965,13 @@ final class MediaCacheServer {
             // Nothing on disk here yet. If the download has died this will
             // never change — cut the connection so the engine's own failover
             // takes over (its retry meets `redirectAll` and plays direct).
-            let stalled = stalledSince.map { Date().timeIntervalSince($0) > Self.stallTimeout } ?? false
+            let now = Date()
+            // With the network down every source looks dead. Hold both clocks
+            // until it is back rather than giving up on this one.
+            let networkUp = NetworkPathWatch.shared.isSatisfied
+            demand.readerWaiting(at: now, networkUp: networkUp)
+            let stalled = networkUp
+                && (stalledSince.map { now.timeIntervalSince($0) > Self.stallTimeout } ?? false)
             // THE DOWNLOAD'S OWN CLOCK, not just this connection's.
             //
             // `stalledSince` is per-connection, and an engine waiting on bytes
@@ -1889,16 +1982,18 @@ final class MediaCacheServer {
             // picture that had been dead for over a minute with the stall
             // timeout at 25s and no failure recorded.
             //
-            // Whether the DOWNLOAD has written anything cannot be reset by a
-            // reconnect, which is exactly why it is the signal that has to
-            // decide this.
+            // How long demand has gone UNMET is kept per session, so a
+            // reconnect cannot reset it (`CacheDemandClock`). It used to be the
+            // time since the last write, which a reconnect can't reset either —
+            // but a download that went quiet because there was nothing left to
+            // fetch looked dead too, and the first skip after a pause failed
+            // the session before the new request could answer.
             // Not while parked for space: that is the download deliberately
             // NOT writing, and `resumeIfRoom` below (with its own wedge
             // timeout) is what governs it. Counting that idle time here failed
             // the session the moment a reader hit an uncovered byte after 25s
             // of a full window — before eviction had a chance to make room.
-            let downloadDead = !pausedForSpace
-                && Date().timeIntervalSince(lastWriteAt) > Self.stallTimeout
+            let downloadDead = !pausedForSpace && demand.isDead(at: now, timeout: Self.stallTimeout)
             if redirectAll || stalled || downloadDead {
                 requestTrail("STALL-DROP at \(offset) (covEnd=\(coverageEnd(from: offset)))", important: true)
                 // FAIL OPEN, for real — but only when the DOWNLOAD is what
@@ -1916,7 +2011,7 @@ final class MediaCacheServer {
                 // whole title on its account threw away a working session.
                 if stalled || downloadDead {
                     if downloadDead {
-                        failSession("no bytes written anywhere for \(Int(Self.stallTimeout))s")
+                        failSession("a reader waited \(Int(Self.stallTimeout))s and no bytes arrived")
                     } else {
                         requestTrail("dropping a stalled reader at \(offset) — the download is still running",
                                      important: true)
@@ -1957,7 +2052,7 @@ final class MediaCacheServer {
             if !pausedForSpace { kickPool() }
             q.asyncAfter(deadline: .now() + 0.08) { [weak self] in
                 self?.serve(connection, reader: reader, offset: offset,
-                            endExclusive: endExclusive, stalledSince: stalledSince ?? Date(),
+                            endExclusive: endExclusive, stalledSince: networkUp ? (stalledSince ?? now) : now,
                             cacheOnly: cacheOnly, mediaRead: mediaRead)
             }
             return
@@ -2177,9 +2272,9 @@ final class MediaCacheServer {
 
     /// Fail-open path: hand the engine the origin and get out of the way.
     ///
-    /// Whole-session only (`failSession` / `redirectAll`, or no metadata to
-    /// serve from): AetherEngine pins a redirect target for the rest of the
-    /// session, so a 307 is never a per-read answer.
+    /// Only when the cache is not coming back: AetherEngine pins a redirect
+    /// target for the rest of the session, so a 307 is never a per-read answer
+    /// and never sent while a retry is pending (`startRelay`).
     private func sendRedirect(_ connection: NWConnection) {
         PlayerProbe.event("cache", "redirect (engine will pin origin)")
         // Where the add-on's link resolved to, when known: the engine skips
@@ -2275,6 +2370,10 @@ final class MediaCacheServer {
     fileprivate func downloaderGotResponse(_ response: HTTPURLResponse, requestedOffset: Int64) -> ResponseVerdict {
         switch response.statusCode {
         case 206:
+            // BEFORE a byte is written: the right file, at the right place?
+            let check = CacheResponseCheck.check(contentRange: response.value(forHTTPHeaderField: "Content-Range"),
+                                                 requestedStart: requestedOffset, knownTotal: totalLength)
+            guard check == .accept else { return wrongBytesVerdict(response, check) }
             adoptResolvedOrigin(response)
             // "bytes X-Y/TOTAL"
             if totalLength <= 0,
@@ -2288,6 +2387,12 @@ final class MediaCacheServer {
             }
             return .allow
         case 200:
+            // A whole body of another length is another file, not an origin
+            // that can't seek. Checked first: the branch below would switch
+            // ranges off for the session on the strength of a notice clip.
+            if totalLength > 0, response.expectedContentLength > 0, response.expectedContentLength != totalLength {
+                return wrongBytesVerdict(response, .otherFile)
+            }
             if requestedOffset > 0 {
                 // Origin ignored the Range header — it can't seek. What's
                 // cached so far still serves; jumps are off the table.
@@ -2316,12 +2421,8 @@ final class MediaCacheServer {
                 fillPool()
                 return .allow
             }
-            // We already know the real length. A 200 that disagrees is not
-            // this file — fail rather than reconfigure around it.
-            if declared > 0, declared != totalLength {
-                failSession("origin changed the content length mid-session")
-                return .abandon
-            }
+            // We already know the real length, and a 200 that disagrees was
+            // turned away above.
             publishSnapshot()
             guard configureBudget() else { return .abandon }
             fillPool()
@@ -2333,6 +2434,30 @@ final class MediaCacheServer {
             return refusalVerdict(response, requestedOffset: requestedOffset)
         }
     }
+
+    /// The link answered with something other than the bytes asked for.
+    ///
+    /// Usually a debrid link that expired and was re-resolved: the add-on may
+    /// answer with a notice clip, or another release. Writing that into the
+    /// cache file would splice it into the film, so nothing is written and the
+    /// URL is forgotten. A few tries for a good one, then the link is finished
+    /// and the player moves to the next source.
+    private func wrongBytesVerdict(_ response: HTTPURLResponse, _ check: CacheResponseCheck) -> ResponseVerdict {
+        PlayerProbe.event("cache", check == .otherFile
+            ? "REFUSED a response from another file (\(response.expectedContentLength) bytes offered, film is \(totalLength))"
+            : "REFUSED a response that starts in the wrong place")
+        staleResolvedOrigin = response.url
+        resolvedOrigin = nil
+        wrongBytesCount += 1
+        if wrongBytesCount <= 4 { return .retryLater(1) }
+        failSession("the link no longer leads to this film", retryable: false)
+        let notify = onOriginRefusedRanges
+        DispatchQueue.main.async { notify?("the link no longer leads to this film") }
+        return .abandon
+    }
+
+    /// Wrong-file answers since the last good write.
+    private var wrongBytesCount = 0
 
     /// The pool's throttle bookkeeping for a 429/503, from a worker or a side
     /// fetch.
@@ -2391,6 +2516,9 @@ final class MediaCacheServer {
         publishSnapshot()
     }
 
+    /// What an expired signed link answers with (TorBox's CDN says 400).
+    private static let staleLinkStatuses: Set<Int> = [400, 401, 403, 404, 410]
+
     /// Any other refusal (stale resolved link, or a real failure).
     private func refusalVerdict(_ response: HTTPURLResponse, requestedOffset: Int64) -> ResponseVerdict {
         let status = response.statusCode
@@ -2407,7 +2535,7 @@ final class MediaCacheServer {
         // Dolby Vision and started playing on its own. Only the RESOLVED
         // URL is treated this way; a 400 from the add-on's own URL still
         // fails below.
-        let staleLinkStatuses: Set<Int> = [400, 401, 403, 404, 410]
+        let staleLinkStatuses = Self.staleLinkStatuses
         // A sibling's refusal of the link that was ALREADY found stale:
         // the re-resolve is under way, so this worker just tries again.
         if staleLinkStatuses.contains(status), let stale = staleResolvedOrigin,
@@ -2484,6 +2612,13 @@ final class MediaCacheServer {
             try writeHandle.seek(toOffset: UInt64(offset))
             try writeHandle.write(contentsOf: data)
             lastWriteAt = Date()
+            demand.bytesArrived()
+            wrongBytesCount = 0
+            // Back and running for a while: the next failure is a new one.
+            if let at = recoveredAt, Date().timeIntervalSince(at) > CacheRecovery.healthyAfter {
+                recoveredAt = nil
+                recoveryAttempts = 0
+            }
             writtenTotal += Int64(data.count)
             // Sliding download-rate window (~2s) for the player's status
             // panel. On q, like every other write-path field.
@@ -2641,8 +2776,7 @@ final class MediaCacheServer {
         guard !redirectAll, writeHandle != nil, let origin else { return }
         let target = rangeCapable ? Self.workerCount : 1
         while workers.count < target {
-            workers.append(SegmentDownloader(server: self, origin: origin,
-                                              headers: sessionHeaders, queue: q))
+            workers.append(SegmentDownloader(server: self, origin: origin, queue: q))
         }
         kickPool()
     }
@@ -2698,6 +2832,8 @@ final class MediaCacheServer {
     /// When a worker last wrote bytes — the download's own heartbeat, which is
     /// what separates "the origin is gone" from "this one reader is waiting".
     private var lastWriteAt = Date()
+    /// How long a waiting reader has gone without anything arriving.
+    private var demand = CacheDemandClock()
 
     /// Last live storage sample and when it was taken (q-confined). The budget
     /// is fixed, but the free space around it is not — see `enforceStorageFloor`.
@@ -2894,7 +3030,10 @@ final class MediaCacheServer {
         // 256 MB of ordinary watching, so the list filled with the last sixteen
         // steps of continuous playback and held nothing the viewer had actually
         // jumped to: exactly the film the archive did NOT need to be told about.
-        noteVisited(offset)
+        //
+        // Only within a moment of a real seek: AetherEngine opens a new reader
+        // every 32 MB of ordinary watching, and each one arrives here.
+        if Date().timeIntervalSince(lastSeekAt) <= 2 { noteVisited(offset) }
         guard offset < totalLength, coverageEnd(from: offset) == offset else { return }
         // Somebody is already pulling toward this point.
         let covered = workers.contains { worker in
@@ -3360,7 +3499,12 @@ final class MediaCacheServer {
     /// Recovery attempts made this session, so a origin that is simply broken
     /// can't be retried forever.
     private var recoveryAttempts = 0
-    private static let maxRecoveryAttempts = 3
+    private static let maxRecoveryAttempts = CacheRecovery.maxAttempts
+    /// The session is down and a retry is booked: reads are relayed, not
+    /// redirected, so the engine is still here when it comes back.
+    private var recoveryPending = false
+    /// When the last retry reopened the tap; nil once it has proved itself.
+    private var recoveredAt: Date?
 
     /// Give up on the cache and play from the origin — but, for a failure that
     /// could be a passing thing, come back and try again.
@@ -3384,26 +3528,37 @@ final class MediaCacheServer {
     }
 
     private func scheduleCacheRetry(retryable: Bool) {
-        guard retryable, recoveryAttempts < Self.maxRecoveryAttempts,
+        // Without a length or ranges the reads can't be relayed, so the engine
+        // is sent to the origin for good: a retry would only bring the download
+        // back for nobody, against the playback's own connection.
+        guard retryable, recoveryAttempts < Self.maxRecoveryAttempts, totalLength > 0, rangeCapable,
               writeHandle != nil, origin != nil else { return }
         recoveryAttempts += 1
         // Backed off, so a genuinely dead origin costs three attempts and
         // then stops rather than a request every twenty seconds.
-        let delay = TimeInterval(20 << (recoveryAttempts - 1))
+        let delay = CacheRecovery.delay(attempt: recoveryAttempts)
+        recoveryPending = true
+        recoveredAt = nil
         let attempt = recoveryAttempts
         PlayerProbe.event("cache", "will retry the cache in \(Int(delay))s (attempt \(attempt) of \(Self.maxRecoveryAttempts))")
         q.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.redirectAll, self.recoveryAttempts == attempt,
                   self.writeHandle != nil, self.origin != nil else { return }
             // The file and everything already on disk are still good — this
-            // is only re-opening the tap. The engine keeps the proxy as its
-            // base URL through a 307, so its next range request comes back
+            // is only re-opening the tap. The reads were relayed meanwhile, so
+            // the engine never left the proxy: its next range request comes
             // here and is served from the cache again.
             self.redirectAll = false
+            self.recoveryPending = false
+            self.recoveredAt = Date()
             self.failureReason = nil
             self.pausedForSpace = false
-            self.pausedForSpaceSince = nil
             self.lastWriteAt = Date()
+            self.demand = CacheDemandClock()
+            // One connection, and the ramp from there: a relay may still be
+            // finishing its range on the same provider.
+            self.parallelLimit = 1
+            self.lastRampAt = Date()
             NSLog("[OrivioCache] retrying the cache session (attempt %d)", attempt)
             PlayerProbe.event("cache", "RETRYING the cache session (attempt \(attempt))")
             self.ensurePool()
@@ -3421,13 +3576,13 @@ final class MediaCacheServer {
         // the stream back to the origin; leaving it parked would keep
         // `resumeIfRoom` coming back here.
         pausedForSpace = false
-        pausedForSpaceSince = nil
+        recoveryPending = false
         // Fail OPEN, but never silently: the reason reaches the colour trail
         // (readable live over the dev probe endpoint) and the snapshot, so
         // the UI knows the cache is gone and the band can fall back honestly.
-        NSLog("[OrivioCache] session failed: %@ — redirecting to origin", reason)
+        NSLog("[OrivioCache] session failed: %@", reason)
         PlayerProbe.event("cache", "SESSION FAILED: \(reason)")
-        PlayerViewModel.colorTrail("cache session failed: \(reason) — direct playback from origin")
+        PlayerViewModel.colorTrail("cache session failed: \(reason) — playing from origin")
         failureReason = reason
         redirectAll = true
         for worker in workers { worker.cancel() }
@@ -3446,31 +3601,36 @@ final class MediaCacheServer {
         // could not read. On a near-full Apple TV that is precisely how the
         // cache filled the disk and took the system down with it. Refusing to
         // cache is a slower film; gambling the box is not a trade.
-        guard let free = volumeFreeBytes() else {
+        guard let raw = volumeFreeBytes() else {
             failSession("could not read the Apple TV's free space — not caching this stream",
                         retryable: false)
             return false
         }
+        // The previous film's file may still be on its way out.
+        let free = raw + reclaimingBytes
         lastKnownFreeBytes = free
         freeSpaceCheckedAt = Date()
-        let available = max(0, free - Self.slackBytes)
         let totalGB = Double(totalLength) / 1e9
         let freeGB = Double(free) / 1e9
-        if totalLength <= available {
+        let window: Int64
+        switch CacheBudget.plan(total: totalLength, free: free, rangeCapable: rangeCapable) {
+        case .wholeFile:
             budget = totalLength
             windowed = false
             publishSnapshot()
             return true
-        }
-        guard rangeCapable else {
-            failSession(String(format: "file is %.1f GB with %.1f GB free, and the origin can't seek — a sliding window needs range requests", totalGB, freeGB))
+        case .window(let bytes):
+            window = bytes
+        // Statements of fact, so not retried: a retry skipped this check and
+        // downloaded with no budget at all.
+        case .needsRanges:
+            failSession(String(format: "file is %.1f GB with %.1f GB free, and the origin can't seek — a sliding window needs range requests", totalGB, freeGB), retryable: false)
+            return false
+        case .noRoom:
+            failSession(String(format: "not enough space even for a sliding window (file is %.1f GB, %.1f GB free)", totalGB, freeGB), retryable: false)
             return false
         }
-        guard available >= Self.minWindowBytes else {
-            failSession(String(format: "not enough space even for a sliding window (file is %.1f GB, %.1f GB free)", totalGB, freeGB))
-            return false
-        }
-        budget = available
+        budget = window
         windowed = true
         publishSnapshot()
         let line = String(format: "cache: sliding window — %.1f GB of the %.1f GB file, evicting behind playback", Double(budget) / 1e9, totalGB)
@@ -3512,56 +3672,47 @@ final class MediaCacheServer {
             return true
         }
         freeSpaceCheckedAt = now
-        guard let free = volumeFreeBytes() else {
+        guard let raw = volumeFreeBytes() else {
             // Unknowable is not a licence to write blind. If no budget was ever
             // established, stand the cache down rather than gamble the box.
             if budget <= 0 { failStorageEmergency(free: 0); return false }
             return true
         }
+        // Space already handed back but not yet released counts as free: the
+        // punches run on their own queue, and measuring right after booking
+        // one used to read "still short" and park a download that had just
+        // made its room.
+        let free = raw + bytesOnTheirWayBack
         lastKnownFreeBytes = free
         guard free < Self.slackBytes else { return true }
         let shortfall = Self.slackBytes - free
         PlayerProbe.event("cache", "STORAGE FLOOR — \(free / 1_048_576)MB free,"
             + " need \(shortfall / 1_048_576)MB back")
         PlayerProbe.note("lastStorageFloor", "\(free / 1_048_576)MB free")
-        // Try to hand the space back before giving anything up.
-        if windowed {
-            evictOldest(target: shortfall + Self.resumeHeadroomBytes)
-            if let after = volumeFreeBytes(), after >= Self.slackBytes {
-                publishSnapshot()
-                return true
-            }
-            // Still short: there may be nothing evictable this instant (it is
-            // all lead, or a live reader's rewind margin). Park the download
-            // and let playback coast on what is on disk; the window frees
-            // itself as the viewer advances.
-            pauseForStorage()
-            return true
+        // Trim the cache to what the volume can bear now, and keep it there, so
+        // the floor isn't hit again a minute later. A film that fitted whole
+        // becomes a sliding window; it used to lose its whole file here.
+        guard raw >= CacheBudget.criticalBytes, rangeCapable, !evictionBroken,
+              let trimmed = CacheBudget.trimmed(used: usedBytes(), budget: budget, shortfall: shortfall,
+                                                headroom: Self.resumeHeadroomBytes) else {
+            failStorageEmergency(free: free)
+            return false
         }
-        // Full-file mode has nothing to evict — the whole premise was that the
-        // film fit. The volume has lost space underneath us, so the only safe
-        // move is to give the cache file back and let the engine play direct.
-        failStorageEmergency(free: free)
-        return false
+        windowed = true
+        budget = trimmed
+        PlayerProbe.event("cache", "window trimmed to \(trimmed / 1_048_576)MB")
+        evictOldest(target: shortfall + Self.resumeHeadroomBytes)
+        lastKnownFreeBytes = raw + bytesOnTheirWayBack
+        // Nothing to spare this instant (it is all lead, or a live reader's
+        // rewind margin): park, and let playback coast on what is on disk.
+        if usedBytes() + Self.writeHeadroomBytes > budget { pauseForSpaceIfNeeded() }
+        publishSnapshot()
+        return true
     }
 
-    /// Park the download because the VOLUME is low, not because the window is
-    /// full.
-    ///
-    /// Separate from `pauseForSpaceIfNeeded`, which re-checks the budget and may
-    /// decide nothing is wrong — and that is exactly the case the floor exists
-    /// for: the window is within budget while the box around it is running out
-    /// of room.
-    private func pauseForStorage() {
-        guard !pausedForSpace else { return }
-        pausedForSpace = true
-        pausedForSpaceSince = Date()
-        for worker in workers { worker.cancelSegment() }
-        publishSnapshot()
-        NSLog("[OrivioCache] storage floor reached (%lld bytes free) — download parked",
-              lastKnownFreeBytes)
-        PlayerProbe.event("cache", "STORAGE FLOOR — download parked"
-            + " (\(lastKnownFreeBytes / 1_048_576)MB free)")
+    /// Bytes given up but not yet released by the filesystem.
+    private var bytesOnTheirWayBack: Int64 {
+        reclaimingBytes + pendingPunches.values.reduce(0) { $0 + ($1.end - $1.start) }
     }
 
     /// The volume is critically low: stop writing and DELETE the cache file,
@@ -3583,27 +3734,38 @@ final class MediaCacheServer {
         try? writeHandle?.close()
         writeHandle = nil
         punchHandle = nil
-        if let fileURL {
-            let doomed = fileURL.deletingLastPathComponent()
-                .appendingPathComponent("expired-\(UUID().uuidString).bin")
-            if (try? FileManager.default.moveItem(at: fileURL, to: doomed)) != nil {
-                DispatchQueue.global(qos: .utility).async {
-                    try? FileManager.default.removeItem(at: doomed)
-                }
-            } else {
-                try? FileManager.default.removeItem(at: fileURL)
-            }
-        }
-        fileURL = nil
+        discardCacheFileLocked()
         ranges = []
         totalLength = -1
         budget = 0
         windowed = false
         pausedForSpace = false
-        pausedForSpaceSince = nil
         publishSnapshot()
     }
 
+    /// Bytes in deleted cache files the filesystem hasn't released yet. The
+    /// next film measures free space within a second of the last one's file
+    /// being dropped, and without this found the disk full of it.
+    private var reclaimingBytes: Int64 = 0
+
+    /// Rename the cache file away and unlink it off `q` (see the teardown's
+    /// note on why). Call before `ranges` is cleared.
+    private func discardCacheFileLocked() {
+        guard let file = fileURL else { return }
+        fileURL = nil
+        let doomed = file.deletingLastPathComponent()
+            .appendingPathComponent("expired-\(UUID().uuidString).bin")
+        guard (try? FileManager.default.moveItem(at: file, to: doomed)) != nil else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+        let held = usedBytes()
+        reclaimingBytes += held
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            try? FileManager.default.removeItem(at: doomed)
+            self?.q.async { self?.reclaimingBytes -= held }
+        }
+    }
 
     /// Bytes currently held on disk.
     private func usedBytes() -> Int64 {
@@ -3789,7 +3951,7 @@ final class MediaCacheServer {
         var kept: [CachedRange] = []
         // OLDEST FIRST. This is the whole policy.
         for range in ranges.sorted(by: { $0.born < $1.born }) {
-            guard freed < target else { kept.append(range); continue }
+            guard freed < target, !evictionBroken else { kept.append(range); continue }
             // EVERY evictable piece of the run, not only its first.
             //
             // This used to take `evictable(range).first` and skip the whole
@@ -3837,7 +3999,6 @@ final class MediaCacheServer {
             for span in survivors where span.end > span.start {
                 kept.append(CachedRange(start: span.start, end: span.end, born: range.born))
             }
-            if evictionBroken { break }
         }
         if freed > 0 {
             ranges = kept.sorted { $0.start < $1.start }
@@ -3866,7 +4027,6 @@ final class MediaCacheServer {
         for worker in workers { worker.cancelSegment() }
         publishSnapshot()
         NSLog("[OrivioCache] window full (%lld of %lld) — download paused until playback advances", usedBytes(), budget)
-        pausedForSpaceSince = Date()
         PlayerProbe.event("cache", "WINDOW FULL — download paused"
             + " (used=\(usedBytes() / 1_048_576)MB budget=\(budget / 1_048_576)MB"
             + " slowestReader=\(minActiveRead() / 1_048_576)MB)")
@@ -3887,7 +4047,12 @@ final class MediaCacheServer {
     private func reapStalledWorkers() {
         guard !redirectAll, !pausedForSpace, writeHandle != nil else { return }
         guard Date().timeIntervalSince(lastWriteAt) > Self.workerStallTimeout else { return }
-        let stuck = workers.filter { !$0.isIdle && $0.pendingSegment != nil }
+        // Each on its own clock: after a quiet spell the pool's last write is
+        // old, and a worker that has only just been handed a segment isn't stuck.
+        let clock = CFAbsoluteTimeGetCurrent()
+        let stuck = workers.filter {
+            $0.pendingSegment != nil && clock - $0.progressMarkAt > Self.workerStallTimeout
+        }
         guard !stuck.isEmpty else { return }
         lastWriteAt = Date()   // one reap per window, not one per poll
         PlayerProbe.event("cache", "reaping \(stuck.count) stalled worker(s) — no bytes for"
@@ -3904,21 +4069,19 @@ final class MediaCacheServer {
     /// try to slide it and pick the download back up.
     private func resumeIfRoom() {
         guard pausedForSpace else { return }
-        // A window within budget can still be parked because the VOLUME is
-        // below the storage floor. Hold until there is real room — and sample
-        // here, because a parked download writes nothing, so the write-path
-        // sampler is not running to notice the recovery.
+        // The VOLUME can be below the storage floor too. Sample here, because a
+        // parked download writes nothing, so the write-path sampler is not
+        // running to notice the recovery — and give more back while it lasts.
         if lastKnownFreeBytes >= 0, lastKnownFreeBytes < Self.slackBytes {
-            let now = Date()
-            if now.timeIntervalSince(freeSpaceCheckedAt) >= Self.freeSpaceCheckInterval {
-                freeSpaceCheckedAt = now
-                if let free = volumeFreeBytes() { lastKnownFreeBytes = free }
-            }
-            if lastKnownFreeBytes < Self.slackBytes { return }
+            enforceStorageFloor()
+            guard pausedForSpace, !redirectAll else { return }
         }
-        let over = max(usedBytes() + Self.resumeHeadroomBytes - budget, 0)
-        evictOldest(target: over + Self.resumeHeadroomBytes)
-        guard usedBytes() + Self.resumeHeadroomBytes <= budget else {
+        let belowFloor = lastKnownFreeBytes >= 0 && lastKnownFreeBytes < Self.slackBytes
+        if !belowFloor {
+            let over = max(usedBytes() + Self.resumeHeadroomBytes - budget, 0)
+            evictOldest(target: over + Self.resumeHeadroomBytes)
+        }
+        guard !belowFloor, usedBytes() + Self.resumeHeadroomBytes <= budget else {
             // NEVER WEDGE. A reader waiting for bytes the download is parked
             // from fetching is a deadlock with no way out of itself, and the
             // stall timeout in `serve` cannot break it: the engine closes and
@@ -3939,16 +4102,17 @@ final class MediaCacheServer {
             // (The lead is bounded now, so the window should not fill like that
             // in the first place — but "full with a deep buffer" is a fine
             // steady state whenever it does, and must not be fatal.)
+            // The clock is the READER's wait, not how long the window has been
+            // full: that can be many minutes, and the first skip out of it
+            // must get the same patience as any other.
             let readerIsWaiting = Date().timeIntervalSince(lastReaderWaitAt) < 2
-            if readerIsWaiting, let since = pausedForSpaceSince,
-               Date().timeIntervalSince(since) > Self.wedgeTimeout {
+            if readerIsWaiting, demand.isDead(at: Date(), timeout: Self.wedgeTimeout) {
                 failSession("a reader has waited \(Int(Self.wedgeTimeout))s"
                     + " on a full window with nothing evictable")
             }
             return
         }
         pausedForSpace = false
-        pausedForSpaceSince = nil
         kickPool()
         publishSnapshot()
         NSLog("[OrivioCache] window slid — download resumed")
@@ -3958,8 +4122,40 @@ final class MediaCacheServer {
 
 // MARK: - Segment downloader
 
-/// One bounded range fetch on its own connection, for data far from the
-/// sequential frontier (a container's index).
+/// One reader relayed from the origin while the cache is coming back
+/// (`MediaCacheServer.startRelay`). Confined to the server's queue.
+private final class PassThroughRelay {
+    let connection: NWConnection
+    let start: Int64
+    let endExclusive: Int64
+    /// The next byte to ask the origin for.
+    var fetchFrom: Int64
+    /// The next byte owed to the reader.
+    var sent: Int64
+    /// Chunks asked for and not yet handed to the connection, by start offset.
+    var outstanding: Set<Int64> = []
+    var fetchers: [Int64: SideFetcher] = [:]
+    /// Fetched chunks waiting for their turn.
+    var landed: [Int64: Data] = [:]
+    var sending = false
+
+    init(connection: NWConnection, start: Int64, endExclusive: Int64) {
+        self.connection = connection
+        self.start = start
+        self.endExclusive = endExclusive
+        fetchFrom = start
+        sent = start
+    }
+
+    func cancel() {
+        for fetcher in fetchers.values { fetcher.cancel() }
+        fetchers = [:]
+        landed = [:]
+    }
+}
+
+/// One bounded range fetch, for data far from the sequential frontier (a
+/// container's index) or one chunk of a relay.
 ///
 /// Delegate-based rather than a completion-handler `dataTask`, for one
 /// specific reason: a completion handler buffers the ENTIRE response before
@@ -3967,74 +4163,56 @@ final class MediaCacheServer {
 /// answers 200 with the whole file would be held in memory in full — a 4 GB
 /// remux is a jetsam kill on a 3 GB box, and writing it at the requested
 /// offset would corrupt the cache besides. Here the response is inspected
-/// first and anything but a 206 is cancelled before a byte is buffered.
-/// One reader behind the sliding window, relayed from the origin
-/// (`MediaCacheServer.passThrough`). Confined to the server's queue.
-private final class PassThroughRelay {
-    let connection: NWConnection
-    let endExclusive: Int64
-    /// The next byte to ask the origin for.
-    var fetchFrom: Int64
-    /// The next byte owed to the reader.
-    var sent: Int64
-    /// A fetched chunk waiting for the previous send to finish.
-    var ready: Data?
-    var fetcher: SideFetcher?
-    var sending = false
-    var attempt = 0
-
-    init(connection: NWConnection, start: Int64, endExclusive: Int64) {
-        self.connection = connection
-        self.endExclusive = endExclusive
-        fetchFrom = start
-        sent = start
-    }
-}
-
+/// first and anything but the bytes asked for is cancelled before a byte is
+/// buffered.
 private final class SideFetcher: NSObject, URLSessionDataDelegate {
+    private let start: Int64
     private let span: Int64
-    /// The bytes, or nil with the HTTP status when the origin refused.
+    private let knownTotal: Int64
+    /// The bytes, or nil with the HTTP status when the origin refused (206 when
+    /// it answered with other bytes), or nil and nil when it never answered.
     private let completion: (Data?, Int?) -> Void
-    private var session: URLSession!
+    private var task: URLSessionDataTask?
     private var buffer = Data()
     private var finished = false
 
-    init(origin: URL, headers: [String: String]? = nil,
-         start: Int64, endExclusive: Int64, queue: DispatchQueue,
+    /// The task keeps this object alive as its delegate until it completes, so
+    /// forgetting a fetcher doesn't stop it: `cancel()` does.
+    init(session: URLSession, origin: URL, headers: [String: String]? = nil,
+         start: Int64, endExclusive: Int64, knownTotal: Int64,
          completion: @escaping (Data?, Int?) -> Void) {
+        self.start = start
         span = endExclusive - start
+        self.knownTotal = knownTotal
         self.completion = completion
         super.init()
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 20
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // The bytes are already being written to our own cache file; letting
-        // URLCache take a second copy is pure overhead.
-        config.urlCache = nil
-        let delegateQueue = OperationQueue()
-        delegateQueue.underlyingQueue = queue
-        delegateQueue.maxConcurrentOperationCount = 1
-        session = URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
         var request = URLRequest(url: origin)
         for (key, value) in headers ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
         }
         request.setValue("bytes=\(start)-\(endExclusive - 1)", forHTTPHeaderField: "Range")
-        session.dataTask(with: request).resume()
+        let task = session.dataTask(with: request)
+        task.delegate = self
+        self.task = task
+        task.resume()
     }
 
     func urlSession(_: URLSession, dataTask _: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let status = (response as? HTTPURLResponse)?.statusCode, status == 206 else {
+        let http = response as? HTTPURLResponse
+        guard http?.statusCode == 206,
+              CacheResponseCheck.check(contentRange: http?.value(forHTTPHeaderField: "Content-Range"),
+                                       requestedStart: start, knownTotal: knownTotal) == .accept else {
             completionHandler(.cancel)
-            finish(nil, status: (response as? HTTPURLResponse)?.statusCode)
+            finish(nil, status: http?.statusCode)
             return
         }
         completionHandler(.allow)
     }
 
     func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !finished else { return }
         buffer.append(data)
         if Int64(buffer.count) > span {   // origin sending more than asked
             dataTask.cancel()
@@ -4046,23 +4224,20 @@ private final class SideFetcher: NSObject, URLSessionDataDelegate {
         finish(error == nil && !buffer.isEmpty ? buffer : nil)
     }
 
-    /// Abandon the fetch WITHOUT calling the completion.
-    ///
-    /// Forgetting the fetcher is not enough to stop it: the session holds this
-    /// object as its delegate and this object holds the session, so an orphan
-    /// stays alive and runs to completion or its 20s timeout, and then hands
-    /// back a film that is no longer playing. Only an explicit invalidate ends
-    /// it, and the completion must not fire — see `teardownSessionLocked`.
+    /// Abandon the fetch WITHOUT calling the completion: it must not hand back
+    /// bytes from a film that is no longer playing — see
+    /// `teardownSessionLocked`.
     func cancel() {
         guard !finished else { return }
         finished = true
-        session.invalidateAndCancel()
+        task?.cancel()
+        task = nil
     }
 
     private func finish(_ data: Data?, status: Int? = nil) {
         guard !finished else { return }
         finished = true
-        session.invalidateAndCancel()
+        task = nil
         completion(data, status)
     }
 }
@@ -4074,8 +4249,6 @@ private final class SideFetcher: NSObject, URLSessionDataDelegate {
 private final class SegmentDownloader: NSObject, URLSessionDataDelegate {
     private weak var server: MediaCacheServer?
     private let origin: URL
-    /// Addon-declared headers for every origin request this worker makes.
-    private let headers: [String: String]?
     private let q: DispatchQueue
     private var session: URLSession!
     private var task: URLSessionDataTask?
@@ -4179,11 +4352,9 @@ private final class SegmentDownloader: NSObject, URLSessionDataDelegate {
         task = nil
     }
 
-    init(server: MediaCacheServer, origin: URL,
-         headers: [String: String]? = nil, queue: DispatchQueue) {
+    init(server: MediaCacheServer, origin: URL, queue: DispatchQueue) {
         self.server = server
         self.origin = origin
-        self.headers = headers
         self.q = queue
         super.init()
         session = makeSession()
@@ -4231,7 +4402,9 @@ private final class SegmentDownloader: NSObject, URLSessionDataDelegate {
         // The resolved CDN URL once the pool has one (on q, like every call
         // here), so each chunk skips the add-on's resolver hop.
         var request = URLRequest(url: server?.fetchURL ?? origin)
-        for (key, value) in headers ?? [:] {
+        // Addon-declared headers, as they are NOW: a re-entry may have
+        // refreshed them since this worker was made.
+        for (key, value) in server?.sessionHeaders ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
         }
         if let endExclusive {

@@ -5,9 +5,9 @@ final class CacheReadRouteTests: XCTestCase {
     private let max = Int64(8 * 1_048_576)
 
     private func read(_ start: Int64, _ end: Int64, covered: Bool = false, cacheOnly: Bool = false,
-                      rangeCapable: Bool = true, behind: Bool = false) -> CacheReadRoute {
+                      rangeCapable: Bool = true) -> CacheReadRoute {
         CacheReadRoute.decide(.init(start: start, endExclusive: end, total: 50_000_000_000, covered: covered,
-                                    cacheOnly: cacheOnly, rangeCapable: rangeCapable, behindWindow: behind),
+                                    cacheOnly: cacheOnly, rangeCapable: rangeCapable),
                               sideFetchMaxBytes: max)
     }
 
@@ -15,18 +15,18 @@ final class CacheReadRouteTests: XCTestCase {
         XCTAssertEqual(read(0, 50_000_000_000, covered: true), .serve)
     }
 
-    func testSmallUncoveredReadIsASideFetchEvenBehindTheWindow() {
+    func testSmallUncoveredReadIsASideFetch() {
         XCTAssertEqual(read(49_000_000_000, 49_000_000_000 + 65_536), .sideFetch, "MKV cues at the tail")
         XCTAssertEqual(read(100, 100 + max), .sideFetch, "exactly the limit")
-        XCTAssertEqual(read(100, 200, behind: true), .sideFetch)
+        XCTAssertEqual(read(100, 200), .sideFetch)
     }
 
     func testOpenEndedUncoveredReadRepositionsAWorker() {
         XCTAssertEqual(read(20_000_000_000, 50_000_000_000), .repositionAndServe)
     }
 
-    func testBehindTheWindowIsAPassThroughNeverARedirect() {
-        XCTAssertEqual(read(1_000_000_000, 50_000_000_000, behind: true), .passThrough)
+    func testARewindBeforeTheResumePointIsCachedLikeAnyOtherSeek() {
+        XCTAssertEqual(read(1_000_000_000, 1_000_000_000 + 32 * 1_048_576), .repositionAndServe)
     }
 
     func testCacheOnlyAndNonRangeOriginsAreServed() {
