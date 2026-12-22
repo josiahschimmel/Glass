@@ -56,7 +56,7 @@ targets:
               - "$(PRODUCT_BUNDLE_IDENTIFIER)"
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSLocalNetworkUsageDescription: "Glass runs a small page on your network so you can add add-ons and keys from your phone."
+        NSLocalNetworkUsageDescription: "Glass runs a small page on your network so you can add add-ons and keys from your phone, and sends the rear speaker test to your laptop when you turn it on."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass

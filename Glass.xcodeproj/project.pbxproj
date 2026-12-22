@@ -107,6 +107,7 @@
 		E9187F25C7E369223955F385 /* TrackerSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE83B4D2A6714FAA1BC9427D /* TrackerSync.swift */; };
 		EAE1FF598A30614BA96F4D2C /* PlaybackEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7009E4D14FCAF5B77A1E642A /* PlaybackEngine.swift */; };
 		B1E7E4016E00000000000002 /* AetherPlaybackEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E7E4016E00000000000001 /* AetherPlaybackEngine.swift */; };
+		B1EA45BEA4E0000000000002 /* RearSpeakerTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1EA45BEA4E0000000000001 /* RearSpeakerTest.swift */; };
 		EBC309FCCED5356BA8B1DBB0 /* SettingsComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9D1F1ABD475AF49DF5597EF /* SettingsComponents.swift */; };
 		EC9C125790D1AE2EF90D8729 /* CollectionScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC54ACBD0BF52D002B8B6DC9 /* CollectionScreen.swift */; };
 		ED3763B077234AA4D910C452 /* SettingsPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7BB5728C5491C9AE395B6C /* SettingsPages.swift */; };
@@ -187,6 +188,7 @@
 		637FEAAC767FD0D394BBB323 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		7009E4D14FCAF5B77A1E642A /* PlaybackEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackEngine.swift; sourceTree = "<group>"; };
 		A1E7E4016E00000000000001 /* AetherPlaybackEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AetherPlaybackEngine.swift; sourceTree = "<group>"; };
+		A1EA45BEA4E0000000000001 /* RearSpeakerTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RearSpeakerTest.swift; sourceTree = "<group>"; };
 		7258237D0C31EDE3F1166A27 /* OrivioTVApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrivioTVApp.swift; sourceTree = "<group>"; };
 		75808707C264C3449812D0C9 /* DetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailView.swift; sourceTree = "<group>"; };
 		7C1B30D1B8F3CDC1618FC0B7 /* MetaModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetaModels.swift; sourceTree = "<group>"; };
@@ -352,6 +354,7 @@
 			children = (
 				7009E4D14FCAF5B77A1E642A /* PlaybackEngine.swift */,
 				A1E7E4016E00000000000001 /* AetherPlaybackEngine.swift */,
+				A1EA45BEA4E0000000000001 /* RearSpeakerTest.swift */,
 			);
 			path = Engine;
 			sourceTree = "<group>";
@@ -888,6 +891,7 @@
 				718FE201F99D36B8DF539A4A /* PlayActions.swift in Sources */,
 				EAE1FF598A30614BA96F4D2C /* PlaybackEngine.swift in Sources */,
 				B1E7E4016E00000000000002 /* AetherPlaybackEngine.swift in Sources */,
+				B1EA45BEA4E0000000000002 /* RearSpeakerTest.swift in Sources */,
 				40CD01278A170E0F9A840801 /* PlaybackMemory.swift in Sources */,
 				7FEC5698B805E86EE2DDE52C /* PlayerEndOverlays.swift in Sources */,
 				010FCCFAA77460671DD546D9 /* PlayerInfoSheet.swift in Sources */,

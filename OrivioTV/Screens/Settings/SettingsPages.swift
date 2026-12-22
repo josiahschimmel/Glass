@@ -407,6 +407,7 @@ private struct SubtitlesAudioSettings: View {
             PickerRow(label: "Preferred language", options: languages, selection: $player.value.preferredAudioLanguage, title: Languages.name)
             PickerRow(label: "Audio system", options: AudioSystem.allCases, selection: $player.value.audioSystem, title: \.label)
         }
+        RearSpeakerSettings()
         SettingsGroup(header: "Subtitles", footer: "Embedded tracks and OpenSubtitles are limited to English (en, eng, english).") {
             SettingsRow(label: "Language", value: "English") {}
             ToggleRow(label: "On by default", isOn: $player.value.subtitlesOnByDefault)
@@ -434,6 +435,29 @@ private struct SubtitlesAudioSettings: View {
             PickerRow(label: "Timing offset", options: stride(from: -5.0, through: 5.0, by: 0.5).map { $0 }, selection: $player.value.subtitleDelay) {
                 $0 == 0 ? "Off" : String(format: "%+.1f s", $0)
             }
+        }
+    }
+}
+
+/// Rear speaker test and Atmos layout: both off/default until changed, both kept
+/// on this Apple TV only.
+private struct RearSpeakerSettings: View {
+    @ObservedObject private var test = RearSpeakerTest.shared
+
+    var body: some View {
+        SettingsGroup(header: "Rear speaker test (experimental)",
+                      footer: "Sends the rear channels of a TrueHD Atmos film to a laptop on your network, to test other rear speakers in time with the Sonos Arc. Type the address and code into the laptop program. DD+ Atmos films are not covered. Turn it off when you're done: while it is on, anyone on your network with the code can hear what is playing.") {
+            ToggleRow(label: "Rear speaker test", isOn: Binding(get: { test.isOn }, set: { test.setOn($0) }))
+            if test.isOn {
+                SettingsRow(label: "Apple TV address", value: test.address) {}
+                SettingsRow(label: "Code", value: test.code) {}
+                SettingsRow(label: "Laptop", value: test.laptop) {}
+            }
+        }
+        .onAppear { test.startIfOn() }
+        SettingsGroup(footer: "5.1.2 is the normal setting for the Sonos Arc. 7.1.4 is an experiment and changes the next film you open.") {
+            PickerRow(label: "Atmos layout (experimental)", options: AtmosLayout.allCases,
+                      selection: Binding(get: { RearSpeakerTest.atmosLayout }, set: { RearSpeakerTest.setAtmosLayout($0) })) { $0.rawValue }
         }
     }
 }

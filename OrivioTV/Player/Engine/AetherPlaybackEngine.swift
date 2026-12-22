@@ -41,6 +41,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
     /// Ordered audio languages for the next load's single probe, so the first
     /// frame opens on the right track instead of reloading after `.ready`.
     var preferredAudioLanguages: [String] = []
+    /// Rear speaker test (Settings, off by default): nil while it is off.
+    private var rears: RearSpeakerSession?
 
     init(isLive: Bool) {
         self.live = isLive
@@ -52,6 +54,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
             self.view = surface
             self.bootError = nil
             observe(core)
+            rears = RearSpeakerTest.shared.makeSession(core: core) { [weak self] in
+                guard let self, self.audioInfo.badge?.isTrueHDAtmos == true else { return nil }
+                return self.objectLayout
+            }
         } catch {
             self.core = nil
             self.view = UIView()
@@ -62,7 +68,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private func observe(_ core: AetherEngine) {
         core.$state
             .sink { [weak self] state in
-                Task { @MainActor in self?.apply(state) }
+                Task { @MainActor in
+                    self?.rears?.stateChanged(state)
+                    self?.apply(state)
+                }
             }
             .store(in: &bag)
         // Aether can stay in .playing throughout a rebuffer. Forward both
@@ -70,6 +79,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         core.$isBuffering.removeDuplicates().dropFirst()
             .sink { [weak self] buffering in
                 Task { @MainActor in
+                    self?.rears?.bufferingChanged(buffering)
                     guard let self, self.ready, self.core?.state == .playing else { return }
                     self.delegate?.engine(self, state: buffering ? .buffering : .playing)
                 }
@@ -140,6 +150,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         set {
             rateValue = newValue
             core?.setRate(newValue)
+            rears?.rateChanged(newValue)
         }
     }
     var audioTracks: [EngineTrack] { audio }
@@ -202,7 +213,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         if badge.isAtmos { info.atmos = "Dolby Atmos" }
         switch core.audioDelivery {
         case .streamCopy: info.output = badge.isAtmos ? "E-AC-3 JOC stream copy" : "Stream copy"
-        case .bridged: info.output = badge.isTrueHDAtmos ? "5.1.2 object render" : "Channel bridge"
+        case .bridged: info.output = badge.isTrueHDAtmos ? "\(badge.layoutText ?? "5.1.2") object render" : "Channel bridge"
         case .decoded: info.output = "PCM"
         case .playerManaged: info.output = "AVPlayer"
         case .none, .noAudioInSource, .droppedNoPipeline: break
@@ -301,7 +312,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
         openStartedAt = CFAbsoluteTimeGetCurrent()
         delegate?.engine(self, state: .preparing)
         var options = LoadOptions()
-        options.objectAudioRendering = .render(.l512)
+        // 5.1.2 unless the experimental Atmos layout setting says 7.1.4.
+        options.objectAudioRendering = .render(RearSpeakerTest.atmosLayout == .l714 ? .l714 : .l512)
         options.foldsDolbyVisionFEL = true
         options.dolbyVisionHandling = .automatic
         options.panelPresentsDolbyVision = true
@@ -321,6 +333,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         // three-hour MKV's Cues, so the index isn't one more round trip.
         options.sourceTailPrefetchBytes = 512 * 1024
         let resume = startAt > 0.5 ? startAt : nil
+        rears?.filmOpened()
         loadTask = Task { [weak self] in
             do {
                 self?.trace?.mark("engine load started")
@@ -343,8 +356,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
 
     func seek(to time: Double, completion: @escaping (Bool) -> Void) {
         guard let core else { completion(false); return }
+        rears?.seekStarted()
         Task {
             await core.seek(to: time)
+            rears?.seekLanded()
             completion(true)
         }
     }
@@ -387,6 +402,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
         firstFrameFallback?.cancel()
         firstFrameFallback = nil
         bag.removeAll()
+        rears?.stopped()
+        rears = nil
         core?.stop(resetDisplayCriteria: resetDisplayCriteria)
         registeredSecrets.forEach { EngineLog.unregisterSecret($0) }
         registeredSecrets.removeAll()
