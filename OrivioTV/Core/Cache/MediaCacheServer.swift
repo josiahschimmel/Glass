@@ -3229,12 +3229,48 @@ final class MediaCacheServer {
         return coverageEnd(from: reader) - reader < burstTargetBytes
     }
 
+    /// The film's average rate, or 0 until both its size and runtime are known.
+    private var averageBytesPerSecond: Double {
+        totalLength > 0 && durationSeconds > 0 ? Double(totalLength) / durationSeconds : 0
+    }
+
+    /// Whether a connection may fetch behind the viewer while the opening
+    /// cushion is still building.
+    private var mayFillBehindEarly: Bool {
+        guard !startupHold, bursting else { return false }
+        let anchor = liveReadAnchor()
+        // Every reader's road counts, not just the playing one's.
+        let lead = readOffsets.values.map { coverageEnd(from: $0) - $0 }.min()
+            ?? coverageEnd(from: anchor) - anchor
+        let behind = workers.count { worker in
+            guard let segment = worker.pendingSegment else { return false }
+            return segment.end <= anchor
+        }
+        return RewindFill.mayStartEarly(lead: lead, bytesPerSecond: averageBytesPerSecond,
+                                        connectionsAllowed: parallelLimit, connectionsBehind: behind)
+    }
+
+    /// The nearest missing film behind the playing reader, inside the margin.
+    private func gapBehind(full: Bool) -> (start: Int64, end: Int64)? {
+        let anchor = liveReadAnchor()
+        for start in RewindFill.starts(anchor: anchor, bytesPerSecond: averageBytesPerSecond,
+                                       margin: keepBehindBytes, full: full) {
+            if let gap = nextUnclaimedGap(from: start), gap.start < anchor {
+                return (gap.start, min(gap.end, anchor))
+            }
+        }
+        return nil
+    }
+
     /// The most useful chunk to fetch next. DEMAND FIRST: the active reader
     /// with the least contiguous road ahead of it gets fed before any
     /// background filling — that is what lets a freshly opened engine (which
     /// probes at several offsets at once) come up without anyone repositioning
     /// anything. Then the background cursor, then hole-filling.
     private func pickChunk() -> (start: Int64, end: Int64)? {
+        // One connection may turn back early, so a step back soon after a
+        // resume or a skip is on disk too (`RewindFill`).
+        if mayFillBehindEarly, let gap = gapBehind(full: false) { return bounded(gap) }
         // During the opening burst the lookahead IS the burst target, so every
         // worker queues up at the frontier instead of one feeding the reader
         // while the rest wander off to background fill.
@@ -3256,12 +3292,8 @@ final class MediaCacheServer {
         // in, fetch the `keepBehindBytes` behind the playing reader before
         // filling ahead: filling forward to the end of the file first left
         // "back up thirty seconds" on the network for the whole film.
-        if !bursting {
-            let anchor = liveReadAnchor()
-            if let gap = nextUnclaimedGap(from: max(0, anchor - keepBehindBytes)), gap.start < anchor {
-                return bounded((gap.start, min(gap.end, anchor)))
-            }
-        }
+        // Nearest first: a step back is usually a short one.
+        if !bursting, let gap = gapBehind(full: true) { return bounded(gap) }
         // Past the lookahead ceiling the background fill stands down — the
         // demand loop above is unaffected, so a reader that seeks out there is
         // still fed at once.
