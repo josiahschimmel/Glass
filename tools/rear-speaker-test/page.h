@@ -41,13 +41,13 @@ th{color:var(--dim);font-weight:600}
 <p id="msg"></p><p id="sub" class="dim"></p><p id="alert" class="warn"></p>
 </section>
 <section><h2>1. Connect to the Apple TV</h2>
-<p class="dim">In Glass: Settings, Subtitles &amp; Audio, Rear speaker test. Turn it on and copy what it shows.</p>
+<p class="dim">In Glass 2.0: Settings, Subtitles &amp; Audio, Rear speaker test. Turn it on and copy what it shows.</p>
 <div class="row"><div><label for="addr">Apple TV address</label><input id="addr" type="text" placeholder="192.168.1.20" autocomplete="off"></div>
 <div><label for="code">Code</label><input id="code" type="text" inputmode="numeric" maxlength="6" autocomplete="off"></div>
 <button id="connect" class="go">Connect</button></div>
 </section>
 <section><h2>2. Check the laptop's speakers and mic</h2>
-<p class="dim">Plug the rear speakers in with a cable first. Bluetooth speakers add a delay of their own. Pause the film for the chirps.</p>
+<p class="dim">Leave the laptop at the main seat, its mic uncovered, and plug the rear speakers in with a cable. Bluetooth speakers add a delay of their own. Pause the film for the chirps.</p>
 <div class="row"><div><label for="out">Speakers</label><select id="out"></select></div>
 <div><label for="in">Microphone</label><select id="in"></select></div>
 <button id="refresh">Find new devices</button></div>
@@ -63,6 +63,8 @@ th{color:var(--dim);font-weight:600}
 <section><h2>4. Listen with the rears on</h2>
 <p class="dim">The rears go quiet for about ten seconds after each pause, skip or new film while the delay is measured again.</p>
 <div class="row"><button id="listen" class="go">Turn the rears on</button><button id="mute">Mute the rears</button></div>
+<p class="dim">Phone check: start a voice recording on your phone beside the laptop, then press this and leave everything alone for a minute. The rears play the front's sound, first late and then early, so it will echo.</p>
+<button id="phone">Start the phone check</button>
 <p><label for="trim">Move the rears: <b id="trimv">0 ms</b> (right is later)</label><input id="trim" type="range" min="-100" max="100" step="1" value="0"></p>
 <p><label for="vol">Rear volume: <b id="volv">100%</b></label><input id="vol" type="range" min="0" max="200" step="5" value="100"></p>
 <p><label><input id="follow" type="checkbox" checked> Follow each new measurement</label></p>
@@ -86,6 +88,7 @@ function show(s){
   $("level").firstChild.style.width=Math.min(100,Math.max(0,100+32*Math.log10(s.level+1e-6)))+"%";
   $("calibrate").disabled=s.mode==="calibrating";$("measure").disabled=!s.connected||s.mode==="measuring"||s.mode==="calibrating";
   $("stop").disabled=s.mode==="idle";$("listen").disabled=!s.connected||!s.trip||s.mode==="listening"||s.mode==="calibrating";
+  $("phone").disabled=s.mode!=="listening"||s.phone;
   $("mute").textContent=s.muted?"Unmute the rears":"Mute the rears";$("mute").dataset.on=s.muted?1:"";
   $("verdict").textContent=s.verdict;$("verdict").className=s.word==="steady"?"good":s.word==="waiting"?"dim":"warn";
   const b=$("rows");b.innerHTML="";
@@ -96,7 +99,7 @@ async function poll(){try{const r=await fetch("/state?k="+K);show(await r.json()
 $("connect").onclick=()=>$("connect").dataset.on?send("disconnect"):send("connect",$("addr").value.trim()+"|"+$("code").value.trim());
 $("code").onkeydown=$("addr").onkeydown=e=>{if(e.key==="Enter"&&!$("connect").dataset.on)$("connect").click()};
 $("out").onchange=e=>send("out",e.target.value);$("in").onchange=e=>send("in",e.target.value);
-for(const c of ["refresh","calibrate","measure","listen","stop"])$(c).onclick=()=>send(c);
+for(const c of ["refresh","calibrate","measure","listen","stop","phone"])$(c).onclick=()=>send(c);
 $("mute").onclick=()=>send("mute",$("mute").dataset.on?0:1);
 $("trim").oninput=e=>{$("trimv").textContent=sign(+e.target.value);send("trim",e.target.value)};
 $("vol").oninput=e=>{$("volv").textContent=e.target.value+"%";send("volume",e.target.value)};

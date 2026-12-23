@@ -46,7 +46,7 @@ using Socket = int;
 #include "engine.h"
 #include "page.h"
 
-static const char kVersionText[] = "1";
+static const char kVersionText[] = "2";
 
 static double nowSeconds() {
 #ifdef _WIN32
@@ -548,12 +548,12 @@ static std::string stateJson() {
         if (!s.haveTrip && s.mode == Mode::Idle && s.message.empty()) msg = "Start with step 1.";
         break;
     case Link::Phase::Dialing: big = "Connecting"; msg = "Looking for the Apple TV."; break;
-    case Link::Phase::Lost: big = "Connection lost"; msg = "Trying again. Is Glass still open on the TV?"; bad = true; break;
-    case Link::Phase::WrongCode: big = "Wrong code"; msg = "Check the six digits in Glass and connect again."; bad = true; break;
+    case Link::Phase::Lost: big = "Connection lost"; msg = "Trying again. Is Glass 2.0 still open on the TV?"; bad = true; break;
+    case Link::Phase::WrongCode: big = "Wrong code"; msg = "Check the six digits in Glass 2.0 and connect again."; bad = true; break;
     case Link::Phase::TryLater: big = "Locked for a minute"; msg = "Too many wrong codes. Wait a minute, then connect again."; bad = true; break;
     case Link::Phase::NotFound:
         big = "No answer";
-        msg = "Is Glass open on the TV with the test switched on, and is the laptop on the same network (not a guest network or a VPN)?";
+        msg = "Is Glass 2.0 open on the TV with the test switched on, and is the laptop on the same network (not a guest network or a VPN)?";
         bad = true;
         break;
     case Link::Phase::Up:
@@ -564,6 +564,7 @@ static std::string stateJson() {
     if (s.mode == Mode::Calibrating) { big = "Chirping"; msg = s.message; bad = false; }
     if (up) {
         if (s.needsAtmos) alert = "Glass isn't playing TrueHD Atmos right now. Play a film whose badge says TrueHD Atmos. DD+ Atmos won't work for this test.";
+        else if (s.unlabelled) alert = "This film's sound came without channel labels, so Glass can't tell which are the rears. Try another film.";
         else if (s.stalled) alert = "Nothing is playing on the Apple TV.";
         else if (!s.playing) alert = "Paused.";
         if (s.haveDelay) {
@@ -598,7 +599,7 @@ static std::string stateJson() {
                 ",\"note\":" + quote(r.note) + "}";
     return "{\"big\":" + quote(big) + ",\"message\":" + quote(msg) + ",\"bad\":" + flag(bad) + ",\"sub\":" + quote(sub) + ",\"alert\":" + quote(alert) +
            ",\"wanted\":" + flag(link_.wanted()) + ",\"connected\":" + flag(up) + ",\"mode\":" + quote(modes[int(s.mode)]) + ",\"trip\":" + flag(s.haveTrip) +
-           ",\"muted\":" + flag(s.muted) + ",\"level\":" + num(s.micLevel, 5) + ",\"outs\":[" + outs + "],\"ins\":[" + ins + "],\"out\":" + std::to_string(out) +
+           ",\"phone\":" + flag(s.phoneCheck) + ",\"muted\":" + flag(s.muted) + ",\"level\":" + num(s.micLevel, 5) + ",\"outs\":[" + outs + "],\"ins\":[" + ins + "],\"out\":" + std::to_string(out) +
            ",\"in\":" + std::to_string(in) + ",\"word\":" + quote(s.verdict.word) + ",\"verdict\":" + quote(s.rows.empty() ? "" : s.verdict.text) +
            ",\"rows\":[" + rows + "]}";
 }
@@ -618,9 +619,9 @@ static std::string report() {
     o += "Laptop's own speaker-to-mic delay: " + (s.haveTrip ? num(s.tripMs) + " ms" : std::string("not checked")) + "\r\n";
     if (s.haveTrip && s.haveDelay)
         o += "So the rears are sent " + num(s.rearMs) + " ms after the Apple TV's clock (includes " + num(s.trimMs, 0) + " ms set by hand)\r\n";
-    o += "Clock match with the Apple TV: within " + num(s.clockMs, 2) + " ms, drifting " + num(s.clockPpm, 1) + " parts per million\r\n";
+    o += "Clock match with the Apple TV: about " + num(s.clockMs, 2) + " ms (half the fastest round trip, an estimate), drifting " + num(s.clockPpm, 1) + " parts per million\r\n";
     o += "Atmos layout from Glass: " + std::string(s.atmos == 512 ? "5.1.2" : s.atmos == 714 ? "7.1.4" : "none seen") + "\r\n";
-    o += "Sound dropped by the network: " + std::to_string(s.drops) + " pieces. Laptop sound skips: " + std::to_string(s.hiccups) + ". Laptop's own sound path since the chirps: " +
+    o += "Sound dropped by the network: " + std::to_string(s.drops) + " pieces. Left out by Glass because the exact time wasn't known: " + std::to_string(s.untimed) + " film segments.\r\nLaptop sound skips: " + std::to_string(s.hiccups) + ". Laptop's own sound path since the chirps: " +
          (s.pathKnown ? "moved " + num(s.pathMs) + " ms" : std::string("not known")) + "\r\n";
     {
         std::lock_guard<std::mutex> l(sound.mu);
@@ -658,6 +659,7 @@ static void command(const std::string& name, const std::string& value) {
     else if (name == "measure") engine.startMeasuring(now);
     else if (name == "listen") engine.startListening(now);
     else if (name == "stop") engine.stop();
+    else if (name == "phone") engine.startPhoneCheck();
     else if (name == "mute") engine.setMuted(v != 0);
     else if (name == "trim") engine.setTrim(v);
     else if (name == "volume") engine.setVolume(v / 100);

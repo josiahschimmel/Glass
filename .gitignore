@@ -62,3 +62,4 @@ Vendor/AetherEngine/
 
 # Rear-speaker test: built by tools/rear-speaker-test/build.sh.
 tools/rear-speaker-test/build/
+__pycache__/

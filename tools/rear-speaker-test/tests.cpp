@@ -81,12 +81,13 @@ struct Setup {
     bool listen = false;             // switch to listening once measured
     double dropAudioAt = 1e9;        // Glass drops audio for 3 s
     double glitchAt = 1e9;           // the laptop's output skips 60 ms
+    std::vector<float>* phone = nullptr;  // a recording made beside the laptop
     bool loop = false;               // the film is one half-second beat, over and over
 };
 
 struct Act {
     double at;
-    enum { Pause, Play, Seek, NewFilm, ArcTo, Axis, Stall } what;
+    enum { Pause, Play, Seek, NewFilm, ArcTo, Axis, Stall, Stop, OtherTrack, AtmosTrack, ClockJump, Trim, Phone } what;
     double value = 0;
 };
 
@@ -96,6 +97,14 @@ struct Outcome {
     double audible = 0;              // share of the last minute with rears on
     std::vector<std::pair<double, double>> truth;  // time, true mic delay
     long jumps = 0;
+    std::vector<std::pair<double, float>> rears;  // time each block was asked for, its loudest sample
+    double unsyncedFor = 0;                       // time not synced after the first sync
+    // Loudest the rears got in a stretch of time.
+    float loudest(double from, double to) const {
+        float m = 0;
+        for (auto& r : rears) if (r.first >= from && r.first < to) m = std::max(m, r.second);
+        return m;
+    }
 };
 
 static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
@@ -116,12 +125,13 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
 
     // T is true time. Each clock reads it differently.
     auto local = [&](double T) { return 5000 + T; };
-    auto host = [&](double T) { return 90000 + T * (1 + c.hostPpm * 1e-6); };
+    double hostJumpAt = 1e18, hostJump = 0;  // the Apple TV restarting: another clock
+    auto host = [&](double T) { return 90000 + T * (1 + c.hostPpm * 1e-6) + (T >= hostJumpAt ? hostJump : 0); };
 
     // The player: pieces of host time with a start position. `source` is what the
     // tap stamps; the item clock's axis can be corrected without the sound moving.
-    struct Piece { double T, source; bool playing; uint32_t item; };
-    std::vector<Piece> player{{0, 20, false, 1}};
+    struct Piece { double T, source; bool playing; uint32_t item; int film; };
+    std::vector<Piece> player{{0, 20, false, 1, 1}};
     std::vector<std::pair<double, double>> arc{{0, c.arc}};
     std::vector<std::pair<double, double>> axis{{0, 0}};  // error in what Glass reports, ms
     auto pieceAt = [&](double T) { size_t i = player.size(); while (i > 1 && player[i - 1].T > T) i--; return player[i - 1]; };
@@ -150,10 +160,12 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
 
     acts.insert(acts.begin(), {{1.0, Act::Play}});
     size_t act = 0;
-    double tapEnd = 20, nextLine = 0, nextPing = 0, nextOut = 0.01, nextMic = 0.013, nextTick = 0;
+    double tapEnd = 20, tapFrom = 1.05, nextLine = 0, nextPing = 0, nextOut = 0.01, nextMic = 0.013, nextTick = 0;
     uint32_t tapItem = 1;
     int64_t outN = 0, micN = 0;
     double outSkip = 0;
+    bool stopped = false, breaks = true;  // breaks: the next sound doesn't follow on
+    bool wasSynced = false;
     bool glitched = false, calibrated = false, started = false, listening = false;
     std::vector<float> emitted(size_t(kRate) * 4, 0.f);  // laptop speaker, by true time * kRate
     std::vector<std::pair<double, float>> echoes;
@@ -164,25 +176,47 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
     for (double T = 0; T < c.seconds; T += 0.001) {
         while (act < acts.size() && acts[act].at <= T) {
             auto a = acts[act++];
-            Piece p{T, sourceAt(T), player.back().playing, player.back().item};
+            Piece p{T, sourceAt(T), player.back().playing, player.back().item, player.back().film};
             switch (a.what) {
             case Act::Pause: p.playing = false; player.push_back(p); sendEvent(T, wire::Paused); break;
             case Act::Play: p.playing = true; player.push_back(p); sendEvent(T, wire::Played); sendEvent(T, wire::AudioStatus, 512); break;
             case Act::Seek:
                 sendEvent(T, wire::SeekStarted);
                 p.playing = false; player.push_back(p);
-                p = {T + 0.4, a.value, true, p.item}; player.push_back(p);
+                p = {T + 0.4, a.value, true, p.item, p.film}; player.push_back(p);
                 sendEvent(T + 0.4, wire::SeekLanded);
                 tapEnd = a.value - 1;
+                breaks = true;
                 break;
             case Act::NewFilm:
                 sendEvent(T, wire::Stopped);
-                p = {T, 5, false, p.item + 1}; player.push_back(p);
+                p = {T, 5, false, p.item + 1, 1 - p.film}; player.push_back(p);
                 sendEvent(T, wire::FilmOpened);
-                p = {T + 1.5, 5, true, p.item}; player.push_back(p);
+                stopped = false;
+                p = {T + 1.5, 5, true, p.item, p.film}; player.push_back(p);
                 sendEvent(T + 1.5, wire::Played); sendEvent(T + 1.6, wire::AudioStatus, 512);
-                tapEnd = 4; tapItem = p.item;
+                tapEnd = 4; tapItem = p.item; tapFrom = T + 1.6; breaks = true;
                 break;
+            case Act::Stop:
+                // Nothing after it: no other film, no more readings or sound.
+                sendEvent(T, wire::Stopped);
+                p.playing = false; player.push_back(p);
+                stopped = true;
+                break;
+            case Act::OtherTrack:
+                // The picture and the clock carry on under a track with no rears.
+                p.item++; player.push_back(p);
+                sendEvent(T, wire::AudioStatus, 0);
+                tapFrom = 1e18;
+                break;
+            case Act::AtmosTrack:
+                p.item++; player.push_back(p);
+                sendEvent(T, wire::AudioStatus, 0); sendEvent(T + 1.6, wire::AudioStatus, 512);
+                tapItem = p.item; tapFrom = T + 1.6; tapEnd = p.source; breaks = true;
+                break;
+            case Act::Trim: e.setTrim(a.value); break;
+            case Act::Phone: e.startPhoneCheck(); break;
+            case Act::ClockJump: hostJumpAt = T; hostJump = a.value; break;
             case Act::ArcTo: arc.push_back({T, a.value}); break;
             case Act::Axis: axis.push_back({T, a.value}); break;
             case Act::Stall:
@@ -193,15 +227,17 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
                 break;
             }
         }
-        const Film& film = films[player.back().item % 2];
+        const Film& film = films[player.back().film];
         // Glass: sound up to 10 s ahead, readings, ping replies.
         double src = sourceAt(T);
-        if (T > 0.5 && tapEnd < src + 10 && tapEnd < 390) {
+        if (!stopped && T >= tapFrom && tapEnd < src + 10 && tapEnd < 390) {
             Packet p{};
             p.kind = 1;
             p.audio.item = tapItem;
             p.audio.source = tapEnd;
             p.audio.channels = 3;
+            p.audio.discontinuity = breaks;
+            breaks = false;
             int n = 5120;
             p.audio.samples.resize(size_t(n) * 3);
             int64_t base = std::llround(tapEnd * kRate);
@@ -214,8 +250,9 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             tapEnd = double(base + n) / kRate;
             p.T = travel(T, streamFree);
             if (T < c.dropAudioAt || T > c.dropAudioAt + 3) stream.push_back(p);
+            else breaks = true;
         }
-        if (T >= nextLine) {
+        if (!stopped && T >= nextLine) {
             nextLine = T + 0.1 + 0.02 * u(g);
             auto pc = pieceAt(T);
             Packet p{};
@@ -250,6 +287,9 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
                 float block[buf * 2];
                 double s0 = e.playingSource();
                 e.render(block, buf, local(T));
+                float loud = 0;
+                for (float v : block) loud = std::max(loud, std::fabs(v));
+                out.rears.push_back({T, loud});
                 double leaves = due + c.outLatency;
                 for (int i = 0; i < buf; i++) emitted[size_t(std::llround((leaves + i / kRate) * kRate)) % emitted.size()] = block[i * 2];
                 if (!std::isnan(s0) && listening) {
@@ -275,7 +315,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
                 auto pc = pieceAt(t - d);
                 float v = 0;
                 if (pc.playing && t > d) {
-                    const Film& f = films[pc.item % 2];
+                    const Film& f = films[pc.film];
                     v = f.at(f.front, s) + float(c.surroundLeak) * (f.at(f.left, s) - f.at(f.right, s));
                     for (auto& ec : echoes) v += ec.second * f.at(f.front, s - ec.first);
                 }
@@ -284,6 +324,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
                 block[i] = v * 0.4f + float(c.noise) * gauss(g);
             }
             micN += buf;
+            if (c.phone) c.phone->insert(c.phone->end(), block, block + buf);
             e.capture(block, buf, local(T));
             nextMic = double(micN + buf) / rate + c.callbackLate * std::min(4.0, late(g));
         }
@@ -291,6 +332,8 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             nextTick = T + 0.1;
             double now = local(T);
             e.tick(now);
+            wasSynced |= e.synced();
+            if (wasSynced && !e.synced()) out.unsyncedFor += 0.1;
             auto s = e.state(now);
             if (!calibrated && T > 4) { calibrated = true; e.calibrate(now); }
             if (calibrated && !started && T > 9.5) { started = true; e.startMeasuring(now); }
@@ -336,6 +379,40 @@ static double percentile(std::vector<double> v, double p) {
 
 static const std::vector<Act> kEvening = {{40, Act::Pause}, {45, Act::Play}, {70, Act::Seek, 150}, {100, Act::NewFilm},
                                           {130, Act::Pause}, {134, Act::Play}, {155, Act::Seek, 60}};
+
+// ---- What must never play ----------------------------------------------------
+
+static void testClockSyncStartsOver() {
+    ClockSync s;
+    auto trip = [&](double t, double offset) { s.add(t, t + offset + 0.001, t + offset + 0.001, t + 0.002); };
+    double t = 0;
+    for (int i = 0; i < 100; i++, t += 0.1) trip(t, 500);
+    CHECK(s.ready(), "ready after 100 trips");
+    // The Apple TV restarts. Eight readings in a row off the line are what gives it away.
+    int n = 0;
+    while (s.resets == 0 && n < 50) { trip(t, -300); t += 0.1; n++; }
+    CHECK(s.resets == 1 && !s.ready(), "ready with one reading of the new clock (%d trips)", n);
+    for (int i = 0; i < 18; i++, t += 0.1) trip(t, -300);
+    CHECK(!s.ready(), "ready too soon");
+    trip(t, -300);
+    CHECK(s.ready(), "20 fresh readings are enough");
+    CHECK(std::fabs(s.toServer(t) - (t - 300)) < 1e-6, "%.6f", s.toServer(t) - t);
+}
+
+static void testSoundBreaks() {
+    FilmAudio f;
+    std::vector<int16_t> a(4800 * 3, 1000), b(4800 * 3, 2000);
+    f.add(1, 10.0, a.data(), 4800);
+    f.add(1, 10.1, a.data(), 4800);
+    // Two samples late: rounding, so it joins, unless it says it doesn't follow on.
+    f.add(1, 10.2 + 2 / kRate, a.data(), 4800);
+    CHECK(f.has(480000, 480000 + 3 * 4800), "joined");
+    // The same place again after a break: the new sound counts, what was before it stays.
+    f.breakAt(10.15);
+    f.add(1, 10.15, b.data(), 4800);
+    CHECK(f.has(480000, 480000 + 7200 + 4800) && !f.has(480000, 480000 + 7200 + 4801), "old sound past the break is gone");
+    CHECK(f.get(0, 480000 + 7199) < 0.05f && f.get(0, 480000 + 7200) > 0.05f, "old before, new after");
+}
 
 struct Case { const char* name; void (*go)(bool); };
 
@@ -414,6 +491,35 @@ static const Case kCases[] = {
          auto o = run(c, kEvening, t);
          printf("    rears: median %.2f ms, 99%% within %.2f ms\n", percentile(o.errors, .5), percentile(o.errors, .99));
          CHECK(percentile(o.errors, 0.99) < 8, "%.2f", percentile(o.errors, 0.99)); }},
+    {"stop and nothing after it", [](bool t) {
+         Setup c; c.listen = true; c.seconds = 60;
+         auto o = run(c, {{40.8, Act::Stop}}, t);
+         CHECK(o.loudest(35, 40.8) > 0.02f, "the rears were on before it: %.3f", o.loudest(35, 40.8));
+         // The message takes a few ms, the fade 5 more.
+         CHECK(o.loudest(40.85, 60) == 0, "still playing after Stop: %.3f", o.loudest(40.85, 60)); }},
+    {"a track without rears", [](bool t) {
+         // Seconds of the old track's sound are held, more is still on its way, and
+         // the clock readings carry on. None of it may play.
+         Setup c; c.listen = true; c.seconds = 110; c.jitter = 0.012;
+         auto o = run(c, {{40, Act::OtherTrack}, {75, Act::AtmosTrack}}, t);
+         CHECK(o.loudest(35, 40) > 0.02f, "the rears were on before it: %.3f", o.loudest(35, 40));
+         CHECK(o.loudest(40.2, 76) == 0, "old track still playing: %.3f", o.loudest(40.2, 76));
+         CHECK(o.loudest(95, 110) > 0.02f, "back on an Atmos track: %.3f", o.loudest(95, 110));
+         bool row = false;
+         for (auto& r : o.state.rows) row |= r.ok && r.event == "audio track";
+         CHECK(row, "not measured again after the track change"); }},
+    {"apple tv clock replaced", [](bool t) {
+         for (double jump : {-5000.0, 5000.0}) {
+             Setup c; c.listen = true; c.seconds = 100;
+             auto o = run(c, {{40, Act::ClockJump, jump}}, t);
+             CHECK(o.unsyncedFor > 1.5, "synced again after %.1f s", o.unsyncedFor);
+             // Silent from finding out until it has measured again.
+             CHECK(o.loudest(41, 49) == 0, "playing on a clock it doesn't know: %.3f", o.loudest(41, 49));
+             CHECK(o.loudest(70, 100) > 0.02f, "never came back: %.3f", o.loudest(70, 100));
+             CHECK(o.errors.size() > 1000, "%zu", o.errors.size());
+             std::vector<double> end(o.errors.end() - std::min<long>(2000, long(o.errors.size())), o.errors.end());
+             CHECK(percentile(end, 0.99) < 5, "%.2f", percentile(end, 0.99));
+         } }},
     {"laptop sound skips", [](bool t) {
          Setup c; c.listen = true; c.seconds = 160; c.glitchAt = 60;
          auto o = run(c, {}, t);
@@ -455,7 +561,22 @@ static void testVerdict() {
 
 int main(int argc, char** argv) {
     std::string only = argc > 1 ? argv[1] : "";
-    if (only.empty()) { testWire(); testVerdict(); }
+    // tests --phone FILE ERROR_MS: a phone recording of the phone check in HOW-TO.txt, with
+    // the rears that far off (+ late), as 48 kHz floats. For phone_check.py.
+    if (only == "--phone" && argc > 3) {
+        std::vector<float> rec;
+        double off = atof(argv[3]);
+        Setup c;
+        c.listen = true; c.seconds = 120; c.phone = &rec; c.noise = 0.01; c.echo = 0.6; c.hostPpm = 40; c.outPpm = -30;
+        c.arc = argc > 4 ? atof(argv[4]) : c.arc;
+        run(c, {{25, Act::Trim, off}, {38, Act::Phone}});
+        FILE* f = fopen(argv[2], "wb");
+        if (!f) return 1;
+        fwrite(rec.data() + size_t(25 * kRate), 4, rec.size() - size_t(25 * kRate), f);
+        fclose(f);
+        return 0;
+    }
+    if (only.empty()) { testWire(); testVerdict(); testClockSyncStartsOver(); testSoundBreaks(); }
     for (auto& c : kCases) {
         if (!only.empty() && std::string(c.name).find(only) == std::string::npos) continue;
         printf("%s\n", c.name);

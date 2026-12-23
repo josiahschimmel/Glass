@@ -21,7 +21,7 @@ enum Role : uint8_t { StreamRole = 0, ClockRole = 1 };
 enum Answer : uint8_t { Accepted = 0, WrongCode = 1, TryLater = 2 };
 enum Kind : uint8_t {
     FilmOpened = 1, Played, Paused, SeekStarted, SeekLanded, RateChanged, Stopped,
-    AudioStatus, BufferingStarted, BufferingEnded, AudioDropped
+    AudioStatus, BufferingStarted, BufferingEnded, AudioDropped, AudioUntimed, AudioUnlabelled
 };
 
 struct Message {

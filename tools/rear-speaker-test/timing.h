@@ -52,7 +52,11 @@ public:
         if (!best_.empty() && std::fabs(off - line_.at(x)) > rtt / 2 + minRtt_ / 2 + 0.01) {
             // The Apple TV restarted, or its clock was replaced.
             if (++odd_ < 8) return;
+            // Nothing learned about the old clock says anything about this one:
+            // not ready again until it has readings enough of its own.
             best_.clear();
+            line_ = Line();
+            samples_ = 0;
             resets++;
         }
         odd_ = 0;
@@ -74,8 +78,9 @@ public:
         for (int i = 0; i < 3; i++) t = server - line_.at(t);
         return t;
     }
-    // The most the offset can be wrong by if every fastest trip was one-sided.
-    double worstError() const { return best_.empty() ? 0 : minRtt_ / 2; }
+    // Half the fastest round trip. A good guess at the match, not a guarantee:
+    // it knows nothing of the line fitted through the trips or of how old they are.
+    double tripError() const { return best_.empty() ? 0 : minRtt_ / 2; }
     double ppm() const { return line_.b * 1e6; }
     void clear() { *this = ClockSync(); }
     int resets = 0;
@@ -289,6 +294,19 @@ public:
         next.push_back({lo, hi});
         spans_ = next;
         end_ = to;
+    }
+
+    // The next message doesn't follow on from the last. What it brings replaces
+    // anything held from there on; what comes before it is still to be played.
+    void breakAt(double source) {
+        int64_t from = std::llround(source * kRate);
+        std::vector<Span> kept;
+        for (auto sp : spans_) {
+            sp.to = std::min(sp.to, from);
+            if (sp.from < sp.to) kept.push_back(sp);
+        }
+        spans_ = kept;
+        end_ = INT64_MIN;
     }
 
     bool has(int64_t from, int64_t to) const {

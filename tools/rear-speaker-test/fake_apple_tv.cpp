@@ -52,7 +52,7 @@ static void out(int s, const wire::Bytes& b) {
     std::lock_guard<std::mutex> l(sending);
     if (s >= 0) (void)!send(s, b.data(), b.size(), MSG_NOSIGNAL);
 }
-static void event(uint8_t kind, double value = 0) {
+static void event(uint8_t kind, double value = 0, int to = -1) {
     wire::Bytes b;
     uint32_t item;
     { std::lock_guard<std::mutex> l(mu); item = pieces.back().item; }
@@ -60,7 +60,7 @@ static void event(uint8_t kind, double value = 0) {
     b.insert(b.end(), {kind, 0, 0, 0});
     wire::put(b, uint64_t(host(now()) * 1e9));
     wire::put(b, value);
-    out(stream, wire::frame(wire::Event, b));
+    out(to >= 0 ? to : stream.load(), wire::frame(wire::Event, b));
 }
 
 static DeviceClock card;
@@ -103,10 +103,10 @@ static void client(int s, std::string code) {
                 if (role == wire::StreamRole) {
                     std::lock_guard<std::mutex> l(mu);
                     tapEnd = std::max(0.0, source(pieces.back(), now()) - 1);
-                    stream = s;
                     printf("laptop connected\n");
                 }
-                if (ok && role == wire::StreamRole) event(wire::AudioStatus, 512);
+                // The status goes first: sound before it is thrown away.
+                if (ok && role == wire::StreamRole) { event(wire::AudioStatus, 512, s); stream = s; }
             } else if (m.type == wire::Ping && role == wire::ClockRole) {
                 wire::Bytes b;
                 wire::put(b, wire::get<uint32_t>(m.body, 0));

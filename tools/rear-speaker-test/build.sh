@@ -21,7 +21,13 @@ fi
 
 FLAGS=(-std=c++17 -O2 -Wall -Wextra "-I$HERE")
 g++ "${FLAGS[@]}" -o "$OUT/tests" "$HERE/tests.cpp"
-[ "${SKIP_TESTS:-0}" = 1 ] || "$OUT/tests"
+if [ "${SKIP_TESTS:-0}" != 1 ]; then
+  "$OUT/tests"
+  # The phone check, on a simulated recording with the rears 12 ms early.
+  "$OUT/tests" --phone "$OUT/phone.f32" -12
+  python3 "$HERE/phone_check.py" "$OUT/phone.f32" | tee "$OUT/phone.txt"
+  grep -Eq "are (11\.[5-9]|12\.[0-5]) ms early" "$OUT/phone.txt"
+fi
 g++ "${FLAGS[@]}" -isystem "$OUT" -o "$OUT/glass-rear-test" "$HERE/main.cpp" -lpthread -ldl -lm
 g++ "${FLAGS[@]}" -isystem "$OUT" -o "$OUT/fake-apple-tv" "$HERE/fake_apple_tv.cpp" -lpthread -ldl -lm
 python3 -c 'import ziglang' 2>/dev/null || pip install --quiet --break-system-packages ziglang

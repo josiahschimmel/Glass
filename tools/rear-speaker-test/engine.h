@@ -22,7 +22,7 @@ struct Row {
     double changeMs;     // from the last good one
     bool hasChange;
     double axisMs;       // the engine's own clock correction then
-    double clockMs;      // worst case of the clock sync then
+    double clockMs;      // half the fastest ping round trip then
     uint32_t item;       // which film since Glass started, a bare count
     std::string note;
 };
@@ -31,6 +31,11 @@ struct Verdict {
     std::string word;    // steady, events, drifts, unsteady, waiting
     std::string text;
 };
+
+// The phone check: the rears play the front's sound too, off by a known amount one
+// way and then the other, so a recording of the room holds it twice. phone_check.py
+// reads the two gaps back and needs nothing else from here.
+constexpr double kPhoneLate = 0.110, kPhoneEarly = -0.070, kPhoneEach = 30;
 
 // Within this much of each other counts as the same delay.
 constexpr double kSteadyMs = 10;
@@ -117,17 +122,28 @@ public:
         std::lock_guard<std::mutex> l(mu_);
         int before = sync_.resets;
         sync_.add(double(p.client) * 1e-9, double(p.received) * 1e-9, double(p.sent) * 1e-9, now);
-        if (sync_.resets != before) timeline_.clear();
+        if (sync_.resets != before) {
+            // Glass's clock is another one now: old readings mean nothing, and
+            // the rears wait for the sync and a new measurement.
+            timeline_.clear();
+            note(ClockReset, now);
+        }
     }
 
     void onAudio(const wire::AudioBody& a, double now) {
         std::lock_guard<std::mutex> l(mu_);
+        if (!current(a.item, now) || stopped_ || !eligible_) return;
+        if (a.discontinuity) {
+            if (voice_.pos >= a.source * kRate - 480) cut();
+            film_.breakAt(a.source);
+        }
         film_.add(a.item, a.source, a.samples.data(), int64_t(a.samples.size() / 3));
         lastAudio_ = now;
     }
 
     void onTimeline(const wire::TimelineBody& t, double now) {
         std::lock_guard<std::mutex> l(mu_);
+        if (!current(t.item, now) || stopped_) return;
         if (!timeline_.empty()) {
             auto& p = timeline_.last();
             bool wasPlaying = PlayerTimeline::normal(p.rate), playing = PlayerTimeline::normal(t.rate);
@@ -148,28 +164,43 @@ public:
 
     void onEvent(const wire::EventBody& e, double now) {
         std::lock_guard<std::mutex> l(mu_);
+        if (e.kind == wire::AudioDropped) { drops_ += long(e.value); return; }
+        if (!current(e.item, now)) return;
         switch (e.kind) {
-        case wire::FilmOpened: note(NewFilm, now); atmos_ = 0; atmosSince_ = now; stopped_ = false; break;
+        case wire::FilmOpened: note(NewFilm, now); break;
         case wire::Played:
         case wire::Paused: note(Pause, now); break;
         case wire::SeekStarted:
         case wire::SeekLanded: note(Skip, now); break;
         case wire::RateChanged: note(Speed, now); break;
-        case wire::Stopped: stopped_ = true; disturbed_ = now; break;
-        case wire::AudioStatus: atmos_ = e.value; atmosSince_ = now; break;
+        case wire::Stopped:
+            forget();
+            stopped_ = true;
+            disturbed_ = now;
+            break;
+        case wire::AudioStatus:
+            atmos_ = e.value;
+            atmosSince_ = now;
+            eligible_ = e.value != 0 && !stopped_;
+            if (!eligible_) {
+                cut();
+                film_.clear();
+            }
+            break;
         case wire::BufferingStarted:
         case wire::BufferingEnded: note(Stall, now); break;
-        case wire::AudioDropped: drops_ += long(e.value); break;
+        case wire::AudioUntimed: untimed_ += long(e.value); break;
+        case wire::AudioUnlabelled: unlabelled_ = true; break;
         }
     }
 
     void onDisconnected() {
         std::lock_guard<std::mutex> l(mu_);
-        timeline_.clear();
-        film_.clear();
+        forget();
         sync_.clear();
-        // Another film may have opened by the time Glass is back.
-        stopped_ = false;
+        // Glass may be on another film by the time it is back, or counting from one again.
+        generation_ = 0;
+        stopped_ = eligible_ = false;
         disturbed_ = 1e18;
     }
 
@@ -254,7 +285,16 @@ public:
     void stop() {
         std::lock_guard<std::mutex> l(mu_);
         mode_ = Mode::Idle;
+        phoneFrom_ = -1;
         say("Stopped.");
+    }
+
+    void startPhoneCheck() {
+        std::lock_guard<std::mutex> l(mu_);
+        if (!rearsAudible()) { say("Turn the rears on and wait until they play, then start the phone check."); return; }
+        cut();
+        phoneFrom_ = outFrame_;
+        say("Phone check: record for the next minute. Don't touch the film or the volume.");
     }
 
     void setTrim(double msValue) { std::lock_guard<std::mutex> l(mu_); trim_ = std::clamp(msValue, -1000.0, 1000.0) / 1000; }
@@ -269,6 +309,11 @@ public:
         if (mode_ == Mode::Calibrating) {
             if (now >= chirpDone_) finishCalibration(l, now);
             return;
+        }
+        if (phoneFrom_ >= 0 && outFrame_ >= phoneFrom_ + int64_t(2 * kPhoneEach * kRate)) {
+            cut();
+            phoneFrom_ = -1;
+            say("Phone check done. Stop the recording and send it with the report.");
         }
         if (mode_ == Mode::Idle) return;
         if (stopped_ || timeline_.empty() || !sync_.ready()) return;
@@ -289,10 +334,10 @@ public:
 
     struct State {
         Mode mode;
-        bool pathKnown, skippedSinceCheck, synced, haveTrip, haveDelay, playing, muted, follow, atmosKnown, needsAtmos, micSilent, recheckSpeakers, measuringNow, stalled;
+        bool pathKnown, skippedSinceCheck, unlabelled, phoneCheck, synced, haveTrip, haveDelay, playing, muted, follow, atmosKnown, needsAtmos, micSilent, recheckSpeakers, measuringNow, stalled;
         double pathMs, tripMs, delayMs, rearMs, trimMs, volume, clockMs, clockPpm, micLevel, aheadSeconds, atmos;
         int confidence;
-        long drops;
+        long drops, untimed;
         int hiccups;
         std::string message;
         std::vector<Row> rows;
@@ -316,10 +361,13 @@ public:
         s.rearMs = (rearDelay() + trim_) * 1000;
         s.trimMs = trim_ * 1000;
         s.volume = volume_;
-        s.clockMs = sync_.worstError() * 1000;
+        s.clockMs = sync_.tripError() * 1000;
         s.clockPpm = sync_.ppm();
         s.micLevel = micLevel_;
         s.drops = drops_;
+        s.untimed = untimed_;
+        s.unlabelled = unlabelled_;
+        s.phoneCheck = phoneFrom_ >= 0;
         s.hiccups = outClock_.skips + micClock_.skips;
         s.message = message_;
         s.rows = rows_;
@@ -344,10 +392,11 @@ public:
         std::lock_guard<std::mutex> l(mu_);
         return voice_.on && voice_.gain > 0.5 ? voice_.pos / kRate : NAN;
     }
+    bool synced() { std::lock_guard<std::mutex> l(mu_); return sync_.ready(); }
     long jumps() { std::lock_guard<std::mutex> l(mu_); return jumps_; }
 
 private:
-    enum What { None, Check, Stall, Correction, Speed, Pause, Skip, NewFilm, Start };
+    enum What { None, Check, Stall, Correction, Speed, Pause, Skip, ClockReset, Track, NewFilm, Start };
     static constexpr int kChirps = 4;
     static constexpr int64_t kMicSize = 1 << 20;  // 21 s
 
@@ -374,7 +423,16 @@ private:
 
     double atmos_ = 0, atmosSince_ = 0, lastAudio_ = 0, lastTimeline_ = 0;
     bool stopped_ = false;
-    long drops_ = 0;
+    long drops_ = 0, untimed_ = 0;
+
+    // Glass numbers every film and every audio track it plays, always upwards.
+    // Sound, readings and events from an older one are thrown away, and a new one
+    // is silent until Glass says it is TrueHD Atmos.
+    uint32_t generation_ = 0, lastGeneration_ = 0;
+    bool eligible_ = false, unlabelled_ = false;
+    int64_t phoneFrom_ = -1;   // output frame the phone check began at
+    std::vector<float> tail_;  // the last 5 ms of sound that was cut off
+    size_t tailAt_ = 0;
 
     // trip_: speaker plus microphone, by chirp. delay_: the Arc's sound at the
     // mic behind the player's clock, mic included. The rears must be handed to
@@ -413,18 +471,58 @@ private:
         case Check: return "check";
         case Stall: return "buffering";
         case Correction: return "clock fix";
+        case ClockReset: return "clock reset";
         case Speed: return "speed";
         case Pause: return "pause";
         case Skip: return "skip";
+        case Track: return "audio track";
         case NewFilm: return "new film";
         case Start: return "start";
         default: return "";
         }
     }
 
+    bool current(uint32_t item, double now) {
+        if (item < generation_) return false;
+        if (item == generation_) return true;
+        // On from another one, or back after a lost connection to find it changed.
+        bool changed = lastGeneration_ != 0 && item != lastGeneration_;
+        bool lost = generation_ == 0;
+        forget();
+        generation_ = lastGeneration_ = item;
+        stopped_ = eligible_ = unlabelled_ = false;
+        atmos_ = 0;
+        atmosSince_ = now;
+        if (changed) note(lost ? NewFilm : Track, now);
+        return true;
+    }
+
+    // Nothing that was going to play may play now.
+    void forget() {
+        cut();
+        timeline_.clear();
+        film_.clear();
+    }
+
+    // Ends the rears over 5 ms instead of with a click, from sound already here.
+    void cut() {
+        std::vector<float> t(480, 0.f);
+        play(voice_, t.data(), 240, 1, false);
+        play(old_, t.data(), 240, 1, false);
+        voice_ = old_ = Voice();
+        if (tailAt_ >= tail_.size()) {
+            tail_ = t;
+            tailAt_ = 0;
+        }
+    }
+
     void note(What w, double now) {
         disturbed_ = now;
         repeats_ = 0;
+        if (phoneFrom_ >= 0) {
+            phoneFrom_ = -1;
+            say("The film changed, so the phone check stopped. Start it and the recording again.");
+        }
         if (mode_ != Mode::Measuring && mode_ != Mode::Listening) return;
         if (w > pending_) pending_ = w;
         pendingSince_ = now;
@@ -454,7 +552,7 @@ private:
     }
 
     bool rearsAudible() const {
-        return mode_ == Mode::Listening && haveTrip_ && haveDelay_ && pending_ == None && !muted_;
+        return eligible_ && !stopped_ && mode_ == Mode::Listening && haveTrip_ && haveDelay_ && pending_ == None && !muted_;
     }
 
     // ---- Playing the rears -------------------------------------------------
@@ -481,9 +579,14 @@ private:
     }
     static constexpr int kPhases = 512;
 
+    double phoneOffset(int64_t frame) const {
+        if (phoneFrom_ < 0) return 0;
+        return frame < phoneFrom_ + int64_t(kPhoneEach * kRate) ? kPhoneLate : kPhoneEarly;
+    }
+
     // Film sample position for output frame `frame`; false when silent.
     bool target(int64_t frame, double& pos) {
-        double host = sync_.toServer(outClock_.timeOf(double(frame))) - rearDelay() - trim_;
+        double host = sync_.toServer(outClock_.timeOf(double(frame))) - rearDelay() - trim_ - phoneOffset(frame);
         auto w = timeline_.at(host);
         pos = w.source * kRate;
         return w.moving && w.item == film_.item;
@@ -493,13 +596,16 @@ private:
         if (!v.on) return;
         bool have = film_.has(int64_t(v.pos) - 8, int64_t(v.pos + n * step) + 9);
         double fade = 1.0 / 240;
-        float vol = float(volume_);
+        // The front reference is a third of three channels: bring it back up.
+        bool phone = phoneFrom_ >= 0;
+        float vol = float(volume_) * (phone ? 2 : 1);
+        int left = phone ? 2 : 0, right = phone ? 2 : 1;
         for (int i = 0; i < n; i++) {
             v.gain = std::clamp(v.gain + (wanted && have ? fade : -fade), 0.0, 1.0);
             if (have && v.gain > 0) {
                 float g = float(v.gain) * vol;
-                out[i * 2] += g * sample(film_, 0, v.pos);
-                out[i * 2 + 1] += g * sample(film_, 1, v.pos);
+                out[i * 2] += g * sample(film_, left, v.pos);
+                out[i * 2 + 1] += g * sample(film_, right, v.pos);
             }
             v.pos += step;
         }
@@ -536,6 +642,7 @@ private:
             play(voice_, out, n, 1, false);
         }
         play(old_, out, n, 1, false);
+        for (int i = 0; i < n * 2 && tailAt_ < tail_.size(); i++) out[i] += tail_[tailAt_++];
         if (mode_ == Mode::Calibrating) {
             auto& c = measure::chirp();
             for (int64_t at : chirpAt_)
@@ -634,7 +741,7 @@ private:
         r.confidence = conf;
         r.note = why;
         r.axisMs = timeline_.empty() ? 0 : timeline_.last().axis * 1000;
-        r.clockMs = sync_.worstError() * 1000;
+        r.clockMs = sync_.tripError() * 1000;
         if (std::fabs(pathMoved()) > kPathLimitMs) r.note = "the laptop's own sound path moved " + ms(pathMoved()) + " ms since the chirps";
         if (micClock_.skips != skipsAtRow_ && r.note.empty()) r.note = "the laptop's recording skipped before this";
         skipsAtRow_ = micClock_.skips;
