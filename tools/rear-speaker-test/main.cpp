@@ -46,7 +46,7 @@ using Socket = int;
 #include "engine.h"
 #include "page.h"
 
-static const char kVersionText[] = "4";
+static const char kVersionText[] = "5";
 
 static double nowSeconds() {
 #ifdef _WIN32

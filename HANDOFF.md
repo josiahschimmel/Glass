@@ -13,7 +13,7 @@
 
 ## Rear speaker test (Stage 2, experimental, off by default)
 
-`claude/rear-speaker-test` from `codex/v0.21-p0-p1-fixes` at `9c08145`, draft PR #46. Owner-approved on this branch only, though it touches the Atmos path and the engine pin. Not stacked on #44 or #45. Do not merge. Codemagic built `818b4a6` and passed 276 GlassCore tests; nothing has run on an Apple TV, an Arc or Windows yet.
+`claude/rear-speaker-test` from `codex/v0.21-p0-p1-fixes` at `9c08145`, draft PR #46. Owner-approved on this branch only, though it touches the Atmos path and the engine pin. Not stacked on #44 or #45. Do not merge. Codemagic built `2fedc81` and passed its 81 tap tests; all 277 GlassCore tests passed on `8dfd009`, one test line later. No Swift has changed since. Nothing has run on an Apple TV, an Arc or Windows yet.
 
 Question it answers: how late is the Sonos Arc, and does that stay the same after pauses, skips and film changes? Target: other rear speakers within about 10 ms of it.
 
@@ -22,7 +22,7 @@ Question it answers: how late is the Sonos Arc, and does that stay the same afte
 - **Atmos layout** (7.1.4, `.l714`) exists only while the test is on; turning the test off clears it.
 - **Laptop**: `tools/rear-speaker-test` (README there, steps in `HOW-TO.txt`). Built for Windows with `build.sh`; the .exe is not committed.
 - **Why the clock message carries `axisShift`**: after a skip AVPlayer can place a segment a frame or more off its advertised start, and the engine corrects its axis map when it measures that. Such a correction would look like the Arc moving, so the report shows both and marks a change that matches.
-- **Phone check**: a phone beside the laptop at the main seat records a minute while the rears play the front's sound 110 ms late, then 70 ms early. `phone_check.py` reads the error off the two gaps, one answer per half, without the laptop's clocks or measurements. Ordinary film sound was too weak a match to prove anything.
+- **Phone check**: a phone beside the laptop at the main seat records a minute while the rears play the front's sound too, 85 to 135 ms after the Arc for 30 seconds and as much ahead of it for 30, at a gap that changes every second (`phoneGap` in `engine.h`). `phone_check.py` knows the gaps and reads the error off them, one answer per half, without the laptop's clocks or measurements.
 
 Fixed after Codex's review of `818b4a6`:
 
@@ -53,7 +53,21 @@ Fixed after Codex's full audit of `0e3ed44` (laptop program version 4; still no 
 7. **A lost connection** reaches the engine at once (3 s before, with the clock connection hanging), and messages carry a connection number so a late one can't touch the next session. Test: `test_connection.py`.
 8. **Following switched off** is labelled, with the delay in use beside the latest one, on the page and in the report.
 
-Known limits: without sound card stamps, a delay change with no skip can't be seen until the next chirps. The recording alone can miss a break of a second or two; that is the program's half of the check. Under Wine, where stamps aren't real, the phone recording once caught the rears 10 ms late while the program saw nothing wrong.
+Fixed in Claude's own audit of `ade8789` (laptop program version 5; still no Swift changes):
+
+1. **Phone check redesigned.** With real speech and music in two simulated living rooms the old one was clear in 10 of 84 tries (never wrong): a gap that stays the same hides among the room's echoes. The gap now changes every second. In the same rooms: 143 of 144 clear, worst error 0.75 ms; driven by the engine itself, 64 of 64, within 0.1 ms in 54 of them; no answer in 200 recordings without a check in them.
+2. **`phone_check.py`** took an echo as loud as the straight sound for it, and was 41 ms off. It now looks for the straight sound over the whole range, believes nothing over 45 ms, and no longer ends with PASSED whatever the answer was: it says whether the check counts, and whether the rears were within 10 ms.
+3. **Chirps the mic can't hear** no longer block the whole evening. The Arc's delay is still written down, marked not counted; the rears stay off. Chirps that were heard but came out unsteady are played again by themselves, and how they went isn't hidden behind "Paused" any more.
+4. **Find new devices** opens a mic or speakers again that are open but dead. The page already told people to press it for that, and it did nothing.
+5. **Reasons.** A failed line says what was wrong (mic, player clock, film sound, or too quiet) instead of always blaming the volume, the page says how many more seconds of film it needs, and the report ends with the figures behind it.
+6. **Clock match**: the quickest message there and the quickest back are taken separately. On simulated Wi-Fi it varies by 0.02 to 0.06 ms (was 0.08 to 0.26), 0.41 at worst (was 1.44).
+7. **1 to 2 ms of wobble** in Glass's clock readings stopped every measurement without a word. One limit, 2 ms, now decides it everywhere.
+8. **Windows**: waiting for data with `select` instead of a receive timeout, which Windows doesn't promise a connection survives; a mic that refuses raw sound is opened the normal way; a speaker clock from before the speakers were opened again isn't used, nor released on another thread.
+9. `build.sh` patches miniaudio again when the patch script changed.
+
+The room simulations used pyroomacoustics and downloaded speech and scores, and aren't in the repo. `test_phone_check.py` covers the same ground with made-up sound.
+
+Known limits: without sound card stamps, a delay change with no skip can't be seen until the next chirps. Under Wine stamps aren't real: in the three phone checks that ran to the end the rears were 10 to 17 ms off, the recording said so clearly each time, and the program saw nothing wrong. Whether real Windows does better is for the home test. In the recording, rears off by 6 ms or more for 10 s always showed; silent for 10 s showed in 45 of 48 tries, for 5 s in 32. Shorter breaks are the program's half of the check. Up to 5 ms for a few seconds isn't warned of: a voice moving along the Arc does 3 or 4. In a scene that comes mostly off the side walls the Arc measures about 1.5 ms later. An echo clearly louder than the Arc's straight sound would be taken for it.
 
 Codex's points not acted on yet: a consistent snapshot of player time, axis and rate (4C); the up-to-9 s mute while re-measuring, fine for a test but not for a final player; a two-hour run. On a file whose cues don't match its keyframes, a resume or skip can still leave the first seconds of rears unsent.
 
