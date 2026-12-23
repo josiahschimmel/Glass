@@ -12,7 +12,7 @@ Windows x64, one file, no installer. For this branch only.
 - `main.cpp`, `page.h`: sockets, sound card (miniaudio, WASAPI), the page on 127.0.0.1.
 - `tests.cpp`: a simulated Apple TV, Arc, room and network where the true delay is known.
 - `HOW-TO.txt`: the steps at home, sent with the program.
-- `phone_check.py`: reads a phone recording of the phone check and says how far off the rears were, without using anything the laptop measured.
+- `phone_check.py`: reads a phone recording of the phone check and says how far off the rears were in each half of it, without using anything the laptop measured. `test_phone_check.py` is its test.
 - `fake_apple_tv.cpp`: a stand-in for Glass on a real network, playing a late "Arc".
 
 How the delay is found: Glass sends the front channels' sound and, ten times a

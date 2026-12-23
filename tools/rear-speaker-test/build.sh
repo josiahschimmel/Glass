@@ -26,7 +26,9 @@ if [ "${SKIP_TESTS:-0}" != 1 ]; then
   # The phone check, on a simulated recording with the rears 12 ms early.
   "$OUT/tests" --phone "$OUT/phone.f32" -12
   python3 "$HERE/phone_check.py" "$OUT/phone.f32" | tee "$OUT/phone.txt"
-  grep -Eq "are (11\.[5-9]|12\.[0-5]) ms early" "$OUT/phone.txt"
+  grep -Eq "are (11\.[5-9]|12\.[0-5]) ms early by the first half and (11\.[5-9]|12\.[0-5]) ms early" "$OUT/phone.txt"
+  # And on made-up ones that should come out as a warning, or as nothing.
+  python3 "$HERE/test_phone_check.py"
 fi
 g++ "${FLAGS[@]}" -isystem "$OUT" -o "$OUT/glass-rear-test" "$HERE/main.cpp" -lpthread -ldl -lm
 g++ "${FLAGS[@]}" -isystem "$OUT" -o "$OUT/fake-apple-tv" "$HERE/fake_apple_tv.cpp" -lpthread -ldl -lm
