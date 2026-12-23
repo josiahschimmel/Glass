@@ -31,6 +31,7 @@ input[type=range]{width:100%;max-width:420px;display:block}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:15px}
 th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--dim);font-weight:600}
+.out td{color:var(--warn)}
 #level{height:8px;background:var(--line);border-radius:4px;max-width:330px;margin-top:12px;overflow:hidden}
 #level i{display:block;height:100%;width:0;background:var(--good)}
 </style></head><body><main>
@@ -47,7 +48,7 @@ th{color:var(--dim);font-weight:600}
 <button id="connect" class="go">Connect</button></div>
 </section>
 <section><h2>2. Check the laptop's speakers and mic</h2>
-<p class="dim">Leave the laptop at the main seat, its mic uncovered, and plug the rear speakers in with a cable. Bluetooth speakers add a delay of their own. Pause the film for the chirps.</p>
+<p class="dim">Leave the laptop at the main seat, its mic uncovered. Its built-in speakers are fine for this test: you don't need rear speakers. If you do use some, plug them in with a cable, because Bluetooth adds a delay of its own. Pause the film for the chirps.</p>
 <div class="row"><div><label for="out">Speakers</label><select id="out"></select></div>
 <div><label for="in">Microphone</label><select id="in"></select></div>
 <button id="refresh">Find new devices</button></div>
@@ -55,16 +56,17 @@ th{color:var(--dim);font-weight:600}
 <button id="calibrate" class="go">Play the test chirps</button>
 </section>
 <section><h2>3. Measure the Arc</h2>
-<p class="dim">Play a TrueHD Atmos film at a normal volume. The rears stay silent. Wait for a number, then pause, skip and change films several times, waiting for a new line each time.</p>
+<p class="dim">Play a TrueHD Atmos film at a normal volume. The rears stay silent. Wait for a number, then pause, skip and change films several times, waiting for a new line each time. This shows whether the delay holds still. Whether the rears are in time with the Arc is a separate question, for the phone check in step 4.</p>
 <button id="measure" class="go">Start measuring</button> <button id="stop">Stop</button>
 <p id="verdict"></p>
 <div class="wrap"><table><thead><tr><th>Time</th><th>After</th><th>Delay</th><th>Change</th><th>Sure</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 </section>
 <section><h2>4. Listen with the rears on</h2>
-<p class="dim">The rears go quiet for about ten seconds after each pause, skip or new film while the delay is measured again.</p>
+<p class="dim">The rears go quiet for about ten seconds after each pause, skip or new film while the delay is measured again. If the Arc can't be heard they stay off until it can.</p>
 <div class="row"><button id="listen" class="go">Turn the rears on</button><button id="mute">Mute the rears</button></div>
 <p class="dim">Phone check: start a voice recording on your phone beside the laptop, then press this and leave everything alone for a minute. The rears play the front's sound, first late and then early, so it will echo.</p>
 <button id="phone">Start the phone check</button>
+<p id="phonenote" aria-live="polite"></p>
 <p><label for="trim">Move the rears: <b id="trimv">0 ms</b> (right is later)</label><input id="trim" type="range" min="-100" max="100" step="1" value="0"></p>
 <p><label for="vol">Rear volume: <b id="volv">100%</b></label><input id="vol" type="range" min="0" max="200" step="5" value="100"></p>
 <p><label><input id="follow" type="checkbox" checked> Follow each new measurement</label></p>
@@ -89,11 +91,12 @@ function show(s){
   $("calibrate").disabled=s.mode==="calibrating";$("measure").disabled=!s.connected||s.mode==="measuring"||s.mode==="calibrating";
   $("stop").disabled=s.mode==="idle";$("listen").disabled=!s.connected||!s.trip||s.mode==="listening"||s.mode==="calibrating";
   $("phone").disabled=s.mode!=="listening"||s.phone;
+  $("phonenote").textContent=s.phoneNote;$("phonenote").className=s.phoneBad?"bad":s.phone?"":"good";
   $("mute").textContent=s.muted?"Unmute the rears":"Mute the rears";$("mute").dataset.on=s.muted?1:"";
   $("verdict").textContent=s.verdict;$("verdict").className=s.word==="steady"?"good":s.word==="waiting"?"dim":"warn";
   const b=$("rows");b.innerHTML="";
   for(const r of [...s.rows].reverse()){const t=document.createElement("tr");
-    for(const c of [r.at,r.event,r.ok?r.delay.toFixed(0)+" ms":"–",r.ok&&r.change!==null?sign(r.change):"",r.ok?r.sure+"%":"",r.note]){const d=document.createElement("td");d.textContent=c;t.appendChild(d)}b.appendChild(t)}
+    for(const c of [r.at,r.event,r.ok?r.delay.toFixed(0)+" ms":"Failed",r.ok&&r.change!==null?sign(r.change):"",r.ok?r.sure+"%":"",r.ok&&!r.counts?"Not counted"+(r.note?": "+r.note:""):r.note]){const d=document.createElement("td");d.textContent=c;t.appendChild(d)}if(!r.counts)t.className="out";b.appendChild(t)}
 }
 async function poll(){try{const r=await fetch("/state?k="+K);show(await r.json());gone=0}catch(e){if(++gone>4){$("big").textContent="Stopped";$("msg").textContent="The black window was closed. Open the program again to go on.";$("msg").className="bad"}}}
 $("connect").onclick=()=>$("connect").dataset.on?send("disconnect"):send("connect",$("addr").value.trim()+"|"+$("code").value.trim());
