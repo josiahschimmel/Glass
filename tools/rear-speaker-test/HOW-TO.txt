@@ -12,10 +12,11 @@ Opening the laptop program
 
 Setting up
 1. Put the laptop at the main seat, plugged in, with nothing over its mic, on
-   the same network as the Apple TV. Turn off any VPN. It listens where it
-   sits, so don't move it once you start.
-2. Put the rear speakers where they will live and run a cable from the laptop
-   to them. Not Bluetooth.
+   the same network as the Apple TV. It listens where it sits, so don't move
+   it once you start. A VPN can stay on unless it blocks devices at home: if
+   the page says "No answer", turn the VPN off and connect again.
+2. You don't need rear speakers. The laptop's own built-in speakers are fine
+   for this test. If you do have some to try, use a cable, not Bluetooth.
 3. On the Apple TV, close the normal Glass: double-press the TV button and
    swipe it up. Open Glass 2.0, the icon with the 2.0 badge. It starts empty,
    so give it your AIOStreams link the first time.
@@ -30,9 +31,16 @@ Measuring
 3. Then, waiting for a new line in the table each time:
    pause and play (3 times), skip (3 times), open another film (2 times).
 4. Leave it playing for five minutes without touching it.
+A line that says Failed or Not counted is left out of the result. If the page
+says the laptop's own sound delay has moved, pause and play the chirps again.
+This part shows whether the Arc's delay holds still. Whether the rears are in
+time with it is what the phone check is for.
 
 Listening
 1. Press "Turn the rears on" and listen for a few minutes.
+   They come on once the Arc has been measured, and go off while it is measured
+   again. If it can't be heard, they stay off: turn it up or skip to a louder
+   scene.
 2. If you hear an echo, move the slider until it goes, and note the number.
 
 Phone check
@@ -45,7 +53,9 @@ knows nothing of what the laptop measured.
    rears play the front's sound, late and then early, so it echoes. That's
    meant to happen.
 4. When the page says it's done, stop the recording.
-5. If the page says the film changed and it stopped, do it again.
+5. If the page says it STOPPED EARLY, that recording can't be used. Start a
+   new recording and press the button again. It has to run a whole minute
+   without a pause, a skip or a break in the sound.
 
 Sending it back
 Press "Save report". Send the text file and the phone recording. The report has

@@ -22,7 +22,7 @@ Question it answers: how late is the Sonos Arc, and does that stay the same afte
 - **Atmos layout** (7.1.4, `.l714`) exists only while the test is on; turning the test off clears it.
 - **Laptop**: `tools/rear-speaker-test` (README there, steps in `HOW-TO.txt`). Built for Windows with `build.sh`; the .exe is not committed.
 - **Why the clock message carries `axisShift`**: after a skip AVPlayer can place a segment a frame or more off its advertised start, and the engine corrects its axis map when it measures that. Such a correction would look like the Arc moving, so the report shows both and marks a change that matches.
-- **Phone check**: a phone beside the laptop at the main seat records a minute while the rears play the front's sound 110 ms late, then 70 ms early. `phone_check.py` reads the error off the two gaps, without the laptop's clocks or measurements. Ordinary film sound was too weak a match to prove anything.
+- **Phone check**: a phone beside the laptop at the main seat records a minute while the rears play the front's sound 110 ms late, then 70 ms early. `phone_check.py` reads the error off the two gaps, one answer per half, without the laptop's clocks or measurements. Ordinary film sound was too weak a match to prove anything.
 
 Fixed after Codex's review of `818b4a6`:
 
@@ -32,6 +32,15 @@ Fixed after Codex's review of `818b4a6`:
 4. **Unknown segment time**: the segment is skipped and counted in the report, never stamped with `playlistShiftSeconds`.
 5. **Unlabelled channels** are refused, and the page says so. `AudioTapRearsRoundTripTests` sends 5.1.2 and 7.1.4 beds with a different level per channel through the real muxer, demuxer and tap.
 6. **Off restores 5.1.2.**
+
+Fixed after Codex's review of the laptop half at `8dfd009` (laptop program version 3; no Swift changed, so the Glass 2.0 build from `2fedc81` still fits):
+
+1. **No rears on a stale delay.** Whatever asks for a new measurement (`pending_` in `engine.h`) stays asked for until one works, in every mode, and the rears are silent till then. A failure goes in the table once and it keeps trying. Listen measures first if one is owed. A lost connection, a replaced Apple TV clock or another mic voids the delay. If the laptop's own path moves over 5 ms, the rears stop until new chirps and a new Arc measurement. The new tests fail on the old engine with the 40 ms error Codex found.
+2. **Phone check** counts seconds that really played and needs 60 without a break. Anything else cancels it, with the reason on the page and in the report.
+3. **`phone_check.py`** never averages the halves. Each has its middle value, spread and number of agreeing windows (8 of 11 needed); halves over 2 ms apart, or an error near -20 ms, get a warning; weak evidence is INCONCLUSIVE. Each half is now judged by what the other doesn't have. The old way of removing echoes could answer 43 ms early when the truth was 20. Tests: `test_phone_check.py`.
+4. **Verdict**: steady means lowest to highest within 10 ms, and range and largest deviation are always given. Failed rows, and rows made after the laptop's own path moved, don't count. The report keeps "does it hold still" apart from "are the rears in time".
+5. **Clock match** is called an estimate wherever it is shown.
+6. **Steps**: the laptop's built-in speakers are enough; a VPN matters only if it blocks devices at home.
 
 Codex's points not acted on yet: a consistent snapshot of player time, axis and rate (4C); the up-to-9 s mute while re-measuring, fine for a test but not for a final player; a two-hour run. On a file whose cues don't match its keyframes, a resume or skip can still leave the first seconds of rears unsent.
 
