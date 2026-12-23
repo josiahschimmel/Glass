@@ -59,3 +59,6 @@ graphify-out/
 
 # Rear-speaker test: AetherEngine cloned and patched by scripts/fetch-patched-engine.sh.
 Vendor/AetherEngine/
+
+# Rear-speaker test: built by tools/rear-speaker-test/build.sh.
+tools/rear-speaker-test/build/

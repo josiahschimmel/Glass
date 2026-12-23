@@ -1,0 +1,466 @@
+// Runs the test's own engine against a simulated Apple TV, soundbar, room,
+// laptop and network, where the true delay is known. Virtual time: hours in
+// seconds. `tests` runs everything; `tests NAME` runs one.
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+
+#include "engine.h"
+#include "made_up_film.h"
+
+static int failures = 0;
+#define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("  FAIL %s:%d %s  ", __FILE__, __LINE__, #cond); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+// ---- Message bytes: the same strings as RearSpeakerTests.swift ------------
+
+static std::string hex(const wire::Bytes& b) {
+    std::string s;
+    char t[3];
+    for (uint8_t v : b) { snprintf(t, 3, "%02x", v); s += t; }
+    return s;
+}
+static wire::Bytes bytes(const std::string& h) {
+    wire::Bytes b;
+    for (size_t i = 0; i + 1 < h.size(); i += 2) b.push_back(uint8_t(strtol(h.substr(i, 2).c_str(), nullptr, 16)));
+    return b;
+}
+
+static void testWire() {
+    CHECK(hex(wire::hello(wire::ClockRole, "012345")) == "47525354010100000700000001303132333435", "hello");
+    CHECK(hex(wire::ping(9, 0x0102030405060708)) == "47525354010300000c000000090000000807060504030201", "ping");
+    std::string all = "47525354010200000100000001"
+                      "47525354010400001c00000007000000010000000000000002000000000000000807060504030201"
+                      "475253540105000020000000030000000200000003010000000000000000f83f0100ffff00010000ff7f0180"
+                      "4752535401060000240000000300000000ca9a3b00000000000000000000f83f000000000000f03f000000000000e0bf"
+                      "475253540107000018000000030000000800000001000000000000000000000000008040";
+    auto raw = bytes(all);
+    for (size_t cut = 0; cut <= raw.size(); cut++) {
+        wire::Reader r;
+        std::vector<wire::Message> got;
+        wire::Message m;
+        r.append(raw.data(), cut);
+        while (r.next(m)) got.push_back(m);
+        r.append(raw.data() + cut, raw.size() - cut);
+        while (r.next(m)) got.push_back(m);
+        CHECK(got.size() == 5 && !r.bad, "cut %zu", cut);
+        if (got.size() != 5) return;
+        wire::PongBody p; wire::AudioBody a; wire::TimelineBody t; wire::EventBody e;
+        CHECK(got[0].type == wire::Welcome && got[0].body[0] == wire::WrongCode, "welcome");
+        CHECK(wire::parse(got[1], p) && p.seq == 7 && p.client == 1 && p.received == 2 && p.sent == 0x0102030405060708, "pong");
+        CHECK(wire::parse(got[2], a) && a.item == 3 && a.source == 1.5 && a.discontinuity && a.samples.size() == 6 && a.samples[5] == -32767, "audio");
+        CHECK(wire::parse(got[3], t) && t.host == 1 && t.source == 1.5 && t.rate == 1 && t.axis == -0.5, "timeline");
+        CHECK(wire::parse(got[4], e) && e.kind == wire::AudioStatus && e.value == 512, "event");
+    }
+    wire::Reader bad;
+    wire::Message m;
+    auto junk = bytes("4745542f2048545450000000");
+    bad.append(junk.data(), junk.size());
+    CHECK(!bad.next(m) && bad.bad, "junk");
+    // Truncated and lying bodies must be refused, not read past the end.
+    wire::AudioBody a;
+    wire::Message lie{wire::Audio, wire::Bytes(20, 0xff)};
+    CHECK(!wire::parse(lie, a), "lying audio");
+    lie.body.assign(3, 0);
+    CHECK(!wire::parse(lie, a), "short audio");
+}
+
+// ---- The simulated living room --------------------------------------------
+
+struct Setup {
+    double seconds = 180;
+    double arc = 0.180;              // true delay: player's clock to sound at the mic's position
+    double hostPpm = 0, outPpm = 0, micPpm = 0;
+    double jitter = 0.002, stallEvery = 1e9, stall = 0;  // network
+    double rttBase = 0.002;
+    double callbackLate = 0.002;     // sound threads
+    double echo = 0.5, noise = 0.004;
+    double rearsInMic = 0.3;
+    double outLatency = 0.045, micLatency = 0.020;
+    double surroundLeak = 0.5;       // the Arc also plays the surrounds
+    unsigned seed = 1;
+    bool listen = false;             // switch to listening once measured
+    double dropAudioAt = 1e9;        // Glass drops audio for 3 s
+    double glitchAt = 1e9;           // the laptop's output skips 60 ms
+    bool loop = false;               // the film is one half-second beat, over and over
+};
+
+struct Act {
+    double at;
+    enum { Pause, Play, Seek, NewFilm, ArcTo, Axis, Stall } what;
+    double value = 0;
+};
+
+struct Outcome {
+    Engine::State state;
+    std::vector<double> errors;      // rears minus Arc, ms, sampled while audible
+    double audible = 0;              // share of the last minute with rears on
+    std::vector<std::pair<double, double>> truth;  // time, true mic delay
+    long jumps = 0;
+};
+
+static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
+    static Film real[2] = {Film(11), Film(22)};
+    static Film beat[2] = {Film(11), Film(22)};
+    static bool looped = [] {
+        for (auto& f : beat) for (auto* ch : {&f.front, &f.left, &f.right}) for (size_t i = 24000; i < ch->size(); i++) (*ch)[i] = (*ch)[i - 24000];
+        return true;
+    }();
+    (void)looped;
+    Film* films = c.loop ? beat : real;
+    std::mt19937 g(c.seed);
+    std::exponential_distribution<double> late(1);
+    std::uniform_real_distribution<double> u(0, 1);
+    std::normal_distribution<float> gauss(0, 1);
+    Engine e;
+    Outcome out;
+
+    // T is true time. Each clock reads it differently.
+    auto local = [&](double T) { return 5000 + T; };
+    auto host = [&](double T) { return 90000 + T * (1 + c.hostPpm * 1e-6); };
+
+    // The player: pieces of host time with a start position. `source` is what the
+    // tap stamps; the item clock's axis can be corrected without the sound moving.
+    struct Piece { double T, source; bool playing; uint32_t item; };
+    std::vector<Piece> player{{0, 20, false, 1}};
+    std::vector<std::pair<double, double>> arc{{0, c.arc}};
+    std::vector<std::pair<double, double>> axis{{0, 0}};  // error in what Glass reports, ms
+    auto pieceAt = [&](double T) { size_t i = player.size(); while (i > 1 && player[i - 1].T > T) i--; return player[i - 1]; };
+    auto sourceAt = [&](double T) { auto p = pieceAt(T); return p.source + (p.playing ? (T - p.T) * (1 + c.hostPpm * 1e-6) : 0); };
+    auto stepAt = [](const std::vector<std::pair<double, double>>& v, double T) { double r = v[0].second; for (auto& x : v) if (x.first <= T) r = x.second; return r; };
+
+    struct Packet { double T; int kind; wire::PongBody pong; wire::AudioBody audio; wire::TimelineBody line; wire::EventBody event; };
+    auto later = [](const Packet& a, const Packet& b) { return a.T < b.T; };
+    std::deque<Packet> stream, clock;
+    double streamFree = 0, clockFree = 0;
+    auto travel = [&](double T, double& free) {
+        double d = c.rttBase / 2 + c.jitter * late(g);
+        double inStall = std::fmod(T, c.stallEvery);
+        if (c.stall > 0 && T > 5 && inStall < c.stall) d += c.stall - inStall;
+        free = std::max(free, T + d);  // TCP keeps the order: one late packet holds up the rest
+        return free;
+    };
+    auto sendEvent = [&](double T, uint8_t kind, double v = 0) {
+        Packet p{};
+        p.T = travel(T, streamFree);
+        p.kind = 3;
+        p.event = {player.back().item, kind, host(T), v};
+        stream.push_back(p);
+    };
+    (void)later;
+
+    acts.insert(acts.begin(), {{1.0, Act::Play}});
+    size_t act = 0;
+    double tapEnd = 20, nextLine = 0, nextPing = 0, nextOut = 0.01, nextMic = 0.013, nextTick = 0;
+    uint32_t tapItem = 1;
+    int64_t outN = 0, micN = 0;
+    double outSkip = 0;
+    bool glitched = false, calibrated = false, started = false, listening = false;
+    std::vector<float> emitted(size_t(kRate) * 4, 0.f);  // laptop speaker, by true time * kRate
+    std::vector<std::pair<double, float>> echoes;
+    for (int i = 0; i < 14; i++) echoes.push_back({0.002 + 0.25 * u(g) * u(g), float(c.echo * std::pow(0.8, i) * (u(g) < 0.5 ? -1 : 1))});
+    const int buf = 480;
+    double audibleTime = 0;
+
+    for (double T = 0; T < c.seconds; T += 0.001) {
+        while (act < acts.size() && acts[act].at <= T) {
+            auto a = acts[act++];
+            Piece p{T, sourceAt(T), player.back().playing, player.back().item};
+            switch (a.what) {
+            case Act::Pause: p.playing = false; player.push_back(p); sendEvent(T, wire::Paused); break;
+            case Act::Play: p.playing = true; player.push_back(p); sendEvent(T, wire::Played); sendEvent(T, wire::AudioStatus, 512); break;
+            case Act::Seek:
+                sendEvent(T, wire::SeekStarted);
+                p.playing = false; player.push_back(p);
+                p = {T + 0.4, a.value, true, p.item}; player.push_back(p);
+                sendEvent(T + 0.4, wire::SeekLanded);
+                tapEnd = a.value - 1;
+                break;
+            case Act::NewFilm:
+                sendEvent(T, wire::Stopped);
+                p = {T, 5, false, p.item + 1}; player.push_back(p);
+                sendEvent(T, wire::FilmOpened);
+                p = {T + 1.5, 5, true, p.item}; player.push_back(p);
+                sendEvent(T + 1.5, wire::Played); sendEvent(T + 1.6, wire::AudioStatus, 512);
+                tapEnd = 4; tapItem = p.item;
+                break;
+            case Act::ArcTo: arc.push_back({T, a.value}); break;
+            case Act::Axis: axis.push_back({T, a.value}); break;
+            case Act::Stall:
+                sendEvent(T, wire::BufferingStarted);
+                p.playing = false; player.push_back(p);
+                p.T = T + a.value; p.playing = true; player.push_back(p);
+                sendEvent(T + a.value, wire::BufferingEnded);
+                break;
+            }
+        }
+        const Film& film = films[player.back().item % 2];
+        // Glass: sound up to 10 s ahead, readings, ping replies.
+        double src = sourceAt(T);
+        if (T > 0.5 && tapEnd < src + 10 && tapEnd < 390) {
+            Packet p{};
+            p.kind = 1;
+            p.audio.item = tapItem;
+            p.audio.source = tapEnd;
+            p.audio.channels = 3;
+            int n = 5120;
+            p.audio.samples.resize(size_t(n) * 3);
+            int64_t base = std::llround(tapEnd * kRate);
+            for (int i = 0; i < n; i++) {
+                size_t k = size_t(base + i);
+                p.audio.samples[size_t(i) * 3] = int16_t(film.left[k] * 32767);
+                p.audio.samples[size_t(i) * 3 + 1] = int16_t(film.right[k] * 32767);
+                p.audio.samples[size_t(i) * 3 + 2] = int16_t(film.front[k] * 32767);
+            }
+            tapEnd = double(base + n) / kRate;
+            p.T = travel(T, streamFree);
+            if (T < c.dropAudioAt || T > c.dropAudioAt + 3) stream.push_back(p);
+        }
+        if (T >= nextLine) {
+            nextLine = T + 0.1 + 0.02 * u(g);
+            auto pc = pieceAt(T);
+            Packet p{};
+            p.kind = 2;
+            double ax = stepAt(axis, T) / 1000;
+            p.line = {pc.item, host(T), src + ax, pc.playing ? 1.0 : 0.0, ax};
+            p.T = travel(T, streamFree);
+            stream.push_back(p);
+        }
+        if (T >= nextPing) {
+            nextPing = T + (T < 2 ? 0.02 : 0.1);
+            double arrive = T + c.rttBase / 2 + c.jitter * late(g) * 1.5;  // worse one way
+            Packet p{};
+            p.pong = {0, uint64_t(local(T) * 1e9), uint64_t(host(arrive) * 1e9), uint64_t(host(arrive + 0.0001) * 1e9)};
+            p.T = travel(arrive + 0.0001, clockFree);
+            clock.push_back(p);
+        }
+        while (!clock.empty() && clock.front().T <= T) { e.onPong(clock.front().pong, local(clock.front().T)); clock.pop_front(); }
+        while (!stream.empty() && stream.front().T <= T) {
+            auto& p = stream.front();
+            double now = local(p.T);
+            if (p.kind == 1) e.onAudio(p.audio, now);
+            if (p.kind == 2) e.onTimeline(p.line, now);
+            if (p.kind == 3) e.onEvent(p.event, now);
+            stream.pop_front();
+        }
+        // Speaker: frame n leaves it at (n / rate + outLatency), plus any skip.
+        if (T >= nextOut) {
+            if (T > c.glitchAt && !glitched) { glitched = true; outSkip = 0.060; }
+            double due = 0.01 + double(outN) / kRate / (1 + c.outPpm * 1e-6) + outSkip;
+            if (T >= due) {
+                float block[buf * 2];
+                double s0 = e.playingSource();
+                e.render(block, buf, local(T));
+                double leaves = due + c.outLatency;
+                for (int i = 0; i < buf; i++) emitted[size_t(std::llround((leaves + i / kRate) * kRate)) % emitted.size()] = block[i * 2];
+                if (!std::isnan(s0) && listening) {
+                    // When does the Arc play the same film sample at the same spot?
+                    double arcT = leaves;
+                    for (int k = 0; k < 6; k++) arcT += s0 - sourceAt(arcT - stepAt(arc, arcT));
+                    double err = (leaves - arcT) * 1000;
+                    if (pieceAt(arcT - stepAt(arc, arcT)).playing) out.errors.push_back(err);
+                    if (T > c.seconds - 60) audibleTime += buf / kRate;
+                }
+                outN += buf;
+            }
+            nextOut = 0.01 + double(outN) / kRate / (1 + c.outPpm * 1e-6) + outSkip + c.callbackLate * std::min(4.0, late(g));
+        }
+        if (T >= nextMic) {
+            // The block just finished recording; its last frame was heard micLatency ago.
+            float block[buf];
+            double rate = kRate * (1 + c.micPpm * 1e-6);
+            for (int i = 0; i < buf; i++) {
+                double t = double(micN + i) / rate - c.micLatency;
+                double d = stepAt(arc, t);
+                double s = sourceAt(t - d);
+                auto pc = pieceAt(t - d);
+                float v = 0;
+                if (pc.playing && t > d) {
+                    const Film& f = films[pc.item % 2];
+                    v = f.at(f.front, s) + float(c.surroundLeak) * (f.at(f.left, s) - f.at(f.right, s));
+                    for (auto& ec : echoes) v += ec.second * f.at(f.front, s - ec.first);
+                }
+                int64_t em = std::llround(t * kRate);
+                if (em > 0) v += float(c.rearsInMic) * emitted[size_t(em) % emitted.size()];
+                block[i] = v * 0.4f + float(c.noise) * gauss(g);
+            }
+            micN += buf;
+            e.capture(block, buf, local(T));
+            nextMic = double(micN + buf) / rate + c.callbackLate * std::min(4.0, late(g));
+        }
+        if (T >= nextTick) {
+            nextTick = T + 0.1;
+            double now = local(T);
+            e.tick(now);
+            auto s = e.state(now);
+            if (!calibrated && T > 4) { calibrated = true; e.calibrate(now); }
+            if (calibrated && !started && T > 9.5) { started = true; e.startMeasuring(now); }
+            if (c.listen && started && !listening && s.rows.size() >= 1 && s.haveDelay) { listening = true; e.startListening(now); }
+            out.truth.push_back({T, (stepAt(arc, T) + c.micLatency) * 1000});
+        }
+    }
+    out.state = e.state(local(c.seconds));
+    out.audible = audibleTime / 60;
+    out.jumps = e.jumps();
+    if (trace) {
+        printf("    trip %.2f ms (true %.2f), rears at %.1f, clock ±%.2f ms %.1f ppm, hiccups %d, %s\n", out.state.tripMs,
+               (c.outLatency + c.micLatency) * 1000, out.state.rearMs, out.state.clockMs, out.state.clockPpm, out.state.hiccups, out.state.message.c_str());
+        for (auto& r : out.state.rows)
+            printf("    %6.1f s  %-10s %s %7.2f ms  conf %3d  change %+6.2f  %s\n", r.at + 9.5, r.event.c_str(), r.ok ? "ok" : "--", r.delayMs, r.confidence, r.changeMs, r.note.c_str());
+        printf("    %s: %s\n", out.state.verdict.word.c_str(), out.state.verdict.text.c_str());
+    }
+    return out;
+}
+
+// Measured minus true, for every good row (the row's delay includes the mic's own).
+static double worstRow(const Outcome& o, double& mean) {
+    double worst = 0;
+    mean = 0;
+    int n = 0;
+    for (auto& r : o.state.rows) {
+        if (!r.ok) continue;
+        double T = r.at + 9.5, truth = 0;
+        for (auto& t : o.truth) if (t.first <= T - 1) truth = t.second;
+        worst = std::max(worst, std::fabs(r.delayMs - truth));
+        mean += r.delayMs - truth;
+        n++;
+    }
+    if (n) mean /= n;
+    return worst;
+}
+static double percentile(std::vector<double> v, double p) {
+    if (v.empty()) return 1e9;
+    for (auto& x : v) x = std::fabs(x);
+    std::sort(v.begin(), v.end());
+    return v[size_t(p * double(v.size() - 1))];
+}
+
+static const std::vector<Act> kEvening = {{40, Act::Pause}, {45, Act::Play}, {70, Act::Seek, 150}, {100, Act::NewFilm},
+                                          {130, Act::Pause}, {134, Act::Play}, {155, Act::Seek, 60}};
+
+struct Case { const char* name; void (*go)(bool); };
+
+static void expectMeasured(const char* name, const Setup& c, const std::vector<Act>& acts, double withinMs, const char* verdict, int minRows, bool trace) {
+    auto o = run(c, acts, trace);
+    double mean, worst = worstRow(o, mean);
+    int good = 0;
+    for (auto& r : o.state.rows) good += r.ok;
+    CHECK(worst <= withinMs, "%s: worst %.2f ms, mean %.2f", name, worst, mean);
+    CHECK(good >= minRows, "%s: %d good rows", name, good);
+    CHECK(o.state.verdict.word == verdict, "%s: verdict %s: %s", name, o.state.verdict.word.c_str(), o.state.verdict.text.c_str());
+    printf("    %d good rows, worst %.2f ms, trip off by %.2f ms, verdict %s\n", good, worst,
+           o.state.tripMs - (c.outLatency + c.micLatency) * 1000, o.state.verdict.word.c_str());
+}
+
+static const Case kCases[] = {
+    {"steady", [](bool t) { Setup c; expectMeasured("steady", c, kEvening, 3, "steady", 6, t); }},
+    {"drifting clocks", [](bool t) {
+         Setup c; c.hostPpm = 100; c.outPpm = -60; c.micPpm = 75; c.seconds = 260;
+         expectMeasured("drifting clocks", c, kEvening, 3, "steady", 6, t); }},
+    {"slow apple tv clock", [](bool t) {
+         Setup c; c.hostPpm = -80; c.outPpm = 40; c.micPpm = -90; c.seconds = 260; c.seed = 4;
+         expectMeasured("slow clock", c, kEvening, 3, "steady", 6, t); }},
+    {"bad wifi", [](bool t) {
+         Setup c; c.jitter = 0.012; c.stallEvery = 7; c.stall = 0.35; c.callbackLate = 0.004; c.hostPpm = 50; c.seconds = 260; c.seed = 5;
+         expectMeasured("bad wifi", c, kEvening, 5, "steady", 5, t); }},
+    {"echo and noise", [](bool t) {
+         Setup c; c.echo = 0.9; c.noise = 0.03; c.seconds = 260; c.seed = 6;
+         expectMeasured("echo and noise", c, kEvening, 4, "steady", 4, t); }},
+    {"40 ms jump on a skip", [](bool t) {
+         Setup c; c.seconds = 300;
+         expectMeasured("jump", c, {{60, Act::Seek, 100}, {60.4, Act::ArcTo, 0.220}, {110, Act::Pause}, {114, Act::Play}, {150, Act::Seek, 200},
+                                    {150.4, Act::ArcTo, 0.180}, {200, Act::NewFilm}}, 3, "events", 6, t); }},
+    {"arc drifting by itself", [](bool t) {
+         Setup c; c.seconds = 330;
+         std::vector<Act> a;
+         for (int i = 0; i < 300; i++) a.push_back({20.0 + i, Act::ArcTo, 0.150 + 0.0001 * i});
+         auto o = run(c, a, t);
+         CHECK(o.state.verdict.word == "drifts", "%s", o.state.verdict.text.c_str()); }},
+    {"long delay", [](bool t) { Setup c; c.arc = 0.640; c.seconds = 200; expectMeasured("long", c, kEvening, 3, "steady", 6, t); }},
+    {"tiny delay", [](bool t) { Setup c; c.arc = 0.012; c.seconds = 200; expectMeasured("tiny", c, kEvening, 3, "steady", 6, t); }},
+    {"mild echo, noisy room", [](bool t) {
+         Setup c; c.echo = 0.6; c.noise = 0.02; c.seconds = 260; c.seed = 7;
+         expectMeasured("mild echo", c, kEvening, 4, "steady", 6, t); }},
+    {"repeating beat", [](bool t) {
+         // Half-second loop: several lags fit equally well. Right or nothing.
+         Setup c; c.loop = true; c.seconds = 120;
+         auto o = run(c, {}, t);
+         for (auto& r : o.state.rows) CHECK(!r.ok || std::fabs(r.delayMs - 200) < 5, "wrong: %.1f ms, confidence %d", r.delayMs, r.confidence); }},
+    {"arc silent", [](bool t) {
+         // The mic hears a room that isn't playing this film: no number may come out.
+         Setup c; c.arc = 3.0; c.noise = 0.05; c.seconds = 200;
+         auto o = run(c, {}, t);
+         for (auto& r : o.state.rows) CHECK(!r.ok, "made up %.1f ms, confidence %d", r.delayMs, r.confidence);
+         CHECK(!o.state.rows.empty(), "should say it couldn't hear"); }},
+    {"noise only", [](bool t) {
+         for (unsigned s = 1; s <= 6; s++) {
+             Setup c; c.arc = 5.0 + s; c.noise = 0.02 * s; c.seconds = 120; c.seed = 100 + s;
+             auto o = run(c, {}, t);
+             for (auto& r : o.state.rows) CHECK(!r.ok, "seed %u made up %.1f ms, confidence %d", s, r.delayMs, r.confidence);
+         } }},
+    {"rears in time", [](bool t) {
+         Setup c; c.listen = true; c.hostPpm = 100; c.outPpm = -50; c.micPpm = 30; c.seconds = 260;
+         auto o = run(c, kEvening, t);
+         printf("    rears: median %.2f ms, 99%% within %.2f ms, on %.0f%% of the last minute, %ld jumps\n", percentile(o.errors, .5), percentile(o.errors, .99), 100 * o.audible, o.jumps);
+         CHECK(o.errors.size() > 1000, "%zu", o.errors.size());
+         CHECK(percentile(o.errors, 0.99) < 5, "%.2f", percentile(o.errors, 0.99));
+         CHECK(o.audible > 0.5, "%.2f", o.audible); }},
+    {"rears follow a 40 ms jump", [](bool t) {
+         Setup c; c.listen = true; c.hostPpm = 60; c.seconds = 200;
+         auto o = run(c, {{60, Act::Seek, 100}, {60.4, Act::ArcTo, 0.220}, {120, Act::Seek, 200}, {120.4, Act::ArcTo, 0.180}}, t);
+         printf("    rears: median %.2f ms, 99%% within %.2f ms\n", percentile(o.errors, .5), percentile(o.errors, .99));
+         CHECK(percentile(o.errors, 0.98) < 5, "%.2f", percentile(o.errors, 0.98)); }},
+    {"rears on bad wifi", [](bool t) {
+         Setup c; c.listen = true; c.jitter = 0.012; c.stallEvery = 7; c.stall = 0.35; c.hostPpm = 60; c.outPpm = -60; c.callbackLate = 0.004; c.seconds = 260; c.dropAudioAt = 80; c.seed = 9;
+         auto o = run(c, kEvening, t);
+         printf("    rears: median %.2f ms, 99%% within %.2f ms\n", percentile(o.errors, .5), percentile(o.errors, .99));
+         CHECK(percentile(o.errors, 0.99) < 8, "%.2f", percentile(o.errors, 0.99)); }},
+    {"laptop sound skips", [](bool t) {
+         Setup c; c.listen = true; c.seconds = 160; c.glitchAt = 60;
+         auto o = run(c, {}, t);
+         std::vector<double> end(o.errors.end() - std::min<long>(4000, long(o.errors.size())), o.errors.end());
+         printf("    rears at the end: 99%% within %.2f ms, hiccups %d\n", percentile(end, .99), o.state.hiccups);
+         CHECK(percentile(end, 0.99) < 5, "%.2f", percentile(end, 0.99)); }},
+    {"buffering and a clock fix", [](bool t) {
+         Setup c; c.seconds = 220;
+         auto o = run(c, {{50, Act::Stall, 2.0}, {100, Act::Seek, 120}, {103, Act::Axis, 42}}, t);
+         // The report has to show the engine's correction beside the delay it caused.
+         bool seen = false;
+         for (auto& r : o.state.rows) seen |= r.ok && std::fabs(r.axisMs - 42) < 1;
+         CHECK(seen, "no row carries the axis");
+         bool told = false;
+         for (auto& r : o.state.rows) told |= r.note.find("own clock") != std::string::npos;
+         CHECK(told, "the change isn't put down to Glass"); }},
+    {"skip into a silent scene", [](bool t) {
+         // The Arc goes quiet with the skip and comes back 40 ms later in time.
+         // That is a change on a skip, not a drift.
+         Setup c; c.seconds = 260;
+         auto o = run(c, {{60, Act::Seek, 100}, {60.4, Act::ArcTo, 9}, {130, Act::ArcTo, 0.220}, {200, Act::Pause}, {203, Act::Play}}, t);
+         CHECK(o.state.verdict.word == "events", "%s", o.state.verdict.text.c_str()); }},
+};
+
+// ---- Verdict words ----------------------------------------------------------
+
+static void testVerdict() {
+    auto row = [](const char* ev, double d) { Row r{}; r.event = ev; r.ok = true; r.delayMs = d; return r; };
+    CHECK(judge({}).word == "waiting", " ");
+    CHECK(judge({row("start", 180), row("pause", 183), row("skip", 178), row("new film", 181)}).word == "steady", " ");
+    CHECK(judge({row("start", 180), row("check", 181), row("skip", 221), row("check", 220), row("pause", 221)}).word == "events", " ");
+    CHECK(judge({row("start", 180), row("check", 186), row("check", 193), row("check", 201)}).word == "drifts", " ");
+    // Many small steps on events only.
+    CHECK(judge({row("start", 180), row("pause", 188), row("pause", 196), row("pause", 204)}).word == "unsteady", " ");
+    Row bad = row("skip", 900);
+    bad.ok = false;
+    CHECK(judge({row("start", 180), bad, row("pause", 183), row("skip", 178)}).word == "steady", "a rejected row doesn't count");
+}
+
+int main(int argc, char** argv) {
+    std::string only = argc > 1 ? argv[1] : "";
+    if (only.empty()) { testWire(); testVerdict(); }
+    for (auto& c : kCases) {
+        if (!only.empty() && std::string(c.name).find(only) == std::string::npos) continue;
+        printf("%s\n", c.name);
+        c.go(!only.empty());
+    }
+    printf(failures ? "%d FAILED\n" : "all passed\n", failures);
+    return failures ? 1 : 0;
+}
