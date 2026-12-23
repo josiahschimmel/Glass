@@ -170,6 +170,7 @@ public:
     static constexpr double kRetry = 1.5;      // between tries
     static constexpr double kMicGap = 0.3;     // longest the mic may go without a word
     static constexpr double kSlip = 0.008;     // callbacks this late, all of them, are a skip
+    static constexpr double kStrong = 14;      // peak over the noise around it, for a measurement
     static constexpr double kGiveUp = 40;      // tries at one event before a "too quiet" row
 
     // ---- From the network -------------------------------------------------
@@ -192,6 +193,7 @@ public:
     void onPong(uint32_t link, const wire::PongBody& p, double now) {
         std::lock_guard<std::mutex> l(mu_);
         if (!ours(link)) return;
+        pongs_++;
         int before = sync_.resets;
         sync_.add(double(p.client) * 1e-9, double(p.received) * 1e-9, double(p.sent) * 1e-9, now);
         if (sync_.resets != before) {
@@ -226,6 +228,8 @@ public:
             bool wasPlaying = PlayerTimeline::normal(p.rate), playing = PlayerTimeline::normal(t.rate);
             if (p.item == t.item && wasPlaying && playing) {
                 double jump = (t.source - p.source) - (t.host - p.host);
+                if (std::fabs(jump) > PlayerTimeline::kStep) lineJumps_++;
+                else lineWobble_ = std::max(lineWobble_, std::fabs(jump));
                 if (std::fabs(jump) > 0.25) note(Skip, now);
                 else if (std::fabs(jump) > PlayerTimeline::kStep) {
                     // The engine re-measured where AVPlayer put a segment. Not the Arc.
@@ -235,6 +239,7 @@ public:
             } else if (p.item == t.item && wasPlaying != playing) note(Stall, now);  // a pause also says so itself
         }
         timeline_.add({t.item, t.host, t.source, t.rate, t.axis});
+        lines_++;
         if (!PlayerTimeline::normal(t.rate) || disturbed_ > now) disturbed_ = now;
         lastTimeline_ = now;
     }
@@ -392,7 +397,9 @@ public:
     void startPhoneCheck() {
         std::lock_guard<std::mutex> l(mu_);
         if (!rearsAudible() || !voice_.on || voice_.gain < 1 || volume_ <= 0) {
-            say("Turn the rears on and wait until they play, then start the phone check.");
+            say(mode_ != Mode::Listening ? "Turn the rears on and wait until they play, then start the phone check."
+                : muted_ || volume_ <= 0 ? "The rears are muted. Turn them up, then start the phone check."
+                                         : "The rears aren't playing right now. Wait until they are, then start the phone check.");
             return;
         }
         cut();
@@ -464,8 +471,11 @@ public:
         long drops, untimed;
         int hiccups;
         double playedMs;        // the delay the rears are lined up with; not the latest when following is off
-        bool micStalled, pathSuspect;
+        bool pathSuspect, chirpsFailed;
         std::string message, phoneNote, pathWhy;
+        bool chirpNews;         // the message says how the chirps went: not to be hidden by a holdup
+        std::string holdup;     // what a measurement is waiting for, if it is waiting
+        std::vector<std::string> details;  // for whoever has to work out what went wrong
         bool phoneFailed;
         std::vector<Row> rows;
         Verdict verdict;
@@ -480,7 +490,9 @@ public:
         s.pathSuspect = pathSuspect_;
         s.pathWhy = pathWhy_;
         s.playedMs = playedDelay_ * 1000;
-        s.micStalled = micHeard_ > 0 && now - micHeard_ > 1;
+        s.chirpsFailed = chirpsFailed_;
+        s.holdup = holdup(now);
+        s.details = details(now);
         s.skippedSinceCheck = haveTrip_ && outClock_.skips + micClock_.skips != skipsAtCheck_;
         s.haveTrip = haveTrip_;
         s.haveDelay = haveDelay_;
@@ -502,9 +514,10 @@ public:
         s.phoneNote = phoneNote();
         s.pathBroken = pathBroken_;
         s.waiting = pending_ != None || !haveDelay_;
-        s.failing = pending_ != None && gaveUp_;
+        s.failing = pending_ != None && (gaveUp_ || rejected_);
         s.hiccups = outClock_.skips + micClock_.skips;
         s.message = message_;
+        s.chirpNews = chirpNews_;
         s.rows = rows_;
         s.verdict = judge(rows_);
         s.atmos = atmos_;
@@ -568,11 +581,22 @@ private:
 
     Mode mode_ = Mode::Idle, back_ = Mode::Idle;
     std::string message_;
+    bool chirpNews_ = false;  // it says how the chirps went
     double began_ = -1, lastRow_ = 0, nextTry_ = 0, pendingSince_ = 0, disturbed_ = -1e9, mutedSince_ = 1e18;
     // Why the delay has to be measured again. Until that has worked, delay_ is a
     // number from before and the rears are silent, whatever is pressed meanwhile.
     What pending_ = None;
-    bool gaveUp_ = false;  // said so in the table; still trying
+    What label_ = None;      // the biggest thing that happened since the last measurement in the table
+    bool gaveUp_ = false;    // said so in the table; still trying
+    bool rejected_ = false;  // heard for this, but it didn't count
+    // How every try at measuring ended, and the last one that came to nothing.
+    enum Ended { Good, Rejected, Weak, Split, TwoAnswers, NoSound, NoClock, NoMic, Overtaken, kEndings };
+    long tries_[kEndings] = {};
+    double weakLag_ = 0, weakStrength_ = 0, weakMargin_ = 0;
+    long lines_ = 0, lineJumps_ = 0, pongs_ = 0;
+    double lineWobble_ = 0;
+    double chirpStrength_ = 0, chirpMargin_ = 0, chirpSpread_ = 0;
+    bool chirpsFailed_ = false, chirpsHeard_ = false;
     std::vector<Row> rows_;
 
     double atmos_ = 0, atmosSince_ = 0, lastAudio_ = 0, lastTimeline_ = 0;
@@ -669,13 +693,44 @@ private:
     // the table alike. Empty when it may.
     std::string invalid() const {
         if (pathBroken_) return pathWhy_;
-        if (!haveTrip_) return "the test chirps haven't been played";
+        if (!haveTrip_) return "the test chirps haven't worked";
         if (pathBadSince_ < 1e17) return "the laptop's own sound delay is being checked";
         return "";
     }
 
+    // Why there is no new measurement yet, so that nobody waits for one that can't come.
+    std::string holdup(double now) const {
+        if ((mode_ != Mode::Measuring && mode_ != Mode::Listening) || pending_ == None) return "";
+        if (!connected_) return "";
+        if (!sync_.ready()) return "Matching clocks with the Apple TV.";
+        if (stopped_ || timeline_.empty()) return "Waiting for a film: Glass hasn't said where one is yet.";
+        if (!PlayerTimeline::normal(timeline_.last().rate)) return "Paused. Press play on the Apple TV.";
+        if (!eligible_) return "Waiting for the film's TrueHD Atmos sound.";
+        double left = std::max(disturbed_ + kMaxLag, mutedSince_) + kSettle + kWindow + 0.1 - now;
+        if (left > 0) return "It needs " + std::to_string(int(std::ceil(left))) + " more seconds of film without a pause or a skip.";
+        return "";
+    }
+
+    std::vector<std::string> details(double now) const {
+        auto n = [](double v, int places) { char b[40]; snprintf(b, sizeof b, "%.*f", places, v); return std::string(b); };
+        std::vector<std::string> d;
+        d.push_back("Player clock from Glass: " + std::to_string(lines_) + " readings, largest wobble " + n(lineWobble_ * 1000, 2) + " ms, " + std::to_string(lineJumps_) + " jumps over 2 ms");
+        d.push_back("Pings answered: " + std::to_string(pongs_) + ", fastest round trip " + n(sync_.tripError() * 2000, 2) + " ms");
+        auto w = timeline_.empty() ? PlayerTimeline::Where() : timeline_.at(sync_.toServer(now));
+        d.push_back("Film sound held ahead right now: " + n(film_.item == w.item ? film_.ahead(w.source) : 0, 1) + " s");
+        static const char* const ended[kEndings] = {"good", "heard but not valid", "too weak", "its halves disagreed", "two answers", "film sound missing", "player clock not steady", "no mic sound", "overtaken by something"};
+        std::string all;
+        for (int i = 0; i < kEndings; i++) if (tries_[i]) all += (all.empty() ? "" : ", ") + std::string(ended[i]) + " " + std::to_string(tries_[i]);
+        d.push_back("Tries at measuring: " + (all.empty() ? "none" : all));
+        if (weakStrength_ > 0)
+            d.push_back("Last try not clear enough: best guess " + n(weakLag_ * 1000, 1) + " ms, strength " + n(weakStrength_, 1) + " (" + n(kStrong, 0) + " needed), margin " + n(weakMargin_, 2) + " (1.3 is plain)");
+        if (chirpsHeard_)
+            d.push_back("Test chirps: strength " + n(chirpStrength_, 1) + " (10 needed), margin " + n(chirpMargin_, 2) + " (1.5 needed), the four within " + n(chirpSpread_ * 1000, 2) + " ms (2.5 allowed)");
+        return d;
+    }
+
     double rearDelay() const { return playedDelay_ - trip_; }
-    void say(const std::string& m) { message_ = m; }
+    void say(const std::string& m) { message_ = m; chirpNews_ = false; }
 
     static const char* name(What w) {
         switch (w) {
@@ -750,7 +805,8 @@ private:
     void ask(What w, double now) {
         work_++;
         pending_ = std::max(pending_, w);
-        gaveUp_ = false;
+        label_ = std::max(label_, w);
+        gaveUp_ = rejected_ = false;
         pendingSince_ = now;
         nextTry_ = 0;
         if (mutedSince_ > now) mutedSince_ = now;
@@ -818,7 +874,9 @@ private:
     void begin(Mode m, double now) {
         std::lock_guard<std::mutex> l(mu_);
         if (mode_ == Mode::Calibrating) { say("Wait for the chirps to finish, then press that again."); return; }
-        if (!haveTrip_) { say("Play the test chirps first (step 2). Nothing counts until they have worked."); return; }
+        // Chirps that can't be heard mustn't cost the whole evening: how late the Arc
+        // is can still be written down, marked for what it is.
+        if (!haveTrip_ && (m == Mode::Listening || !chirpsFailed_)) { say("Play the test chirps first (step 2). Nothing counts until they have worked."); return; }
         if (began_ < 0) began_ = now;
         cancelPhone("another button was pressed");
         mode_ = m;
@@ -981,7 +1039,7 @@ private:
         l.unlock();
         if (meanwhile) meanwhile();
         std::vector<double> trips;
-        double weakest = 1e9;
+        double strength = 1e9, margin = 1e9;  // the weakest of the four
         for (auto& t : takes) {
             // The chirp sits at the start of a reference as long as the recording and its lags.
             std::vector<float> mic = measure::decimate(t.mic);
@@ -992,7 +1050,8 @@ private:
             long lead = long(mic.size());
             std::copy(small.begin(), small.end(), ref.begin() + lead);
             auto r = measure::correlate(ref, mic, lead, 600, 6500);
-            weakest = std::min(weakest, std::min(r.strength / 10, r.margin / 1.5));
+            strength = std::min(strength, r.strength);
+            margin = std::min(margin, r.margin);
             trips.push_back(r.lag + t.offset);
         }
         double mid = medianOf(trips), spread = 0;
@@ -1002,12 +1061,18 @@ private:
         if (mine != calibration_ || mode_ != Mode::Calibrating) return;
         now = std::max(now, std::max(outHeard_, micHeard_));
         if (chirpsSpoiled(now)) return;
+        chirpsHeard_ = true;
+        chirpStrength_ = strength;
+        chirpMargin_ = margin;
+        chirpSpread_ = spread;
+        bool clear = strength >= 10 && margin >= 1.5, steady = spread <= 0.0025 && mid >= 0 && mid <= 0.5;
+        // Heard, but not all four after the same delay: a sound card that has only just started, say.
+        if (clear && !steady && chirpTries_ < 3) return chirps(now);
         mode_ = back_;
         if (pending_ != None) mutedSince_ = now;  // keep the chirps out of the next measurement
-        if (weakest < 1 || spread > 0.0025 || mid < 0 || mid > 0.5) {
-            say("The mic couldn't hear the chirps clearly. Turn the speakers up, move the laptop closer to them, pause the film and try again.");
-            return;
-        }
+        if (!clear) return chirpsFailed("The mic couldn't hear the chirps clearly. Turn the laptop's volume up, pause the film and try again.");
+        if (!steady) return chirpsFailed("The laptop's sound wasn't steady during the chirps. Close other programs and try again.");
+        chirpsFailed_ = false;
         // Rows from before can be set beside new ones only if the laptop is as it was.
         double moved;
         if (!rows_.empty() && (pathBroken_ || pathNow(now, moved) == Path::Moved || std::fabs(mid - trip_) * 1000 > kPathLimitMs)) pathNumber_++;
@@ -1026,6 +1091,7 @@ private:
         if (began_ >= 0) ask(Chirps, now);
         recheckSpeakers_ = false;
         say("Speaker check done: the laptop's own sound takes " + ms(trip_ * 1000) + " ms from speaker to mic.");
+        chirpNews_ = true;
     }
 
     // The sound broke off during the chirps: again, a few times.
@@ -1034,8 +1100,16 @@ private:
         if (chirpTries_ < 3) { chirps(now); return true; }
         mode_ = back_;
         if (pending_ != None) mutedSince_ = now;
-        say("The laptop's sound skipped during the check. Try it again.");
+        chirpsFailed("The laptop's sound kept breaking off during the chirps. Close other programs and try again.");
         return true;
+    }
+
+    void chirpsFailed(const std::string& what) {
+        chirpsFailed_ = true;
+        say(what + (haveTrip_ && !pathBroken_ ? " Until then the chirps from before still stand."
+                                              : " If they never work, press Start measuring anyway: the lines won't count and the rears can't be lined up, "
+                                                "but the report is still worth sending."));
+        chirpNews_ = true;
     }
 
     int64_t micFrameAt(double when) const {
@@ -1044,20 +1118,48 @@ private:
         return std::llround(n);
     }
 
-    void fail(double now, const char* why = "couldn't hear the Arc: too quiet or too noisy") {
-        // A quiet scene isn't an answer: keep trying, say so once, and go on trying.
+    // One try came to nothing. A quiet scene isn't an answer: keep trying, say so
+    // once and why, and go on trying.
+    void fail(double now, Ended how) {
+        tries_[how]++;
         if (gaveUp_ || now - std::max(pendingSince_, disturbed_) < kGiveUp) return;
         gaveUp_ = true;
+        std::string why, advice;
+        switch (how) {
+        case NoMic:
+            why = "the laptop's mic stopped sending sound";
+            advice = "Press Find new devices.";
+            break;
+        case NoClock:
+            why = "the player's clock from Glass wasn't steady";
+            advice = "Leave the film playing.";
+            break;
+        case NoSound:
+            why = "the film's sound from Glass hadn't all arrived";
+            advice = "The Wi-Fi may be too slow: move the laptop or the router closer.";
+            break;
+        default:
+            why = "couldn't hear the Arc clearly, too quiet or too noisy";
+            advice = "Turn the film up, or pick a louder scene.";
+        }
         addRow(now, false, 0, 0, why);
-        say(std::string("Couldn't hear the Arc clearly enough. Turn the film up, or pick a louder scene. ") +
-            (mode_ == Mode::Listening ? "The rears stay off until it has been measured. Still trying." : "Still trying."));
+        say("No measurement yet: " + why + ". " + advice + (mode_ == Mode::Listening ? " The rears stay off until there is one." : "") + " Still trying.");
+    }
+
+    // Something came out of the comparison, but not clearly enough to be believed.
+    void unclear(double now, Ended how, double lag, const measure::Result& r) {
+        weakLag_ = lag;
+        weakStrength_ = r.strength;
+        weakMargin_ = r.margin;
+        fail(now, how);
     }
 
     // `why`: what is wrong with it. A delay with something wrong was heard but rejected.
     void addRow(double now, bool ok, double lag, int conf, const std::string& why) {
         Row r{};
         r.at = now - began_;
-        r.event = name(pending_);
+        r.event = name(std::max(label_, Check));
+        if (ok) label_ = None;  // a failed try still owes the table an answer to it
         r.ok = ok;
         r.delayMs = lag * 1000;
         r.confidence = conf;
@@ -1085,7 +1187,7 @@ private:
     void measureArc(std::unique_lock<std::mutex>& l, double now) {
         // No new sound since the last try, or none at all lately: the ring holds old
         // sound that still matches the film as it was then.
-        if (now - micHeard_ > kMicGap || micFrame_ <= micTried_) return fail(now, "the laptop's mic stopped sending sound");
+        if (now - micHeard_ > kMicGap || micFrame_ <= micTried_) return fail(now, NoMic);
         micTried_ = micFrame_;
         const int64_t frames = int64_t(kWindow * kRate);
         int64_t from = micFrameAt(now - 0.05) - frames;
@@ -1095,7 +1197,7 @@ private:
         if (from < micFreshFrom_ || now - (start + kWindow) > kMicGap) return;
         if (start < std::max(std::max(disturbed_ + kMaxLag, mutedSince_) + kSettle, pathLastBad_)) return;
         double hostFrom = sync_.toServer(start) - kMaxLag, hostTo = sync_.toServer(start + kWindow) - kMinLag;
-        if (from < 0 || !timeline_.steady(hostFrom, hostTo)) return fail(now);
+        if (from < 0 || !timeline_.steady(hostFrom, hostTo)) return fail(now, NoClock);
         // What the front would play at each mic frame if the Arc had no delay,
         // from kMaxLag before the recording to -kMinLag after it.
         int64_t before = int64_t(kMaxLag * kRate), after = int64_t(-kMinLag * kRate), total = before + frames + after;
@@ -1104,9 +1206,9 @@ private:
         for (int64_t i = 0; i < total; i += step) {
             auto a = timeline_.at(sync_.toServer(micClock_.timeOf(double(from - before + i))));
             auto b = timeline_.at(sync_.toServer(micClock_.timeOf(double(from - before + i + step))));
-            if (!a.moving || !b.moving || a.item != film_.item) return fail(now);
+            if (!a.moving || !b.moving) return fail(now, NoClock);
             int64_t first = std::llround(a.source * kRate);
-            if (!film_.has(first - 9, std::llround(b.source * kRate) + 9)) return fail(now);
+            if (a.item != film_.item || !film_.has(first - 9, std::llround(b.source * kRate) + 9)) return fail(now, NoSound);
             for (int64_t k = 0; k < step && i + k < total; k++) {
                 double pos = (a.source + (b.source - a.source) * double(k) / double(step)) * kRate;
                 int64_t n = int64_t(std::floor(pos));
@@ -1146,8 +1248,12 @@ private:
             }
         }
         l.lock();
-        if (mine != work_ || gen != micClock_.generation || (mode_ != Mode::Measuring && mode_ != Mode::Listening)) return;
-        if (r.strength < 14 || !agree) return fail(now);
+        if (mine != work_ || gen != micClock_.generation || (mode_ != Mode::Measuring && mode_ != Mode::Listening)) {
+            tries_[Overtaken]++;
+            return;
+        }
+        if (r.strength < kStrong) return unclear(now, Weak, lag, r);
+        if (!agree) return unclear(now, Split, lag, r);
         bool known = likeness >= 0.75;  // this room's own echo pattern
         if (r.margin < 1.3 && !(known && r.margin >= 1.02)) {
             // Two times fit about as well. A bare room does that (the rival is
@@ -1155,21 +1261,24 @@ private:
             // different stretches of film keep giving the same answer.
             repeats_ = std::fabs(lag - lastLag_) < 0.002 ? repeats_ + 1 : 1;
             lastLag_ = lag;
-            if (repeats_ < 6 || r.rival < r.lag) return fail(now);
+            if (repeats_ < 6 || r.rival < r.lag) return unclear(now, TwoAnswers, lag, r);
             conf = std::min(conf, 40);
         }
         repeats_ = 0;
         std::string wrong = invalid();
         if (!wrong.empty()) {
-            // Shown once, and that is all: what was asked for is still owed.
+            // Written down now and then, and that is all: what was asked for is still owed.
+            tries_[Rejected]++;
             if (pathBadSince_ < 1e17 && !pathBroken_) return;
-            if (gaveUp_) return;
-            gaveUp_ = true;
+            if (rejected_ && now - lastRow_ < kCheckEvery) return;
             addRow(now, true, lag, conf, wrong);
+            rejected_ = true;
+            lastRow_ = now;
             say("Heard the Arc at " + ms(lag * 1000) + " ms, but it doesn't count: " + wrong + ". Pause the film and play the test chirps again.");
             return;
         }
         room_ = room;
+        tries_[Good]++;
         addRow(now, true, lag, conf, "");
         pending_ = None;
         lastRow_ = now;

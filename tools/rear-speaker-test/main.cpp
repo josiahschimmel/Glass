@@ -631,7 +631,11 @@ static std::string stateJson() {
         break;
     case Link::Phase::Up:
         big = s.haveDelay ? num(s.delayMs, 0) + " ms" : "Connected";
-        if (s.mode == Mode::Listening && s.waiting && !s.failing) msg = "Measuring the Arc before the rears play. They stay off until that works.";
+        if (!s.chirpNews) msg.clear();
+        else if (!msg.empty()) msg += " ";
+        if (!s.holdup.empty()) msg += (s.mode == Mode::Listening ? "The rears stay off until the Arc has been measured. " : "") + s.holdup;
+        else if (s.mode == Mode::Listening && s.waiting && !s.failing) msg += "Measuring the Arc before the rears play. They stay off until that works.";
+        else msg = s.message;
         if (msg.empty()) msg = s.haveTrip ? "Play a film and start measuring (step 3)." : "Next: the speaker and mic check (step 2).";
         break;
     }
@@ -640,7 +644,7 @@ static std::string stateJson() {
         if (s.needsAtmos) alert = "Glass isn't playing TrueHD Atmos right now. Play a film whose badge says TrueHD Atmos. DD+ Atmos won't work for this test.";
         else if (s.unlabelled) alert = "This film's sound came without channel labels, so Glass can't tell which are the rears. Try another film.";
         else if (s.stalled) alert = "Nothing is playing on the Apple TV.";
-        else if (!s.playing) alert = "Paused.";
+        else if (!s.playing && s.holdup.empty()) alert = "Nothing is playing on the Apple TV, or it is paused.";
         if (s.haveDelay) {
             sub = "How long after the Apple TV's clock the laptop hears the Arc.";
             if (s.haveTrip && !s.follow && std::fabs(s.playedMs - s.delayMs) >= 1)
@@ -680,7 +684,7 @@ static std::string stateJson() {
                 ",\"delay\":" + num(r.delayMs) + ",\"change\":" + (r.hasChange ? num(r.changeMs) : "null") + ",\"sure\":" + std::to_string(r.confidence) +
                 ",\"note\":" + quote(r.note) + "}";
     return "{\"big\":" + quote(big) + ",\"message\":" + quote(msg) + ",\"bad\":" + flag(bad) + ",\"sub\":" + quote(sub) + ",\"alert\":" + quote(alert) +
-           ",\"wanted\":" + flag(link_.wanted()) + ",\"connected\":" + flag(up) + ",\"mode\":" + quote(modes[int(s.mode)]) + ",\"trip\":" + flag(s.haveTrip) +
+           ",\"wanted\":" + flag(link_.wanted()) + ",\"connected\":" + flag(up) + ",\"mode\":" + quote(modes[int(s.mode)]) + ",\"trip\":" + flag(s.haveTrip) + ",\"chirpsFailed\":" + flag(s.chirpsFailed) +
            ",\"phone\":" + flag(s.phoneCheck) + ",\"phoneNote\":" + quote(s.phoneNote) + ",\"phoneBad\":" + flag(s.phoneFailed) + ",\"muted\":" + flag(s.muted) + ",\"follow\":" + flag(s.follow) + ",\"playing\":" + (s.haveDelay ? num(s.playedMs, 0) : "null") +
            ",\"latest\":" + (s.haveDelay ? num(s.delayMs, 0) : "null") + ",\"level\":" + num(s.micLevel, 5) + ",\"outs\":[" + outs + "],\"ins\":[" + ins + "],\"out\":" + std::to_string(out) +
            ",\"in\":" + std::to_string(in) + ",\"word\":" + quote(s.verdict.word) + ",\"verdict\":" + quote(s.rows.empty() ? "" : s.verdict.text) +
@@ -715,7 +719,7 @@ static std::string report() {
     o += "Clock match with the Apple TV: estimated at " + num(s.clockMs, 2) + " ms (half the fastest round trip, not a guaranteed limit), drifting " + num(s.clockPpm, 1) + " parts per million\r\n";
     o += "Atmos layout from Glass: " + std::string(s.atmos == 512 ? "5.1.2" : s.atmos == 714 ? "7.1.4" : "none seen") + "\r\n";
     o += "Sound dropped by the network: " + std::to_string(s.drops) + " pieces. Left out by Glass because the exact time wasn't known: " + std::to_string(s.untimed) + " film segments.\r\nLaptop sound skips: " + std::to_string(s.hiccups) + ". Laptop's own sound path since the chirps: " +
-         (!s.pathWhy.empty() ? "NOT VALID, " + s.pathWhy : s.pathKnown ? "moved " + num(s.pathMs) + " ms" : std::string("not known, Windows gives no times for it")) + "\r\n";
+         (!s.pathWhy.empty() ? "NOT VALID, " + s.pathWhy : !s.haveTrip ? std::string("none of them worked") : s.pathKnown ? "moved " + num(s.pathMs) + " ms" : std::string("not known, Windows gives no times for it")) + "\r\n";
     {
         std::lock_guard<std::mutex> l(sound.mu);
         o += "Speakers: " + (sound.out >= 0 ? anonymous(sound.outs[size_t(sound.out)]) : "none") + "\r\n";
@@ -730,6 +734,8 @@ static std::string report() {
                  change.c_str(), r.ok ? (std::to_string(r.confidence) + "%").c_str() : "", num(r.axisMs).c_str(), num(r.clockMs, 2).c_str());
         o += b + std::string(r.ok && !in ? "NOT COUNTED" : "") + (r.ok && !in && !r.note.empty() ? ": " : "") + r.note + "\r\n";
     }
+    o += "\r\nDetails, for working out what went wrong:\r\n";
+    for (auto& d : s.details) o += "- " + d + "\r\n";
     o += "\r\n\"check\" is a measurement with nothing happening. \"Glass clock\" is the player's own time correction: a delay that changes together with it "
          "changed inside Glass, not in the Arc. \"Clock est.\" is an estimate of how well the two clocks matched, half the fastest round trip in ms; the real error can be larger.\r\n";
     return o;

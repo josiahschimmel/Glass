@@ -89,7 +89,7 @@ function show(s){
   $("addr").disabled=$("code").disabled=s.wanted;
   const d=JSON.stringify([s.outs,s.ins,s.out,s.in]);if(d!==devs){devs=d;devices($("out"),s.outs,s.out);devices($("in"),s.ins,s.in)}
   $("level").firstChild.style.width=Math.min(100,Math.max(0,100+32*Math.log10(s.level+1e-6)))+"%";
-  $("calibrate").disabled=s.mode==="calibrating";$("measure").disabled=!s.connected||!s.trip||s.mode==="measuring"||s.mode==="calibrating";
+  $("calibrate").disabled=s.mode==="calibrating";$("measure").disabled=!s.connected||!(s.trip||s.chirpsFailed)||s.mode==="measuring"||s.mode==="calibrating";
   $("stop").disabled=s.mode==="idle";$("listen").disabled=!s.connected||!s.trip||s.mode==="listening"||s.mode==="calibrating";
   $("phone").disabled=s.mode!=="listening"||s.phone;
   $("phonenote").textContent=s.phoneNote;$("phonenote").className=s.phoneBad?"bad":s.phone?"":"good";

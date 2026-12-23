@@ -82,6 +82,7 @@ struct Setup {
     double dropAudioAt = 1e9;        // Glass drops audio for 3 s
     double glitchAt = 1e9;           // the laptop's output skips 60 ms
     std::vector<float>* phone = nullptr;  // a recording made beside the laptop
+    double wobble = 0;               // of Glass's clock readings, either way, in seconds
     bool stamps = false;             // the sound card says when each frame was at it
     std::function<void(Engine&, double, uint32_t)> meanwhile;  // from another thread, while an answer is worked out
     bool loop = false;               // the film is one half-second beat, over and over
@@ -91,7 +92,7 @@ struct Act {
     double at;
     enum { Pause, Play, Seek, NewFilm, ArcTo, Axis, Stall, Stop, OtherTrack, AtmosTrack, ClockJump, Trim, Phone,
            Listen, Halt, Mute, Chirps, NewMic, MicLate, Disconnect,
-           MicStop, StampsStop, Follow } what;  // Halt is the page's Stop
+           MicStop, StampsStop, Follow, SoundGone } what;  // Halt is the page's Stop
     double value = 0;
 };
 
@@ -241,6 +242,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             case Act::MicStop: micFrom += a.value; nextMic += a.value; break;  // and nothing of those seconds is ever heard
             case Act::StampsStop: stamps = false; break;
             case Act::Follow: e.setFollow(a.value != 0); break;
+            case Act::SoundGone: tapFrom = 1e18; break;
             case Act::Disconnect:
                 e.onDisconnected(link, local(T));
                 stream.clear(); clock.clear();
@@ -297,7 +299,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             Packet p{};
             p.kind = 2;
             double ax = stepAt(axis, T) / 1000;
-            p.line = {pc.item, host(T), src + ax, pc.playing ? 1.0 : 0.0, ax};
+            p.line = {pc.item, host(T), src + ax + c.wobble * (2 * u(g) - 1), pc.playing ? 1.0 : 0.0, ax};
             p.T = travel(T, streamFree);
             stream.push_back(p);
         }
@@ -667,6 +669,66 @@ static const Case kCases[] = {
              o = run(c, acts, t);
              CHECK(o.state.phoneFailed && !o.state.phoneCheck && o.state.phoneNote.find(b.says) != std::string::npos, "%s: %s", b.name, o.state.phoneNote.c_str());
          } }},
+    {"chirps that never work", [](bool t) {
+         // The mic can't hear the laptop's own speakers, echo cancelling for one. How late
+         // the Arc is can still be written down, every time, marked as not counted.
+         Setup c; c.rearsInMic = 0; c.seconds = 200;
+         auto o = run(c, {{40, Act::Pause}, {43, Act::Play}, {70, Act::Seek, 150}, {150, Act::Listen}}, t);
+         CHECK(!o.state.haveTrip && o.state.chirpsFailed, "trip %d", o.state.haveTrip);
+         int checks = 0, others = 0;
+         for (auto& r : o.state.rows) {
+             CHECK(r.ok && r.rejected && std::fabs(r.delayMs - 200) < 3, "%s %.1f ms, ok %d", r.event.c_str(), r.delayMs, r.ok);
+             (r.event == "check" ? checks : others)++;
+         }
+         CHECK(others == 3 && checks >= 1, "%d events, %d checks", others, checks);
+         CHECK(o.state.rows[0].event == "start" && o.state.rows[1].event == "pause" && o.state.rows[2].event == "skip", "%s, %s, %s",
+               o.state.rows[0].event.c_str(), o.state.rows[1].event.c_str(), o.state.rows[2].event.c_str());
+         CHECK(o.state.verdict.word == "waiting", "%s", o.state.verdict.text.c_str());
+         CHECK(o.state.mode == Mode::Measuring && o.loudest(9, 200) == 0, "rears that can't be lined up: %.3f", o.loudest(9, 200)); }},
+    {"chirps that come out unsteady", [](bool t) {
+         // The mic's delay moves 8 ms halfway through the first four. Again, by itself.
+         Setup c; c.seconds = 25;
+         auto o = run(c, {{5.6, Act::MicLate, 0.008}}, t);
+         CHECK(o.state.haveTrip && !o.state.chirpsFailed && std::fabs(o.state.tripMs - 73) < 1, "trip %.1f ms: %s", o.state.tripMs, o.state.message.c_str());
+         // It never holds still: that's what is wrong, not the volume.
+         std::vector<Act> acts;
+         for (int i = 0; i < 30; i++) acts.push_back({4.6 + 0.7 * i, Act::MicLate, i % 2 ? 0 : 0.008});
+         o = run(c, acts, t);
+         CHECK(!o.state.haveTrip && o.state.chirpsFailed && o.state.message.find("wasn't steady") != std::string::npos, "%s", o.state.message.c_str()); }},
+    {"how the chirps went isn't hidden", [](bool t) {
+         // Played again with the film paused, as the page asks: both things have to be said.
+         Setup c; c.seconds = 50;
+         auto o = run(c, {{40, Act::Pause}, {42, Act::Chirps}}, t);
+         CHECK(o.state.chirpNews && o.state.message.find("Speaker check done") != std::string::npos && o.state.holdup.find("Paused") != std::string::npos,
+               "%s / %s", o.state.message.c_str(), o.state.holdup.c_str());
+         c.seconds = 75;
+         o = run(c, {{40, Act::Pause}, {42, Act::Chirps}, {50, Act::Play}}, t);
+         CHECK(!o.state.chirpNews && o.state.message.find("Measured") != std::string::npos, "%s", o.state.message.c_str()); }},
+    {"the player's clock wobbles", [](bool t) {
+         // A little is no reason to give up: it evens out over seven seconds.
+         Setup c; c.wobble = 0.0008; c.seconds = 200;
+         expectMeasured("wobble", c, kEvening, 3, "steady", 6, t);
+         // This much is. No number may come out, and the page has to say what it waits for.
+         c.wobble = 0.004; c.seconds = 90;
+         auto o = run(c, {}, t);
+         for (auto& r : o.state.rows) CHECK(!r.ok, "%.1f ms", r.delayMs);
+         CHECK(o.state.holdup.find("more seconds") != std::string::npos, "says: %s", o.state.holdup.c_str());
+         CHECK(!o.state.details.empty() && o.state.details[0].find(" 0 jumps") == std::string::npos, "%s", o.state.details.empty() ? "" : o.state.details[0].c_str()); }},
+    {"the film's sound stops coming", [](bool t) {
+         Setup c; c.seconds = 120;
+         auto o = run(c, {{40, Act::SoundGone}, {41, Act::Seek, 200}}, t);
+         auto& last = o.state.rows.back();
+         CHECK(!last.ok && last.note.find("film's sound") != std::string::npos, "blamed on: %s", last.note.c_str()); }},
+    {"a paused film says so", [](bool t) {
+         Setup c; c.seconds = 60;
+         auto o = run(c, {{40, Act::Pause}}, t);
+         CHECK(o.state.holdup.find("Paused") != std::string::npos, "%s", o.state.holdup.c_str());
+         c.seconds = 44.5;
+         o = run(c, {{40, Act::Pause}, {42, Act::Play}}, t);
+         CHECK(o.state.holdup.find("7 more seconds") != std::string::npos, "%s", o.state.holdup.c_str());
+         c.seconds = 60;
+         o = run(c, {{40, Act::Pause}, {42, Act::Play}}, t);
+         CHECK(o.state.holdup.empty(), "%s", o.state.holdup.c_str()); }},
     {"phone check, late interruptions", [](bool t) {
          // 60 ms gone from the output just before the end, or around the turn from late
          // to early. The clock takes two seconds to be sure of one, so the check mustn't
@@ -693,7 +755,6 @@ static const Case kCases[] = {
          CHECK(o.loudest(40.2, 120) == 0, "playing on old sound: %.3f", o.loudest(40.2, 120));
          for (auto& r : o.state.rows) CHECK(!r.ok || r.at + 9.5 < 39, "measured %.1f ms at %.0f s", r.delayMs, r.at + 9.5);
          CHECK(!o.state.rows.back().ok && o.state.rows.back().note.find("mic stopped") != std::string::npos, "%s", o.state.rows.back().note.c_str());
-         CHECK(o.state.micStalled, "says nothing about it");
          // Back after half a minute. Without stamps its delay may have changed: chirps first.
          acts[0].value = 31;
          acts.push_back({90, Act::Chirps});
