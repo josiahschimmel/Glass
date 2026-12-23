@@ -64,7 +64,7 @@ th{color:var(--dim);font-weight:600}
 <section><h2>4. Listen with the rears on</h2>
 <p class="dim">The rears go quiet for about ten seconds after each pause, skip or new film while the delay is measured again. If the Arc can't be heard they stay off until it can.</p>
 <div class="row"><button id="listen" class="go">Turn the rears on</button><button id="mute">Mute the rears</button></div>
-<p class="dim">Phone check: leave the slider below at 0 the first time. Start a voice recording on your phone beside the laptop, wait five seconds, then press this and leave everything alone until it says finished, just over a minute. Then record five more seconds. The rears play the front's sound, first late and then early, so it will echo.</p>
+<p class="dim">Phone check: leave the slider below at 0 the first time. Start a voice recording on your phone beside the laptop, wait five seconds, then press this and leave everything alone until it says finished, just over a minute. Then record five more seconds. The rears play the front's sound at a gap that changes every second, so it will echo and jump about. That's meant to happen.</p>
 <button id="phone">Start the phone check</button>
 <p id="phonenote" aria-live="polite"></p>
 <p><label for="trim">Move the rears: <b id="trimv">0 ms</b> (right is later)</label><input id="trim" type="range" min="-100" max="100" step="1" value="0"></p>

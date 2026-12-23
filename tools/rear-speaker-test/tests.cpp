@@ -325,7 +325,9 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             if (T >= due) {
                 float block[buf * 2];
                 double s0 = e.playingSource();
-                e.render(block, buf, local(T), stamps ? Stamp{double(outN), local(due + c.outLatency)} : Stamp{});
+                // When the card asked, to the microsecond: the simulation's own steps of a
+                // millisecond would look like a clock that creeps and jumps.
+                e.render(block, buf, local(std::max(nextOut, due)), stamps ? Stamp{double(outN), local(due + c.outLatency)} : Stamp{});
                 float loud = 0;
                 for (float v : block) loud = std::max(loud, std::fabs(v));
                 out.rears.push_back({T, loud});
@@ -364,7 +366,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             }
             micN += buf;
             if (c.phone) c.phone->insert(c.phone->end(), block, block + buf);
-            e.capture(block, buf, local(T), stamps ? Stamp{double(micN), local(micFrom + double(micN) / rate - c.micLatency - micLate)} : Stamp{});
+            e.capture(block, buf, local(nextMic), stamps ? Stamp{double(micN), local(micFrom + double(micN) / rate - c.micLatency - micLate)} : Stamp{});
             nextMic = micFrom + double(micN + buf) / rate + c.callbackLate * std::min(4.0, late(g));
         }
         if (T >= nextTick) {
@@ -812,6 +814,20 @@ static const Case kCases[] = {
 
 // ---- Verdict words ----------------------------------------------------------
 
+// The phone check's gaps: each second its own, late ones then early ones, and no two pairs
+// of them alike, so that the pattern a little off in time or gap never fits.
+static void testPattern() {
+    for (int half = 0; half < 2; half++) {
+        std::vector<double> gaps;
+        for (int k = 0; k < kPhoneEach; k++) gaps.push_back(phoneGap(half * kPhoneEach + k));
+        for (double g : gaps) CHECK(half ? g < -0.084 && g > -0.136 : g > 0.084 && g < 0.136, "%.4f", g);
+        for (int shift = 1; shift < kPhoneEach; shift++)
+            for (int a = 0; a + shift < kPhoneEach; a++)
+                for (int b = 0; b < a; b++)
+                    CHECK(std::fabs((gaps[size_t(a + shift)] - gaps[size_t(a)]) - (gaps[size_t(b + shift)] - gaps[size_t(b)])) > 1e-6, "%d and %d, %d later", a, b, shift);
+    }
+}
+
 static void testVerdict() {
     auto row = [](const char* ev, double d) { Row r{}; r.event = ev; r.ok = true; r.delayMs = d; return r; };
     CHECK(judge({}).word == "waiting", " ");
@@ -848,15 +864,16 @@ int main(int argc, char** argv) {
         double off = atof(argv[3]);
         Setup c;
         c.listen = true; c.seconds = 120; c.phone = &rec; c.noise = 0.01; c.echo = 0.6; c.hostPpm = 40; c.outPpm = -30;
+        c.rearsInMic = 0.6;  // about as loud as the Arc, as HOW-TO.txt asks
         c.arc = argc > 4 ? atof(argv[4]) : c.arc;
-        run(c, {{25, Act::Trim, off}, {38, Act::Phone}});
+        run(c, {{12, Act::Seek, 160}, {25, Act::Trim, off}, {38, Act::Phone}});  // to a busy scene, as it asks too
         FILE* f = fopen(argv[2], "wb");
         if (!f) return 1;
         fwrite(rec.data() + size_t(25 * kRate), 4, rec.size() - size_t(25 * kRate), f);
         fclose(f);
         return 0;
     }
-    if (only.empty()) { testWire(); testVerdict(); testClockSyncStartsOver(); testSoundBreaks(); }
+    if (only.empty()) { testWire(); testVerdict(); testPattern(); testClockSyncStartsOver(); testSoundBreaks(); }
     for (auto& c : kCases) {
         if (!only.empty() && std::string(c.name).find(only) == std::string::npos) continue;
         printf("%s\n", c.name);

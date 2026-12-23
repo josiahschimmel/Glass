@@ -4,23 +4,29 @@ program's clocks or measurements, so it can disagree with them.
 
     phone_check.py RECORDING REPORT     (needs numpy, and ffmpeg for anything but .f32)
 
-REPORT is the text file the laptop program saves. A check only passes when both agree:
+REPORT is the text file the laptop program saves. A check only counts when both agree:
 the program saw 60 seconds without a break, and the recording is clear. Neither can see
-everything the other can, a break of a second or two above all.
+everything the other can, a break of a second or two above all. That a check counts says
+nothing of the answer: the rears may well be late.
 
 During the phone check (HOW-TO.txt) the rears play the front's sound as well, meant to
-be 110 ms behind the Arc for 30 s and then 70 ms ahead of it. So the recording matches
-itself at two gaps, one after the other. Off by e, they come out as 110 + e and 70 - e.
-Echoes in the room are the same in both halves, so each half is judged by what the
-other one doesn't have.
+come after the Arc for 30 seconds and ahead of it for 30. By how much changes every
+second, by the table in `phoneGap` (engine.h). So each second of the recording matches
+itself at a gap of its own. Off by e, every gap in the first half is e longer and every
+one in the second half e shorter. Lined up by the table, the sixty seconds agree on one e.
 
-Each half gives its own answer. They are never averaged: two halves that disagree mean
-the rears moved or one gap was misread, and a middle value would hide that.
+Why the gap keeps changing: a room is full of echoes, and a gap that stayed the same would
+be one more among them. Real film sound in an ordinary room hid it five times out of six.
+Nothing in a room or a film follows the table, so what does is the rears.
 
-Then each half is looked at again in six pieces of five seconds that share nothing, for
-a stretch where the rears were silent or somewhere else.
+The Arc reaches the phone several times, straight and off the walls, and each shows as a
+match of its own. The rears are timed against the first, the straight one.
 
-Ends with 0 when the check passes, 2 when there is an answer but with a warning, and 1
+Each half gives its own answer. They are never averaged: two halves that disagree mean the
+rears moved, and a middle value would hide that. Then each half is looked at again five
+seconds at a time, for a stretch where the rears were silent or somewhere else.
+
+Ends with 0 when the check counts, 2 when there is an answer but with a warning, and 1
 when it proves nothing.
 """
 import subprocess
@@ -29,21 +35,37 @@ import sys
 import numpy as np
 
 RATE = 16000
-WINDOW, STEP = 10, 2   # seconds
-LATE, EARLY = 110, 70  # ms, as in engine.h (kPhoneLate, kPhoneEarly)
-EACH = 30              # seconds of each (kPhoneEach)
-SPAN = 45              # ms of error looked for, either way
-WANDER = 5             # ms either half may be from the fit that finds the check
-STRONG = 3             # how far a window's match has to stand out, in its usual wobbles
-CLOSE = 1.5            # ms from a half's middle value that counts as saying the same
-ENOUGH = 8             # windows of the 11 in a half that must say the same
-APART = 2              # ms between the halves that is worth a warning
-PIECE = 5              # seconds: each half in six, on their own
-SEEN = 4               # how far a piece's match has to stand out where it is expected
-ELSEWHERE = 6          # and somewhere else, where no other piece has one
-SAME = 6               # ms: gaps this alike could both be one echo in the room
-ECHO = ("POSSIBLY A ROOM ECHO: with the rears about 20 ms early both gaps come out at about 90 ms, and an echo in the room "
-        "would look the same. Move the rears 30 ms with the slider and do it again: the answer should move by 30 ms too.")
+PER_MS = RATE // 1000
+EACH = 30                 # seconds each way, one gap a second (kPhoneEach)
+GAP, STEP = 110, 1.7      # ms, as in engine.h (kPhoneGap, kPhoneStep)
+SPAN = 60                 # ms of error looked for, either way
+FARTHEST = 45             # and believed: nearer the edge part of the room's pattern is cut off
+PIECE = 5                 # seconds
+LOUDEST = 5               # the most one second counts for: a held chord matches itself anywhere, and hard
+CLEAR = 6.5               # how far each half's match has to stand out by itself
+JOINT = (9, 4)            # or how far both together, and then each at that same place
+SEEN = 2.6                # how far a piece's match has to stand out where it is expected
+GONE = 1.6                # below this there is nothing there
+NEARBY = (15, 4, 1.3)     # a better one up to so many ms away: how far it stands out, and by how much more
+ELSEWHERE = 4.5           # or farther off, with nothing where it is expected
+SAME = 0.75               # a match in the second half this good where the first's was: it hasn't moved
+ENOUGH = 4                # of a half's six pieces side by side that must show the check
+APART = 2                 # ms between the halves that is worth a warning
+WITHIN = 5                # and between a piece and the rest: a voice moving along the Arc makes 3 or 4
+TARGET = 10               # ms from the Arc that the test is after
+
+
+def gap_table():
+    """`phoneGap` in engine.h: ms after the Arc, second by second; minus is ahead of it."""
+    late = [GAP + (pow(3, k, 31) - 15.5) * STEP for k in range(EACH)]
+    early = [GAP + (pow(11, k, 31) - 15.5) * STEP for k in range(EACH)]
+    return np.array(late + [-g for g in early])
+
+
+GAPS = gap_table()
+ERRORS = np.arange(-SPAN * PER_MS, SPAN * PER_MS + 1)  # in samples, + is late
+# Where in a second's curve of match by gap each error would show.
+PLACES = np.rint(np.abs(GAPS) * PER_MS).astype(int)[:, None] + np.sign(GAPS).astype(int)[:, None] * ERRORS[None, :]
 
 
 def load(path):
@@ -53,211 +75,204 @@ def load(path):
         return np.fft.irfft(spectrum[: len(raw) // 6 + 1], len(raw) // 3)
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"],
                          stdout=subprocess.PIPE, check=True).stdout
-    return np.frombuffer(raw, np.float32)
+    return np.frombuffer(raw, np.float32).astype(float)
 
 
-def gaps(sound):
-    """The recording against itself, whitened: one curve of match by gap."""
-    n = 1 << int(np.ceil(np.log2(2 * len(sound))))
-    power = np.abs(np.fft.rfft(sound - sound.mean(), n)) ** 2
-    width = int(60 * n / RATE)
-    total = np.concatenate([[0], np.cumsum(power)])
-    at = np.arange(len(power))
-    level = (total[np.minimum(at + width // 2, len(power))] - total[np.maximum(at - width // 2, 0)]) / width + 1e-20
-    hz = np.fft.rfftfreq(n, 1 / RATE)
-    white = np.where((hz > 200) & (hz < 6000), power / level, 0)
-    analytic = np.zeros(n, complex)
-    analytic[: len(white)] = white
-    curve = np.abs(np.fft.ifft(analytic))[: int(0.3 * RATE)]
-    return curve / (curve[0] + 1e-12)
+def curves(sound, starts):
+    """One second from each start against itself: how well it matches at each gap, in its
+    own usual wobbles. An echo makes a ripple across the whole spectrum. Taking the
+    logarithm first lets every part of the spectrum speak alike, a loud note no more
+    than a quiet one."""
+    size = RATE * 5 // 4  # room for the gaps looked at, so the end doesn't meet the beginning
+    hz = np.fft.rfftfreq(size, 1 / RATE)
+    heard = (hz > 250) & (hz < 6500)
+    at = np.arange(len(hz))
+    width = int(60 * size / RATE)
+    lo, hi = np.maximum(at - width // 2, 0), np.minimum(at + width // 2, len(hz))
+    window = np.hanning(RATE)
+    skip = 20 * PER_MS
+    out = np.zeros((len(starts), 200 * PER_MS))
+    for row, start in zip(out, starts):
+        second = sound[start:start + RATE]
+        power = np.abs(np.fft.rfft((second - second.mean()) * window, size)) ** 2
+        level = np.log(power + 1e-9 * power.max() + 1e-20)
+        total = np.concatenate([[0], np.cumsum(level)])
+        ripple = np.zeros(size, complex)
+        ripple[: len(hz)] = np.where(heard, level - (total[hi] - total[lo]) / (hi - lo), 0)
+        curve = np.abs(np.fft.ifft(ripple))[: len(row)]
+        row[:] = (curve - np.median(curve[skip:])) / (curve[skip:].std() + 1e-12)
+    return out
 
 
-def widest(curves, reach):
-    """The highest value within `reach` samples either way."""
-    padded = np.pad(curves, [(0, 0)] * (curves.ndim - 1) + [(reach, reach)], constant_values=-np.inf)
-    return np.lib.stride_tricks.sliding_window_view(padded, 2 * reach + 1, axis=-1).max(axis=-1)
+def lined_up(rows):
+    """Sixty curves, one a second, each moved so that the same error is in the same place.
+    What all of them have in common first goes: that is the room."""
+    return np.minimum(np.take_along_axis(rows - rows.mean(axis=0), PLACES, axis=1), LOUDEST)
+
+
+def find(sound):
+    """The start and the sixty lined-up curves that agree best."""
+    seconds = RATE * np.arange(2 * EACH)
+    quarter = RATE // 4
+    starts = np.arange(0, len(sound) - RATE + 1, quarter)
+    every = curves(sound, starts)
+    fits = [(lined_up(every[t + 4 * np.arange(2 * EACH)]).mean(axis=0).max(), starts[t]) for t in range(len(every) - 4 * (2 * EACH - 1))]
+    about = max(fits)[1]
+    best = None
+    for start in range(about - quarter // 2, about + quarter // 2 + 1, RATE // 16):
+        if start < 0 or start + seconds[-1] + RATE > len(sound):
+            continue
+        lines = lined_up(curves(sound, start + seconds))
+        top = lines.mean(axis=0).max()
+        if best is None or top > best[0]:
+            best = (top, start, lines)
+    return best[1] / RATE, best[2]
+
+
+def stands_out(profile):
+    """How many usual wobbles the best match is above the rest, and where it is."""
+    k = int(profile.argmax())
+    rest = profile[np.abs(np.arange(len(profile)) - k) > 20 * PER_MS]
+    return (profile[k] - np.median(rest)) / (rest.std() + 1e-12), k
+
+
+def pattern(profile):
+    """The room's pattern of arrivals around the best match, and where it starts."""
+    _, k = stands_out(profile)
+    rest = profile[np.abs(np.arange(len(profile)) - k) > 20 * PER_MS]
+    lo, hi = max(0, k - 16 * PER_MS), min(len(profile), k + 16 * PER_MS)
+    return np.clip(profile[lo:hi] - np.median(rest) - 3 * rest.std(), 0, None), lo
 
 
 class Half:
-    """One half of the check: what each window says the error is, + for late."""
+    """One half of the check. `error` is how late the rears were, in ms."""
 
-    def __init__(self, name, curves, gap, sign, nominal, usual=0):
-        per_ms = RATE / 1000
-        lo = int((gap - WANDER - 1) * per_ms)
-        piece = curves[:, lo:int((gap + WANDER + 1) * per_ms) + 1]
-        self.heights = piece.max(axis=1)
-        # A window with the check in only part of it shows a gap too, but a lower one.
-        strong = self.heights > max(STRONG, 0.5 * usual)
-        gaps_ms = (piece.argmax(axis=1)[strong] + lo) / per_ms
-        errors = sign * (gaps_ms - nominal)
-        self.name, self.windows, self.of = name, len(errors), len(curves)
-        self.error = float(np.median(errors)) if len(errors) else None
-        self.low, self.high = (float(errors.min()), float(errors.max())) if len(errors) else (None, None)
-        self.agree = int((np.abs(errors - self.error) <= CLOSE).sum()) if len(errors) else 0
-        self.gap = nominal + sign * self.error if len(errors) else None
+    def __init__(self, name, error):
+        self.name, self.error = name, error
+        self.pieces = []   # the errors of the six side by side, those that show the check
+        self.trouble = []  # (what, from second, to second, ms): what is "silent" or "moved"
+
+    def look(self, lines, shape, expected):
+        """Five seconds from every second on against the room's pattern, where it should be."""
+        for start in range(0, EACH - PIECE + 1):
+            fit = np.correlate(lines[start:start + PIECE].mean(axis=0), shape, "valid")
+            away = (np.arange(len(fit)) - expected) / PER_MS
+            rest = fit[np.abs(away) > 20]
+            fit = (fit - np.median(rest)) / (rest.std() + 1e-12)
+            best = lambda where: max(((fit[j], away[j]) for j in np.flatnonzero(where)), default=(0, 0))
+            here, at = best(np.abs(away) <= 1.5)
+            reach, floor, times = NEARBY
+            near = best(np.abs(away) <= reach)
+            far = best(np.abs(away) > reach)
+            if near[0] >= floor and near[0] > times * here:
+                here, at = near
+            if here < SEEN and far[0] > ELSEWHERE:
+                here, at = far
+            if here < GONE:
+                self.note("silent", start, 0)
+            elif abs(at) > WITHIN:
+                self.note("moved", start, at)
+            if start % PIECE == 0 and here >= SEEN:
+                self.pieces.append(self.error + at)
+
+    def note(self, what, start, ms):
+        """Joined to the last one when it is the same thing going on."""
+        if self.trouble:
+            kind, since, until, by = self.trouble[-1]
+            if kind == what and start <= until and abs(by - ms) < 2:
+                self.trouble[-1] = (kind, since, start + PIECE, by)
+                return
+        self.trouble.append((what, start, start + PIECE, ms))
 
     def text(self):
-        if self.error is None:
-            return f"{self.name}: the gap doesn't show in any of {self.of} windows."
-        return (f"{self.name}: {say(self.error)}. {self.agree} of {self.of} windows are within {CLOSE} ms of that; "
-                f"the full spread is {self.high - self.low:.1f} ms ({self.low:+.1f} to {self.high:+.1f}, + is late).")
+        spread = (f"Its {PIECE}-second pieces run from {min(self.pieces):+.1f} to {max(self.pieces):+.1f} ms (+ is late), a spread of "
+                  f"{max(self.pieces) - min(self.pieces):.1f} ms, and ") if self.pieces else ""
+        return f"{self.name}: {say(self.error)}. {spread}{len(self.pieces)} of {EACH // PIECE} pieces show it."
+
+    def warnings(self):
+        for what, since, until, ms in self.trouble:
+            when = f"from about {since} to {until} s of the {self.name.lower()}"
+            if what == "silent":
+                yield f"WARNING: MISSING {when}: the rears don't show there."
+            else:
+                yield f"WARNING: {when} the rears were {abs(ms):.0f} ms {'later' if ms > 0 else 'earlier'} than in the rest of it."
 
 
 def say(error):
     return f"{abs(error):.1f} ms {'late' if error > 0 else 'early'}"
 
 
-def peak(curves, gap, reach):
-    lo = int((gap - reach) * RATE / 1000)
-    return curves[..., lo:lo + int(2 * reach * RATE / 1000) + 1].max(axis=-1)
-
-
-def began(sound, first, second):
-    """The second the check began: when one gap comes, gives way to the other and that ends."""
-    window, hop = 3, 0.5
-    times = np.arange(0, len(sound) / RATE - window, hop)
-    curves = np.array([gaps(sound[int(t * RATE):int((t + window) * RATE)]) for t in times])
-    lead = np.clip(peak(curves, first, CLOSE) - peak(curves, second, CLOSE), -0.15, 0.15)
-    middle = times + window / 2
-    starts = np.arange(0, len(sound) / RATE - 2 * EACH + 0.01, hop)
-    fits = [lead[(middle >= t) & (middle < t + EACH)].sum() - lead[(middle >= t + EACH) & (middle < t + 2 * EACH)].sum() for t in starts]
-    return float(starts[int(np.argmax(fits))])
-
-
-def pieces(sound, halves):
-    """Every five seconds alone. Returns lines to show and warnings."""
-    per_ms = RATE / 1000
-    skip = int(0.02 * RATE)
-    count = EACH // PIECE
-    start = began(sound, *(h.gap for h in halves))
-    cuts = [int((start + i * PIECE) * RATE) for i in range(2 * count)]
-    curves = np.array([gaps(sound[a:a + PIECE * RATE]) for a in cuts])
-    lines, warnings = [], []
-    for n, h in enumerate(halves):
-        sign, nominal = (1, LATE) if n == 0 else (-1, EARLY)
-        seen, errors = [], []
-        for i in range(count):
-            k = n * count + i
-            wobble = curves[k, skip:].std() + 1e-9
-            here = (peak(curves[k], h.gap, CLOSE) - np.median(curves[k, skip:])) / wobble
-            # What the other pieces have too is the room, or the check in its right place.
-            same = np.delete(curves[n * count:(n + 1) * count], i, axis=0).mean(axis=0)
-            usual = widest(np.maximum(same, curves[(1 - n) * count:(2 - n) * count].mean(axis=0)), int(per_ms))
-            rest = (curves[k] - usual) / wobble
-            rest[:skip] = 0
-            rest[int((h.gap - 3) * per_ms):int((h.gap + 3) * per_ms) + 1] = 0
-            rest[int((h.gap + 65) * per_ms):] = 0
-            away = rest.max()
-            seen.append(here >= SEEN)
-            lo = int((h.gap - 3) * per_ms)
-            errors.append(sign * ((curves[k, lo:int((h.gap + 3) * per_ms) + 1].argmax() + lo) / per_ms - nominal))
-            if away > ELSEWHERE and away > 1.5 * here:
-                seen[-1] = False
-                warnings.append(f"WARNING: from {i * PIECE} to {(i + 1) * PIECE} s of the {h.name.lower()} the rears were somewhere else, "
-                                f"about {abs(rest.argmax() / per_ms - h.gap):.0f} ms away from the rest of it.")
-        parts, middles = [], []
-        third = count // 3
-        for i, name in enumerate(("beginning", "middle", "end")):
-            at = [errors[j] for j in range(i * third, (i + 1) * third) if seen[j]]
-            if at:
-                middles.append(float(np.median(at)))
-                parts.append(f"{name} {middles[-1]:+.1f} ms")
-            else:
-                parts.append(f"{name} MISSING")
-                warnings.append(f"WARNING: the {name} of the {h.name.lower()} doesn't show the check, {third * PIECE} seconds of it.")
-        if sum(seen) <= count // 2:
-            warnings.append(f"WARNING: only {sum(seen)} of the {count} pieces of the {h.name.lower()} show the check.")
-        if middles and max(middles) - min(middles) > APART:
-            warnings.append(f"WARNING: the {h.name.lower()} changes by {max(middles) - min(middles):.1f} ms along the way.")
-        lines.append(f"{h.name}, along the way: {', '.join(parts)} ({sum(seen)} of {count} pieces show it).")
-    return lines, warnings
-
-
 def analyse(sound):
     """Returns (code, lines, halves): code 0 clear, 2 with a warning, 1 inconclusive."""
     def nothing(why, halves=()):
         # No numbers here, whatever was read off: they would be taken for an answer.
-        return 1, [f"INCONCLUSIVE: {why}", "This proves nothing either way. Do the phone check again."], list(halves)
+        return 1, [f"INCONCLUSIVE: {why}", "This proves nothing either way. Do the phone check again, with a louder and busier scene."], list(halves)
 
-    curves = [gaps(sound[i * RATE:(i + WINDOW) * RATE]) for i in range(0, len(sound) // RATE - WINDOW + 1, STEP)]
-    inside = (EACH - WINDOW) // STEP + 1  # windows wholly inside one half of the check
-    second = EACH // STEP
-    if len(curves) < second + inside:
+    if len(sound) < (2 * EACH + 1) * RATE:
         return nothing("the recording is too short. It has to hold the whole minute of the phone check.")
-    curves = np.array(curves)
-    per_ms = RATE / 1000
-    skip = int(0.02 * RATE)
+    _, lines = find(np.asarray(sound, float))
+    whole = lines.mean(axis=0)
+    first, second = lines[:EACH].mean(axis=0), lines[EACH:].mean(axis=0)
+    heights = [stands_out(first)[0], stands_out(second)[0]]
+    joint, k = stands_out(whole)
+    if min(heights) < CLEAR:
+        # One half alone is no evidence, but both may be weak and still point at one place.
+        near = slice(max(0, k - PER_MS), k + PER_MS + 1)
+        there = [(p[near].max() - np.median(p)) / (p.std() + 1e-12) for p in (first, second)]
+        if joint < JOINT[0] or min(there) < JOINT[1]:
+            return nothing(f"the phone check doesn't show clearly in this recording (its halves stand out by {heights[0]:.1f} and {heights[1]:.1f}, where {CLEAR} is needed).")
 
-    def standing_out(mine, other):
-        """What this half has and the other hasn't, in its own usual wobbles. A gap the
-        other half has nearly as much of is the room's, whatever is left of it."""
-        rest = mine - other.mean(axis=0)
-        wobble = np.median(np.std(rest[:, skip:], axis=1))
-        here = widest(mine.mean(axis=0) - np.median(mine.mean(axis=0)[skip:]), int(per_ms))
-        rest[:, widest(mine.mean(axis=0) - other.mean(axis=0), int(per_ms)) < 0.5 * here] = 0
-        return rest / max(wobble, 0.002)
-
-    # Every start and every error, scored by the match at both gaps they call for.
-    # Either half may be WANDER off it; what each really says is read off afterwards.
-    errors = np.arange(-SPAN, SPAN + 1e-9, 1 / per_ms)
-    late = np.rint((LATE + errors) * per_ms).astype(int)
-    early = np.rint((EARLY - errors) * per_ms).astype(int)
-    best = None
-    for t in range(len(curves) - second - inside + 1):
-        one, two = curves[t:t + inside], curves[t + second:t + second + inside]
-        first, last = standing_out(one, two), standing_out(two, one)
-        # A millisecond of give between windows, WANDER between the halves.
-        match = lambda half: widest(widest(half, int(per_ms)).mean(axis=0), int(WANDER * per_ms))
-        both = np.minimum(match(first)[late], match(last)[early])  # one gap alone is no evidence
-        if best is None or both.max() > best[0]:
-            best = (both.max(), both, first, last, one.mean(axis=0), two.mean(axis=0))
-    score, both, first, last, one, two = best
-    # Within the slack many errors score alike: the middle of them is the fit.
-    k = int(np.median(np.flatnonzero(both >= 0.98 * score)))
-    rival = both[np.abs(errors - errors[k]) > 2 * WANDER + 1].max()
-    # In both halves alike at 90 ms: an echo, or the rears 20 ms early.
-    shared = np.minimum(widest(one, int(per_ms)), widest(two, int(per_ms)))[int(87 * per_ms):int(93 * per_ms)].max()
-    if score < 4 or score < 1.35 * rival:
-        always = np.minimum(one, two)[skip:]
-        if shared > np.median(always) + 4 * np.std(always) and shared > 0.6 * always.max():
-            return nothing("there is one match at about 90 ms all the way through. " + ECHO)
-        return nothing(f"the phone check doesn't show clearly in this recording (best fit {score:.1f}, next best {rival:.1f}).")
-    looks = (("First half", first, LATE + errors[k], 1, LATE), ("Second half", last, EARLY - errors[k], -1, EARLY))
-    usual = np.percentile(np.concatenate([Half(*l).heights for l in looks]), 75)
-    halves = [Half(*l, usual) for l in looks]
-    # An echo of the rears themselves fits too, only weaker, once the real match is taken for one.
-    seen = min(widest(c, int(per_ms))[int(h.gap * per_ms)] if h.gap else 0 for c, h in zip((one, two), halves))
-    if shared > seen:
-        return nothing("the strongest match is at about 90 ms all the way through. " + ECHO, halves)
-    for h in halves:
-        if h.agree < ENOUGH:
-            return nothing(f"too little of the {h.name.lower()} says the same thing: {h.agree} of {h.of} windows.", halves)
+    # The room's arrivals make the same pattern in both halves. Slid along the second one,
+    # the first half's own pattern says how far the rears moved between them.
+    shape, lo = pattern(first)
+    fit = np.correlate(second, shape, "valid")
+    fit -= np.median(fit)
+    moved = int(fit.argmax()) - lo
+    # Luck can put a slightly better match somewhere else. Moving can't leave as good a one behind.
+    still = slice(max(0, lo - PER_MS // 2), lo + PER_MS // 2 + 1)
+    if fit[still].max() >= SAME * fit.max():
+        moved = int(fit[still].argmax()) + still.start - lo
+    both = first + np.roll(second, -moved)
+    shape, lo = pattern(both)
+    # The straight sound comes first, and the rears are latest against it.
+    _, k = stands_out(both)
+    rest = both[np.abs(np.arange(len(both)) - k) > 20 * PER_MS]
+    base, wobble = np.median(rest), rest.std()
+    enough = max(0.5 * (both[k] - base), 4 * wobble)
+    straight = max([k] + [i for i in range(k + 1, len(both) - 1)
+                          if both[i] >= both[i - 1] and both[i] >= both[i + 1] and both[i] - base >= enough])
+    halves = [Half("First half", ERRORS[straight] / PER_MS), Half("Second half", (ERRORS[straight] + moved) / PER_MS)]
+    halves[0].look(lines[:EACH], shape, lo)
+    halves[1].look(lines[EACH:], shape, lo + moved)
+    warnings = [w for half in halves for w in half.warnings()]
+    for half in halves:
+        if len(half.pieces) < ENOUGH:
+            return nothing(f"only {len(half.pieces)} of the {EACH // PIECE} pieces of the {half.name.lower()} show the check.", halves)
+        if max(half.pieces) - min(half.pieces) > WITHIN:
+            warnings.append(f"WARNING: the {half.name.lower()} changes by {max(half.pieces) - min(half.pieces):.1f} ms along the way, so the rears weren't holding still.")
     a, b = halves
-    lines, warnings = [a.text(), b.text()], []
-    apart = abs(a.error - b.error)
+    # Told two ways, by the halves as a whole and by the middle one of their pieces.
+    apart = max(abs(a.error - b.error), abs(np.median(a.pieces) - np.median(b.pieces)))
     if apart > APART:
-        warnings.append(f"WARNING: the halves differ by {apart:.1f} ms, so there is no single answer. The rears moved during the check, or one gap was misread. Do it again.")
-    if abs(a.gap - b.gap) < SAME:
-        warnings.append("WARNING: " + ECHO)
-    more, wrong = pieces(sound, halves)
-    lines += more
-    warnings += wrong
+        warnings.append(f"WARNING: the halves differ by {apart:.1f} ms, so there is no single answer. The rears moved during the check. Do it again.")
+    if max(abs(a.error), abs(b.error)) > FARTHEST:
+        warnings.append(f"WARNING: the rears look over {FARTHEST} ms off. That is too far for this check to say by how much.")
+    lines = [a.text(), b.text()]
     if warnings:
-        lines.insert(0, "NOT AN ANSWER, see the warnings. Don't set anything by these numbers:")
-    else:
-        lines.append(f"In normal listening the rears are {say(a.error)} by the first half and {say(b.error)} by the second. The halves agree within {apart:.1f} ms.")
-    return (2 if warnings else 0), lines + warnings, halves
+        return 2, ["NOT AN ANSWER, see the warnings. Don't set anything by these numbers:"] + lines + warnings, halves
+    lines.append(f"In normal listening the rears are {say(a.error)} by the first half and {say(b.error)} by the second. The halves agree within {apart:.1f} ms.")
+    return 0, lines, halves
 
 
 def receiver(report):
     """Whether the laptop program's own report says its check ran whole, and its words."""
-    found = [l for l in report.splitlines() if "Phone check" in l]
+    found = [line for line in report.splitlines() if "Phone check" in line]
     words = found[-1][found[-1].index("Phone check"):].strip() if found else "Phone check: not in the report."
     return "Phone check finished: 60 seconds without a break" in words, words
 
 
 def main(path, report=None):
-    code, lines, _ = analyse(load(path))
+    code, lines, halves = analyse(load(path))
     print("\n".join(lines))
     if report is None:
         whole, words = False, "no report given. Run this again with the report the laptop program saved."
@@ -266,9 +281,11 @@ def main(path, report=None):
             whole, words = receiver(f.read())
     print(f"Recording: {('clear', 'inconclusive', 'not an answer')[code]}. Laptop program: {words}")
     if code == 0 and whole:
-        print("PASSED: both the recording and the laptop program say so.")
+        near = max(abs(half.error) for half in halves) <= TARGET
+        print("THE CHECK COUNTS: the recording is clear and the laptop program saw no break.")
+        print(f"The rears were {'within' if near else 'NOT within'} {TARGET} ms of the Arc.")
         return 0
-    print("NOT PASSED: it takes both.")
+    print("THE CHECK DOESN'T COUNT: it takes both.")
     return code or 2
 
 

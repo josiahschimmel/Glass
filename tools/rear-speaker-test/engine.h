@@ -34,10 +34,22 @@ struct Verdict {
     std::string text;
 };
 
-// The phone check: the rears play the front's sound too, off by a known amount one
-// way and then the other, so a recording of the room holds it twice. phone_check.py
-// reads the two gaps back and needs nothing else from here.
-constexpr double kPhoneLate = 0.110, kPhoneEarly = -0.070, kPhoneEach = 30;
+// The phone check: the rears play the front's sound too, after the Arc for thirty
+// seconds and then ahead of it. By how much changes every second, in a pattern
+// phone_check.py knows. A gap that stayed the same would sit among the room's own
+// echoes; nothing in a room or a film follows this one.
+constexpr int kPhoneEach = 30;                         // seconds, and gaps, each way
+constexpr double kPhoneGap = 0.110, kPhoneStep = 0.0017;
+
+// How long after the Arc in that second. The powers of 3 and of 11 leave every
+// remainder of 31 once, in an order that never lines up with itself shifted.
+inline double phoneGap(int second) {
+    bool early = second >= kPhoneEach;
+    int left = 1;
+    for (int i = 0; i < second % kPhoneEach; i++) left = left * (early ? 11 : 3) % 31;
+    double gap = kPhoneGap + (left - 15.5) * kPhoneStep;
+    return early ? -gap : gap;
+}
 
 // Steady means lowest to highest within this.
 constexpr double kSteadyMs = 10;
@@ -573,7 +585,7 @@ private:
     int64_t phoneFrom_ = -1;   // output frame the phone check began at
     int64_t phoneGood_ = 0;    // frames of it that really played
     int phoneSkips_ = 0;
-    double phoneSlack_ = 0, phoneTrim_ = 0;
+    double phoneSlack_ = 0, phoneTrim_ = 0, lastOffset_ = 0;
     Phone phone_ = Phone::Never;
     std::string phoneWhy_;
     std::vector<float> tail_;  // the last 5 ms of sound that was cut off
@@ -849,7 +861,7 @@ private:
 
     double phoneOffset(int64_t frame) const {
         if (phoneFrom_ < 0) return 0;
-        return frame < phoneFrom_ + int64_t(kPhoneEach * kRate) ? kPhoneLate : kPhoneEarly;
+        return phoneGap(int(std::clamp<int64_t>((frame - phoneFrom_) / int64_t(kRate), 0, 2 * kPhoneEach - 1)));
     }
 
     // Film sample position for output frame `frame`; false when silent.
@@ -887,6 +899,10 @@ private:
         double p0, p1;
         bool moving = sync_.ready() && outClock_.ready() && target(outFrame_, p0) && target(outFrame_ + n, p1);
         bool audible = rearsAudible(), whole = false, jumped = false;
+        // The phone check's next gap: a jump that belongs there, however small.
+        double offset = phoneOffset(outFrame_);
+        bool turn = offset != lastOffset_;
+        lastOffset_ = offset;
         if (moving) {
             // How fast the film moves per output frame: 1, give or take the clocks.
             double slope = std::clamp((p1 - p0) / n, 0.999, 1.001);
@@ -896,14 +912,14 @@ private:
                 voice_.pos = p0;
                 voice_.gain = 0;
                 error = 0;
-            } else if (std::fabs(error) > 0.030 * kRate) {
+            } else if (turn || std::fabs(error) > 0.030 * kRate) {
                 // Too far to glide: fade one out while the other fades in.
                 old_ = voice_;
                 voice_.pos = p0;
                 voice_.gain = 0;
                 error = 0;
-                jumps_++;
-                jumped = true;
+                jumps_ += !turn;
+                jumped = !turn;
             }
             // Glide the rest, at most 1 ms per second: too slow to hear.
             double step = slope + std::clamp(error / (1.5 * kRate), -0.001, 0.001);
@@ -914,14 +930,12 @@ private:
         }
         play(old_, out, n, 1, false);
         if (phoneFrom_ >= 0) {
-            // The one jump that belongs there is from late to early.
-            bool turn = std::llabs(outFrame_ - phoneFrom_ - int64_t(kPhoneEach * kRate)) <= 480;
             if (muted_ || volume_ <= 0) cancelPhone("the rears were muted");
             else if (pathBroken_ || pathSuspect_) cancelPhone("the laptop's own sound delay moved");
             else if (!audible) cancelPhone("the rears went off");
             else if (!moving) cancelPhone("the film stopped or its clock readings stopped coming");
             else if (!whole) cancelPhone("some of the film's sound was missing");
-            else if (jumped && !turn) cancelPhone("the rears had to jump to stay in time");
+            else if (jumped) cancelPhone("the rears had to jump to stay in time");
             else phoneGood_ += n;
         }
         for (int i = 0; i < n * 2 && tailAt_ < tail_.size(); i++) out[i] += tail_[tailAt_++];
