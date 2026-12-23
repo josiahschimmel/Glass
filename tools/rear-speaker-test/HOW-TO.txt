@@ -23,42 +23,52 @@ Setting up
 4. In Glass 2.0: Settings, Subtitles & Audio, Rear speaker test: On. Leave
    Atmos layout on 5.1.2.
 5. Type the address and code from the TV into the page and press Connect.
-6. Press "Play the test chirps" and stay quiet for five seconds.
+6. Press "Play the test chirps" and stay quiet for five seconds. Wait until the
+   page says "Speaker check done". If it doesn't, turn the laptop up and press
+   it again. Don't go on until it has worked: nothing counts before that.
 
 Measuring
 1. Play a film whose badge says TrueHD Atmos, at normal volume.
 2. Press "Start measuring" and wait for a number.
-3. Then, waiting for a new line in the table each time:
-   pause and play (3 times), skip (3 times), open another film (2 times).
+3. Now do these, one at a time: pause and play (3 times), skip (3 times), open
+   another film (2 times). After each one, wait for a new line in the table with
+   a number that counts before you do the next.
+   Failed: the Arc couldn't be heard. Wait, or turn it up or skip to a louder
+   scene, until a line with a number comes.
+   Not counted: pause the film, play the chirps again, press play and wait for
+   a new line. The page says so too.
 4. Leave it playing for five minutes without touching it.
-A line that says Failed or Not counted is left out of the result. If the page
-says the laptop's own sound delay has moved, pause and play the chirps again.
 This part shows whether the Arc's delay holds still. Whether the rears are in
 time with it is what the phone check is for.
 
 Listening
 1. Press "Turn the rears on" and listen for a few minutes.
    They come on once the Arc has been measured, and go off while it is measured
-   again. If it can't be heard, they stay off: turn it up or skip to a louder
-   scene.
-2. If you hear an echo, move the slider until it goes, and note the number.
+   again. If it can't be heard, they stay off.
+2. Leave "Follow each new measurement" ticked and the slider at 0 for now.
 
 Phone check
 This is a second opinion: your phone hears the Arc and the rears together and
-knows nothing of what the laptop measured.
+knows nothing of what the laptop measured. Do the first one with the slider at 0.
 1. Play a busy scene with talk or music, with the rears on and playing.
 2. Put your phone next to the laptop at the main seat. Open a voice recorder
    (Voice Memos on an iPhone, with "Enhance Recording" off) and start it.
-3. Press "Start the phone check" and leave everything alone for a minute. The
-   rears play the front's sound, late and then early, so it echoes. That's
-   meant to happen.
-4. When the page says it's done, stop the recording.
-5. If the page says it STOPPED EARLY, that recording can't be used. Start a
-   new recording and press the button again. It has to run a whole minute
-   without a pause, a skip or a break in the sound.
+3. Wait five seconds, then press "Start the phone check" and leave everything
+   alone. The rears play the front's sound, late and then early, so it echoes.
+   That's meant to happen.
+4. Keep recording until the page says "Phone check finished", a little over a
+   minute. The last seconds are for checking the end of it.
+5. Record five more seconds, then stop.
+6. Press "Save report" straight away, so the report goes with this recording.
+7. If the page says it STOPPED EARLY, that recording can't be used. Start a
+   new recording and press the button again. It has to run through without a
+   pause, a skip or a break in the sound.
+
+After that, if you still hear an echo, move the slider until it goes and note
+the number.
 
 Sending it back
-Press "Save report". Send the text file and the phone recording. The report has
-no film names, links or recordings; the phone file holds a minute of whatever
-was playing and anything said in the room. When you're done, turn the test off
-in Glass 2.0.
+Send the text file and the phone recording: it takes both. The report has no
+film names, links or recordings; the phone file holds a minute of whatever was
+playing and anything said in the room. When you're done, turn the test off in
+Glass 2.0.

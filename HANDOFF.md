@@ -42,6 +42,19 @@ Fixed after Codex's review of the laptop half at `8dfd009` (laptop program versi
 5. **Clock match** is called an estimate wherever it is shown.
 6. **Steps**: the laptop's built-in speakers are enough; a VPN matters only if it blocks devices at home.
 
+Fixed after Codex's full audit of `0e3ed44` (laptop program version 4; still no Swift changes):
+
+1. **Old mic sound is never a measurement.** The engine keeps the time of the last mic callback, silent or not. A measurement needs seven unbroken seconds recorded after the last event and up to now, and new frames since the last try.
+2. **One decision on validity**, `invalid()` in `engine.h`, for the rears and the table. A rejected measurement is shown once and changes nothing else. Sound card stamps go out of date after half a second, and not knowing isn't the same as not having moved. Stamps lost for good, or a mic skip without stamps, want new chirps. New chirps always want a new Arc measurement.
+3. **Phone check** compares elapsed time with frames played, watches for gaps, and keeps going 3 s past the 60 before it says finished, because the clock needs about 2 s to be sure of a skip.
+4. **`phone_check.py`** also looks at each half in six separate 5 s pieces, and takes the program's report as its second argument. It passes only when both agree. An inconclusive result gives no numbers.
+5. **A moved sound path** mutes the rears and cancels a phone check at once. Back within 3 s, they return by themselves; otherwise new chirps.
+6. **Answers worked out with the lock down** are thrown away if anything relevant changed (`work_`, `calibration_`).
+7. **A lost connection** reaches the engine at once (3 s before, with the clock connection hanging), and messages carry a connection number so a late one can't touch the next session. Test: `test_connection.py`.
+8. **Following switched off** is labelled, with the delay in use beside the latest one, on the page and in the report.
+
+Known limits: without sound card stamps, a delay change with no skip can't be seen until the next chirps. The recording alone can miss a break of a second or two; that is the program's half of the check. Under Wine, where stamps aren't real, the phone recording once caught the rears 10 ms late while the program saw nothing wrong.
+
 Codex's points not acted on yet: a consistent snapshot of player time, axis and rate (4C); the up-to-9 s mute while re-measuring, fine for a test but not for a final player; a two-hour run. On a file whose cues don't match its keyframes, a resume or skip can still leave the first seconds of rears unsent.
 
 ### Stage 3 (not started; only after the home test)
