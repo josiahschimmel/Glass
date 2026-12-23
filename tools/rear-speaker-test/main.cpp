@@ -46,7 +46,7 @@ using Socket = int;
 #include "engine.h"
 #include "page.h"
 
-static const char kVersionText[] = "3";
+static const char kVersionText[] = "4";
 
 static double nowSeconds() {
 #ifdef _WIN32
@@ -106,7 +106,8 @@ static void setTimeout(Socket s, int millis) {
 #endif
 }
 
-static Socket dial(const std::string& ip, uint16_t port, int millis) {
+// Gives up early when `go` turns false.
+static Socket dial(const std::string& ip, uint16_t port, int millis, const std::function<bool()>& go) {
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
@@ -115,16 +116,19 @@ static Socket dial(const std::string& ip, uint16_t port, int millis) {
     if (s == INVALID_SOCKET) return s;
     setBlocking(s, false);
     (void)!connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
-    fd_set w, e;
-    FD_ZERO(&w);
-    FD_SET(s, &w);
-    FD_ZERO(&e);
-    FD_SET(s, &e);
-    timeval t{millis / 1000, (millis % 1000) * 1000};
     int err = 1;
-    socklen_t len = sizeof err;
-    if (select(int(s) + 1, nullptr, &w, &e, &t) > 0 && FD_ISSET(s, &w))
-        getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
+    for (int waited = 0; waited < millis && go(); waited += 100) {
+        fd_set w, e;
+        FD_ZERO(&w);
+        FD_SET(s, &w);
+        FD_ZERO(&e);
+        FD_SET(s, &e);
+        timeval t{0, 100000};
+        if (select(int(s) + 1, nullptr, &w, &e, &t) <= 0) continue;
+        socklen_t len = sizeof err;
+        if (FD_ISSET(s, &w)) getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
+        break;
+    }
     if (err != 0) {
         closeSocket(s);
         return INVALID_SOCKET;
@@ -134,6 +138,35 @@ static Socket dial(const std::string& ip, uint16_t port, int millis) {
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
     return s;
 }
+
+// A socket one thread waits on and another may have to wake it from.
+class Waking {
+public:
+    // Whoever opened it still closes it, after taking it back out with clear().
+    bool hold(Socket s) {
+        std::lock_guard<std::mutex> l(mu_);
+        if (woken_) return false;
+        s_ = s;
+        return true;
+    }
+    void clear() { std::lock_guard<std::mutex> l(mu_); s_ = INVALID_SOCKET; }
+    // Every wait on it ends now, and none starts again.
+    void wake() {
+        std::lock_guard<std::mutex> l(mu_);
+        woken_ = true;
+#ifdef _WIN32
+        if (s_ != INVALID_SOCKET) shutdown(s_, SD_BOTH);
+#else
+        if (s_ != INVALID_SOCKET) shutdown(s_, SHUT_RDWR);
+#endif
+    }
+    void ready() { std::lock_guard<std::mutex> l(mu_); woken_ = false; }
+
+private:
+    std::mutex mu_;
+    Socket s_ = INVALID_SOCKET;
+    bool woken_ = false;
+};
 
 // ---- The Apple TV ------------------------------------------------------------
 
@@ -153,6 +186,7 @@ public:
         }
         code_ = code;
         wanted_ = true;
+        stream_.ready();
         phase_ = Phase::Dialing;
         thread_ = std::thread([this] { work(); });
     }
@@ -173,9 +207,12 @@ private:
     uint16_t port_ = 0;
     std::atomic<bool> wanted_{false};
     std::atomic<Phase> phase_{Phase::Off};
+    Waking stream_, clock_;
 
     void halt() {
         wanted_ = false;
+        stream_.wake();
+        clock_.wake();
         if (thread_.joinable()) thread_.join();
     }
 
@@ -204,14 +241,16 @@ private:
             int answer = -1;
             for (uint16_t p : ports) {
                 if (!wanted_) return;
-                Socket s = dial(ip_, p, 2000);
+                Socket s = dial(ip_, p, 2000, [this] { return bool(wanted_); });
                 if (s == INVALID_SOCKET) continue;
+                if (!stream_.hold(s)) { closeSocket(s); return; }
                 wire::Reader r;
                 answer = greet(s, wire::StreamRole, r);
                 if (answer == wire::Accepted) {
                     session(s, r, p);
                     wasUp = true;
                 }
+                stream_.clear();
                 closeSocket(s);
                 if (answer >= 0) break;
             }
@@ -228,7 +267,10 @@ private:
 
     void session(Socket s, wire::Reader& r, uint16_t port) {
         std::atomic<bool> up{true};
-        std::thread clock([&] { pings(port, up); });
+        const uint32_t link = engine.onConnected(nowSeconds());
+        clock_.ready();
+        if (!wanted_) clock_.wake();
+        std::thread clock([&] { pings(port, link, up); });
         phase_ = Phase::Up;
         std::vector<uint8_t> buf(1 << 16);
         setTimeout(s, 500);
@@ -239,9 +281,9 @@ private:
                 wire::AudioBody a;
                 wire::TimelineBody t;
                 wire::EventBody e;
-                if (wire::parse(m, a)) engine.onAudio(a, now);
-                else if (wire::parse(m, t)) engine.onTimeline(t, now);
-                else if (wire::parse(m, e)) engine.onEvent(e, now);
+                if (wire::parse(m, a)) engine.onAudio(link, a, now);
+                else if (wire::parse(m, t)) engine.onTimeline(link, t, now);
+                else if (wire::parse(m, e)) engine.onEvent(link, e, now);
             }
             if (r.bad) break;
             long n = receive(s, buf.data(), buf.size());
@@ -259,27 +301,32 @@ private:
             }
             r.append(buf.data(), size_t(n));
         }
+        // The engine first: the rears stop now, not when the other thread is done.
         up = false;
+        engine.onDisconnected(link, nowSeconds());
+        phase_ = Phase::Lost;
+        clock_.wake();
         clock.join();
-        engine.onDisconnected(nowSeconds());
     }
 
     // Its own connection, so the sound can't hold a ping up.
-    void pings(uint16_t port, std::atomic<bool>& up) {
+    void pings(uint16_t port, uint32_t link, std::atomic<bool>& up) {
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 #endif
-        Socket s = dial(ip_, port, 2000);
+        Socket s = dial(ip_, port, 2000, [&] { return up && wanted_; });
         wire::Reader r;
-        if (s != INVALID_SOCKET && greet(s, wire::ClockRole, r) == wire::Accepted) {
+        if (s != INVALID_SOCKET && clock_.hold(s) && greet(s, wire::ClockRole, r) == wire::Accepted) {
             uint32_t seq = 0;
-            while (up && wanted_ && roundTrip(s, r, ++seq)) nap(seq < 60 ? 20 : 100);
+            while (up && wanted_ && roundTrip(s, r, link, ++seq)) nap(seq < 60 ? 20 : 100);
         }
+        clock_.clear();
         if (s != INVALID_SOCKET) closeSocket(s);
-        up = false;
+        // The other side of it: this one noticed first, so don't wait for the sound's.
+        if (up.exchange(false)) engine.onDisconnected(link, nowSeconds());
     }
 
-    bool roundTrip(Socket s, wire::Reader& r, uint32_t seq) {
+    bool roundTrip(Socket s, wire::Reader& r, uint32_t link, uint32_t seq) {
         auto p = wire::ping(seq, uint64_t(nowSeconds() * 1e9));
         if (!sendAll(s, p.data(), p.size())) return false;
         uint8_t buf[256];
@@ -292,7 +339,7 @@ private:
             wire::PongBody b;
             while (r.next(m)) {
                 if (!wire::parse(m, b) || b.seq != seq) continue;
-                engine.onPong(b, now);
+                engine.onPong(link, b, now);
                 return true;
             }
             if (r.bad) return false;
@@ -570,7 +617,9 @@ static std::string stateJson() {
         else if (!s.playing) alert = "Paused.";
         if (s.haveDelay) {
             sub = "How long after the Apple TV's clock the laptop hears the Arc.";
-            if (s.waiting) sub += " This is the last measurement, and a new one is due.";
+            if (s.haveTrip && !s.follow && std::fabs(s.playedMs - s.delayMs) >= 1)
+                sub += " Following is off, so the rears are lined up with an earlier " + num(s.playedMs, 0) + " ms, not with this.";
+            else if (s.waiting) sub += " This is the last measurement, and a new one is due.";
             else if (s.haveTrip) sub += " The rears are sent " + num(s.rearMs, 0) + " ms after it to match.";
         }
     }
@@ -589,7 +638,9 @@ static std::string stateJson() {
         if (s.skippedSinceCheck && s.mode == Mode::Listening && alert.empty())
             alert = "The laptop's sound skipped since the chirps. If the rears sound off, close other programs and play the chirps again.";
         if (s.pathBroken && !s.recheckSpeakers)
-            alert = "The laptop's own sound delay has moved, so the rears are off and new measurements don't count. Close other programs, then play the test chirps again.";
+            alert = "The rears are off and new measurements don't count: " + s.pathWhy + ". Close other programs, pause the film, then play the test chirps again.";
+        else if (s.pathSuspect && s.haveTrip && s.mode == Mode::Listening) alert = "The laptop's own sound delay just moved. The rears are off for a moment to see if it comes back.";
+        if (s.micStalled) alert = "The microphone has stopped sending sound, so nothing can be measured. Press Find new devices, or pick the mic again.";
         if (s.micSilent) alert = "The microphone is completely silent. Check the laptop's mic mute key and Windows Settings, Privacy & security, Microphone.";
         if (!sound.outError.empty()) alert = sound.outError;
         if (!sound.inError.empty()) alert = sound.inError;
@@ -602,7 +653,8 @@ static std::string stateJson() {
                 ",\"note\":" + quote(r.note) + "}";
     return "{\"big\":" + quote(big) + ",\"message\":" + quote(msg) + ",\"bad\":" + flag(bad) + ",\"sub\":" + quote(sub) + ",\"alert\":" + quote(alert) +
            ",\"wanted\":" + flag(link_.wanted()) + ",\"connected\":" + flag(up) + ",\"mode\":" + quote(modes[int(s.mode)]) + ",\"trip\":" + flag(s.haveTrip) +
-           ",\"phone\":" + flag(s.phoneCheck) + ",\"phoneNote\":" + quote(s.phoneNote) + ",\"phoneBad\":" + flag(s.phoneFailed) + ",\"muted\":" + flag(s.muted) + ",\"level\":" + num(s.micLevel, 5) + ",\"outs\":[" + outs + "],\"ins\":[" + ins + "],\"out\":" + std::to_string(out) +
+           ",\"phone\":" + flag(s.phoneCheck) + ",\"phoneNote\":" + quote(s.phoneNote) + ",\"phoneBad\":" + flag(s.phoneFailed) + ",\"muted\":" + flag(s.muted) + ",\"follow\":" + flag(s.follow) + ",\"playing\":" + (s.haveDelay ? num(s.playedMs, 0) : "null") +
+           ",\"latest\":" + (s.haveDelay ? num(s.delayMs, 0) : "null") + ",\"level\":" + num(s.micLevel, 5) + ",\"outs\":[" + outs + "],\"ins\":[" + ins + "],\"out\":" + std::to_string(out) +
            ",\"in\":" + std::to_string(in) + ",\"word\":" + quote(s.verdict.word) + ",\"verdict\":" + quote(s.rows.empty() ? "" : s.verdict.text) +
            ",\"rows\":[" + rows + "]}";
 }
@@ -624,10 +676,12 @@ static std::string report() {
     o += "Laptop's own speaker-to-mic delay: " + (s.haveTrip ? num(s.tripMs) + " ms" : std::string("not checked")) + "\r\n";
     if (s.haveTrip && s.haveDelay)
         o += "So the rears are sent " + num(s.rearMs) + " ms after the Apple TV's clock (includes " + num(s.trimMs, 0) + " ms set by hand)\r\n";
+    o += "Follow each new measurement: " + std::string(s.follow ? "on" : "OFF, so the rears are held at one delay") + ". Latest measured delay: " +
+         (s.haveDelay ? num(s.delayMs) + " ms, delay the rears are lined up with: " + num(s.playedMs) + " ms" : std::string("none")) + "\r\n";
     o += "Clock match with the Apple TV: estimated at " + num(s.clockMs, 2) + " ms (half the fastest round trip, not a guaranteed limit), drifting " + num(s.clockPpm, 1) + " parts per million\r\n";
     o += "Atmos layout from Glass: " + std::string(s.atmos == 512 ? "5.1.2" : s.atmos == 714 ? "7.1.4" : "none seen") + "\r\n";
     o += "Sound dropped by the network: " + std::to_string(s.drops) + " pieces. Left out by Glass because the exact time wasn't known: " + std::to_string(s.untimed) + " film segments.\r\nLaptop sound skips: " + std::to_string(s.hiccups) + ". Laptop's own sound path since the chirps: " +
-         (s.pathKnown ? "moved " + num(s.pathMs) + " ms" : std::string("not known")) + "\r\n";
+         (!s.pathWhy.empty() ? "NOT VALID, " + s.pathWhy : s.pathKnown ? "moved " + num(s.pathMs) + " ms" : std::string("not known, Windows gives no times for it")) + "\r\n";
     {
         std::lock_guard<std::mutex> l(sound.mu);
         o += "Speakers: " + (sound.out >= 0 ? anonymous(sound.outs[size_t(sound.out)]) : "none") + "\r\n";

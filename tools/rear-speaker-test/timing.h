@@ -162,23 +162,47 @@ private:
 // Windows' own word on which frame was at the sound card when, if it gives one.
 struct Stamp { double frame = -1, time = 0; };
 
+// What a value has been in the last moments: the low end, but for the odd wild
+// one, because lateness only ever adds. Goes out of date by itself.
+class Recent {
+public:
+    static constexpr double kKeep = 0.3;
+    void add(double now, double v) {
+        q_.push_back({now, v});
+        while (q_.front().first < now - kKeep) q_.pop_front();
+    }
+    bool fresh(double now) const { return q_.size() >= 5 && now - q_.back().first < 0.5; }
+    double low() const {
+        std::vector<double> v;
+        for (auto& p : q_) v.push_back(p.second);
+        if (v.empty()) return 0;
+        std::nth_element(v.begin(), v.begin() + long(v.size() / 10), v.end());
+        return v[v.size() / 10];
+    }
+    void clear() { q_.clear(); }
+
+private:
+    std::deque<std::pair<double, double>> q_;
+};
+
 // A second opinion on a DeviceClock. Call times can't see the buffering behind
 // the call change; stamps can, but how good they are is up to the sound driver.
 // So the call times set the clock and the stamps say when not to trust it.
 class Witness {
 public:
-    void add(Stamp s, double now) {
-        if (s.frame <= last_ || std::fabs(s.time - now) > 1) return;
+    void add(Stamp s, const DeviceClock& calls, double now) {
+        if (s.frame <= last_ || std::fabs(s.time - now) > 1 || !calls.ready()) return;
         last_ = s.frame;
-        clock_.add(s.frame, s.time);
+        gap_.add(now, s.time - calls.timeOf(s.frame));
     }
-    bool ready() const { return clock_.ready(); }
+    // Stamps that stopped coming say nothing, least of all that nothing moved.
+    bool fresh(double now) const { return gap_.fresh(now); }
     // Stamp minus call time; only changes in it mean anything.
-    double against(const DeviceClock& calls, double frame) const { return clock_.timeOf(frame) - calls.timeOf(frame); }
+    double gap() const { return gap_.low(); }
     void clear() { *this = Witness(); }
 
 private:
-    DeviceClock clock_;
+    Recent gap_;
     double last_ = 0;
 };
 

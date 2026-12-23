@@ -83,13 +83,15 @@ struct Setup {
     double glitchAt = 1e9;           // the laptop's output skips 60 ms
     std::vector<float>* phone = nullptr;  // a recording made beside the laptop
     bool stamps = false;             // the sound card says when each frame was at it
+    std::function<void(Engine&, double, uint32_t)> meanwhile;  // from another thread, while an answer is worked out
     bool loop = false;               // the film is one half-second beat, over and over
 };
 
 struct Act {
     double at;
     enum { Pause, Play, Seek, NewFilm, ArcTo, Axis, Stall, Stop, OtherTrack, AtmosTrack, ClockJump, Trim, Phone,
-           Listen, Halt, Mute, Chirps, NewMic, MicLate, Disconnect } what;  // Halt is the page's Stop
+           Listen, Halt, Mute, Chirps, NewMic, MicLate, Disconnect,
+           MicStop, StampsStop, Follow } what;  // Halt is the page's Stop
     double value = 0;
 };
 
@@ -130,6 +132,9 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
     std::normal_distribution<float> gauss(0, 1);
     Engine e;
     Outcome out;
+    uint32_t link = e.onConnected(5000);
+    double nowT = 0;
+    if (c.meanwhile) e.meanwhile = [&] { c.meanwhile(e, nowT, link); };
 
     // T is true time. Each clock reads it differently.
     auto local = [&](double T) { return 5000 + T; };
@@ -172,6 +177,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
     uint32_t tapItem = 1;
     int64_t outN = 0, micN = 0;
     double micFrom = 0;
+    bool stamps = c.stamps;
     double outSkip = 0, micLate = 0, awayUntil = 0;
     bool stopped = false, breaks = true;  // breaks: the next sound doesn't follow on
     bool wasSynced = false;
@@ -183,6 +189,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
     double audibleTime = 0;
 
     for (double T = 0; T < c.seconds; T += 0.001) {
+        nowT = T;
         while (act < acts.size() && acts[act].at <= T) {
             auto a = acts[act++];
             Piece p{T, sourceAt(T), player.back().playing, player.back().item, player.back().film};
@@ -231,8 +238,11 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             case Act::Chirps: e.calibrate(local(T)); break;
             case Act::NewMic: e.micRestarted(); micN = 0; micFrom = T; break;
             case Act::MicLate: micLate = a.value; break;
+            case Act::MicStop: micFrom += a.value; nextMic += a.value; break;  // and nothing of those seconds is ever heard
+            case Act::StampsStop: stamps = false; break;
+            case Act::Follow: e.setFollow(a.value != 0); break;
             case Act::Disconnect:
-                e.onDisconnected(local(T));
+                e.onDisconnected(link, local(T));
                 stream.clear(); clock.clear();
                 awayUntil = T + a.value;
                 break;
@@ -251,6 +261,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
         else if (awayUntil > 0) {
             // Glass starts over with a laptop that comes back.
             awayUntil = 0;
+            link = e.onConnected(local(T));
             tapEnd = sourceAt(T) - 1;
             breaks = true;
             sendEvent(T, wire::AudioStatus, 512);
@@ -298,13 +309,13 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             p.T = travel(arrive + 0.0001, clockFree);
             clock.push_back(p);
         }
-        while (!clock.empty() && clock.front().T <= T) { e.onPong(clock.front().pong, local(clock.front().T)); clock.pop_front(); }
+        while (!clock.empty() && clock.front().T <= T) { e.onPong(link, clock.front().pong, local(clock.front().T)); clock.pop_front(); }
         while (!stream.empty() && stream.front().T <= T) {
             auto& p = stream.front();
             double now = local(p.T);
-            if (p.kind == 1) e.onAudio(p.audio, now);
-            if (p.kind == 2) e.onTimeline(p.line, now);
-            if (p.kind == 3) e.onEvent(p.event, now);
+            if (p.kind == 1) e.onAudio(link, p.audio, now);
+            if (p.kind == 2) e.onTimeline(link, p.line, now);
+            if (p.kind == 3) e.onEvent(link, p.event, now);
             stream.pop_front();
         }
         // Speaker: frame n leaves it at (n / rate + outLatency), plus any skip.
@@ -314,7 +325,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             if (T >= due) {
                 float block[buf * 2];
                 double s0 = e.playingSource();
-                e.render(block, buf, local(T), c.stamps ? Stamp{double(outN), local(due + c.outLatency)} : Stamp{});
+                e.render(block, buf, local(T), stamps ? Stamp{double(outN), local(due + c.outLatency)} : Stamp{});
                 float loud = 0;
                 for (float v : block) loud = std::max(loud, std::fabs(v));
                 out.rears.push_back({T, loud});
@@ -353,7 +364,7 @@ static Outcome run(const Setup& c, std::vector<Act> acts, bool trace = false) {
             }
             micN += buf;
             if (c.phone) c.phone->insert(c.phone->end(), block, block + buf);
-            e.capture(block, buf, local(T), c.stamps ? Stamp{double(micN), local(micFrom + double(micN) / rate - c.micLatency - micLate)} : Stamp{});
+            e.capture(block, buf, local(T), stamps ? Stamp{double(micN), local(micFrom + double(micN) / rate - c.micLatency - micLate)} : Stamp{});
             nextMic = micFrom + double(micN + buf) / rate + c.callbackLate * std::min(4.0, late(g));
         }
         if (T >= nextTick) {
@@ -598,7 +609,7 @@ static const Case kCases[] = {
          auto o = run(c, acts, t);
          int moved = 0, after = 0;
          for (auto& r : o.state.rows) {
-             moved += r.pathMoved;
+             moved += r.rejected;
              after += counts(r, o.state.rows);
              if (r.at + 9.5 > 66 && r.at + 9.5 < 120) CHECK(!counts(r, o.state.rows), "counts at %.0f s", r.at + 9.5);
          }
@@ -644,7 +655,7 @@ static const Case kCases[] = {
              {"chirps", {{60, Act::Chirps}}, "chirps"},
              {"mic", {{60, Act::NewMic}}, "mic"},
              {"sound missing", {}, "sound was missing", 50},
-             {"laptop skips", {}, "had to jump", 1e9, 60},
+             {"laptop skips", {}, "sound skipped", 1e9, 60},
              {"last second", {{89, Act::Pause}}, "paused"},
          };
          for (auto& b : breaks) {
@@ -654,6 +665,127 @@ static const Case kCases[] = {
              o = run(c, acts, t);
              CHECK(o.state.phoneFailed && !o.state.phoneCheck && o.state.phoneNote.find(b.says) != std::string::npos, "%s: %s", b.name, o.state.phoneNote.c_str());
          } }},
+    {"phone check, late interruptions", [](bool t) {
+         // 60 ms gone from the output just before the end, or around the turn from late
+         // to early. The clock takes two seconds to be sure of one, so the check mustn't
+         // be called finished before it could have been.
+         for (bool stamps : {false, true})
+             for (double at : {88.0, 89.0, 89.6, 89.9, 59.8, 60.0, 60.2}) {
+                 Setup c; c.listen = true; c.stamps = stamps; c.seconds = 100; c.glitchAt = at;
+                 auto o = run(c, {{30, Act::Phone}}, t);
+                 CHECK(o.state.phoneFailed && !o.state.phoneCheck, "%.1f s in, stamps %d: %s", at - 30, stamps, o.state.phoneNote.c_str());
+             }
+         // Whole again with stamps, and not called finished while the end is still being checked.
+         Setup c; c.listen = true; c.stamps = true; c.seconds = 95;
+         auto o = run(c, {{30, Act::Phone}}, t);
+         CHECK(o.state.phoneNote.find("finished") != std::string::npos, "%s", o.state.phoneNote.c_str());
+         c.seconds = 92;
+         o = run(c, {{30, Act::Phone}}, t);
+         CHECK(o.state.phoneCheck && o.state.phoneNote.find("Keep recording") != std::string::npos, "%s", o.state.phoneNote.c_str()); }},
+    {"mic stops, old sound is no measurement", [](bool t) {
+         // Codex's case. Twenty seconds of old sound are still held and still match the film.
+         Setup c; c.listen = true; c.seconds = 120;
+         std::vector<Act> acts = {{39, Act::MicStop, 1e9}, {40, Act::Pause}, {42, Act::ArcTo, 0.220}, {42, Act::Play}};
+         auto o = run(c, acts, t);
+         CHECK(o.loudest(35, 39) > 0.02f, "the rears were on before it: %.3f", o.loudest(35, 39));
+         CHECK(o.loudest(40.2, 120) == 0, "playing on old sound: %.3f", o.loudest(40.2, 120));
+         for (auto& r : o.state.rows) CHECK(!r.ok || r.at + 9.5 < 39, "measured %.1f ms at %.0f s", r.delayMs, r.at + 9.5);
+         CHECK(!o.state.rows.back().ok && o.state.rows.back().note.find("mic stopped") != std::string::npos, "%s", o.state.rows.back().note.c_str());
+         CHECK(o.state.micStalled, "says nothing about it");
+         // Back after half a minute. Without stamps its delay may have changed: chirps first.
+         acts[0].value = 31;
+         acts.push_back({90, Act::Chirps});
+         c.seconds = 130;
+         o = run(c, acts, t);
+         CHECK(o.loudest(40.2, 90) + o.loudest(93.4, 101) == 0, "playing before the chirps and a new measurement: %.3f", o.loudest(40.2, 90));
+         CHECK(o.loudest(115, 130) > 0.02f, "never came back: %.3f", o.loudest(115, 130));
+         CHECK(o.worstAfter(41) < 5, "%.2f ms off", o.worstAfter(41));
+         // With stamps that say it is as it was, a whole new recording is enough.
+         acts.pop_back();
+         c.stamps = true;
+         o = run(c, acts, t);
+         CHECK(o.loudest(40.2, 76.9) == 0, "playing without seven seconds of new sound: %.3f", o.loudest(40.2, 76.9)); }},
+    {"a rejected measurement leaves the rears alone", [](bool t) {
+         // 60 ms of recording lost, no stamps to say what that did to its delay, then a skip.
+         Setup c; c.listen = true; c.seconds = 150;
+         auto o = run(c, {{40, Act::MicStop, 0.06}, {50, Act::Seek, 100}, {50.4, Act::ArcTo, 0.220}, {100, Act::Chirps}}, t);
+         CHECK(o.loudest(43, 100) + o.loudest(103.4, 111) == 0, "set by a measurement that doesn't count: %.3f", o.loudest(43, 100));
+         int rejected = 0;
+         for (auto& r : o.state.rows) rejected += r.rejected;
+         CHECK(rejected == 1, "%d rejected rows", rejected);
+         CHECK(o.loudest(130, 150) > 0.02f, "never came back: %.3f", o.loudest(130, 150));
+         CHECK(o.worstAfter(43) < 5, "%.2f ms off", o.worstAfter(43)); }},
+    {"stamps stop coming", [](bool t) {
+         // The last ones said nothing had moved. Then the mic gets 30 ms later.
+         Setup c; c.listen = true; c.stamps = true; c.seconds = 150;
+         auto o = run(c, {{40, Act::StampsStop}, {42, Act::MicLate, 0.030}, {43, Act::Seek, 100}, {100, Act::Chirps}}, t);
+         CHECK(o.loudest(43.2, 100) + o.loudest(103.4, 111) == 0, "taken for no movement: %.3f", o.loudest(43.2, 100));
+         CHECK(o.loudest(130, 150) > 0.02f, "never came back: %.3f", o.loudest(130, 150));
+         CHECK(o.worstAfter(0) < 5, "%.2f ms off", o.worstAfter(0)); }},
+    {"new chirps want a new measurement", [](bool t) {
+         // No stamps, so nobody sees the mic get 30 ms later. The chirps then do.
+         Setup c; c.listen = true; c.seconds = 100;
+         auto o = run(c, {{40, Act::MicLate, 0.030}, {45, Act::Chirps}}, t);
+         CHECK(o.loudest(49.5, 55) == 0, "the new trip with the old delay: %.3f", o.loudest(49.5, 55));
+         CHECK(o.loudest(80, 100) > 0.02f, "never came back: %.3f", o.loudest(80, 100));
+         CHECK(o.worstAfter(41) < 5, "%.2f ms off", o.worstAfter(41));
+         CHECK(!counts(o.state.rows[0], o.state.rows), "a row from before is set beside new ones"); }},
+    {"the laptop's own path moves for a moment", [](bool t) {
+         Setup c; c.listen = true; c.stamps = true; c.seconds = 70;
+         std::vector<Act> acts = {{40, Act::MicLate, 0.030}, {42, Act::MicLate, 0}};
+         auto o = run(c, acts, t);
+         CHECK(o.loudest(30, 40) > 0.02f, "on before it: %.3f", o.loudest(30, 40));
+         CHECK(o.loudest(40.6, 41.9) == 0, "still on %.3f", o.loudest(40.6, 41.9));
+         CHECK(o.loudest(43, 45) > 0.02f && !o.state.pathBroken, "not back by itself: %.3f", o.loudest(43, 45));
+         acts.push_back({30, Act::Phone});
+         std::rotate(acts.begin(), acts.end() - 1, acts.end());
+         o = run(c, acts, t);
+         CHECK(o.state.phoneFailed, "%s", o.state.phoneNote.c_str()); }},
+    {"things change while an answer is worked out", [](bool t) {
+         // A measurement, with the chirps started meanwhile.
+         Setup c; c.listen = true; c.seconds = 60;
+         int times = 0;
+         c.meanwhile = [&](Engine& e, double T, uint32_t) { if (T > 45 && times++ == 0) { e.calibrate(5000 + T); } };
+         auto o = run(c, {{45, Act::Pause}, {46, Act::Play}}, t);
+         CHECK(times > 1, "hook ran %d times", times);
+         CHECK(o.state.rows.size() == 1, "%zu rows: one was taken from before the chirps", o.state.rows.size());
+         // The first chirps, with Stop pressed meanwhile: nothing may come of them.
+         times = 0; c.seconds = 9; c.listen = false;
+         c.meanwhile = [&](Engine& e, double, uint32_t) { times++; e.stop(); };
+         o = run(c, {}, t);
+         CHECK(times == 1 && !o.state.haveTrip && o.state.mode == Mode::Idle, "%d, trip %d, mode %d", times, o.state.haveTrip, int(o.state.mode));
+         // Chirps begun again meanwhile: still calibrating, on the new ones.
+         times = 0;
+         c.meanwhile = [&](Engine& e, double T, uint32_t) { if (times++ == 0) { CHECK(e.state(5000 + T).mode == Mode::Calibrating, "already accepted"); e.calibrate(5000 + T); } };
+         c.seconds = 8.5;
+         o = run(c, {}, t);
+         CHECK(!o.state.haveTrip && o.state.mode == Mode::Calibrating, "took the old chirps");
+         // The mic is swapped meanwhile.
+         times = 0; c.seconds = 8.5;
+         c.meanwhile = [&](Engine& e, double, uint32_t) { if (times++ == 0) e.micRestarted(); };
+         o = run(c, {}, t);
+         CHECK(!o.state.haveTrip, "a trip through the old mic"); }},
+    {"late replies from an old connection", [](bool) {
+         Engine e;
+         auto pong = [](double t, double offset) { return wire::PongBody{0, uint64_t(t * 1e9), uint64_t((t + offset + .001) * 1e9), uint64_t((t + offset + .001) * 1e9)}; };
+         uint32_t old = e.onConnected(100);
+         for (int i = 0; i < 40; i++) e.onPong(old, pong(100 + i * .1, 500), 100.002 + i * .1);
+         CHECK(e.synced(), "in sync");
+         e.onDisconnected(old, 105);
+         for (int i = 0; i < 40; i++) e.onPong(old, pong(105 + i * .1, 500), 105.002 + i * .1);
+         CHECK(!e.synced(), "set by a connection that is gone");
+         uint32_t fresh = e.onConnected(110);
+         for (int i = 0; i < 40; i++) e.onPong(old, pong(110 + i * .1, 500), 110.002 + i * .1);
+         CHECK(!e.synced(), "the old connection set the new one's clock");
+         for (int i = 0; i < 40; i++) e.onPong(fresh, pong(114 + i * .1, 900), 114.002 + i * .1);
+         e.onDisconnected(old, 119);
+         CHECK(e.synced(), "the old connection ended the new one"); }},
+    {"following switched off", [](bool t) {
+         Setup c; c.listen = true; c.seconds = 80;
+         auto o = run(c, {{35, Act::Follow, 0}, {40, Act::Seek, 100}, {40.4, Act::ArcTo, 0.220}}, t);
+         CHECK(std::fabs(o.state.playedMs - 200) < 3 && std::fabs(o.state.delayMs - 240) < 3 && !o.state.follow, "played %.0f, latest %.0f", o.state.playedMs, o.state.delayMs);
+         o = run(c, {{35, Act::Follow, 0}, {40, Act::Seek, 100}, {40.4, Act::ArcTo, 0.220}, {60, Act::Follow, 1}}, t);
+         CHECK(o.state.playedMs == o.state.delayMs && o.worstAfter(61) < 5, "played %.0f, latest %.0f, %.1f off", o.state.playedMs, o.state.delayMs, o.worstAfter(61)); }},
     {"laptop sound skips", [](bool t) {
          Setup c; c.listen = true; c.seconds = 160; c.glitchAt = 60;
          auto o = run(c, {}, t);
@@ -694,7 +826,7 @@ static void testVerdict() {
     // What was measured with the laptop's own delay moved doesn't count, and what
     // came before the chirps that put it right can't be compared with what came after.
     Row off = row("skip", 230), later = row("start", 260);
-    off.pathMoved = true;
+    off.rejected = true;
     CHECK(judge({row("start", 180), off, row("pause", 183), row("check", 181)}).word == "steady", "a moved path counted");
     later.path = 1;
     CHECK(judge({row("start", 180), row("pause", 183), row("check", 181), later}).word == "waiting", "compared across new chirps");
