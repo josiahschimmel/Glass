@@ -6,7 +6,7 @@ Applied by scripts/fetch-patched-engine.sh. The `.downmix` and `.dialogue`
 outputs are unchanged.
 
 diff --git a/Sources/AetherEngine/AetherEngine+AudioTap.swift b/Sources/AetherEngine/AetherEngine+AudioTap.swift
-index 734090e..422a40e 100644
+index 734090e..4dfc58e 100644
 --- a/Sources/AetherEngine/AetherEngine+AudioTap.swift
 +++ b/Sources/AetherEngine/AetherEngine+AudioTap.swift
 @@ -37,11 +37,13 @@ extension AetherEngine {
@@ -24,31 +24,58 @@ index 734090e..422a40e 100644
          switch kind {
          case .loopback:
              stream = controller.makeStream { onStop in
-@@ -105,6 +107,12 @@ extension AetherEngine {
+@@ -90,6 +92,13 @@ extension AetherEngine {
+         audioTapController?.hasDeliverySource ?? false
+     }
+ 
++    /// Segments the installed `.rearsAndFront` tap left out because the offset they were written with
++    /// is unknown. Starts over with each install.
++    @MainActor
++    public var audioTapUntimedSegments: Int {
++        Int(audioTapController?.untimedSegments.get() ?? 0)
++    }
++
+     @MainActor
+     private func makeNativeTapReader(controller: AudioTapController,
+                                      channels: AudioTapChannels) -> LoopbackAudioReader? {
+@@ -105,6 +114,11 @@ extension AetherEngine {
          let decoder = AudioTapSegmentDecoder(channels: channels)
          let mirror = renderedPositionMirror
          let live = isLive
-+        let writtenShift: @Sendable (Int) -> Double?
++        var writtenShift: (@Sendable (Int) -> Double?)?
 +        if channels == .rearsAndFront {
 +            writtenShift = { [weak session] idx in session?.writtenShiftSeconds(forSegment: idx) }
-+        } else {
-+            writtenShift = { _ in nil }
 +        }
++        let untimed = controller.untimedSegments
          let deps = LoopbackAudioReader.Dependencies(
              playhead: { mirror.get() },
              shiftSeconds: { [weak session] in session?.playlistShiftSeconds ?? 0 },
-@@ -122,7 +130,8 @@ extension AetherEngine {
+@@ -122,7 +136,9 @@ extension AetherEngine {
              segmentData: { [weak cache] idx in cache?.peek(index: idx) },
              highestStoredIndex: { [weak cache] in cache?.highestStoredIndex ?? -1 },
              decodeSegment: { initBlob, seg in decoder.decode(initData: initBlob, segment: seg) },
 -            emit: yield
 +            emit: yield,
-+            writtenShift: writtenShift
++            writtenShift: writtenShift,
++            skippedUntimed: { untimed.set(untimed.get() + 1) }
          )
          return LoopbackAudioReader(deps: deps)
      }
+diff --git a/Sources/AetherEngine/Audio/Tap/AudioTapController.swift b/Sources/AetherEngine/Audio/Tap/AudioTapController.swift
+index 2f5ef1c..1b3f272 100644
+--- a/Sources/AetherEngine/Audio/Tap/AudioTapController.swift
++++ b/Sources/AetherEngine/Audio/Tap/AudioTapController.swift
+@@ -22,6 +22,8 @@ final class AudioTapController {
+     private var filter: AudioTapMonotonicFilter?
+     private var stopReader: (() -> Void)?
+     private var torndown = false
++    /// Segments a `.rearsAndFront` reader skipped for want of a sure time. Written by its one thread.
++    nonisolated let untimedSegments = AtomicDouble(0)
+ 
+     /// Build the stream and let the caller start its delivery source. `startReader` runs
+     /// synchronously; it registers a stop closure via its callback.
 diff --git a/Sources/AetherEngine/Audio/Tap/AudioTapDecoder.swift b/Sources/AetherEngine/Audio/Tap/AudioTapDecoder.swift
-index 3882b1c..dacab57 100644
+index 3882b1c..987c22b 100644
 --- a/Sources/AetherEngine/Audio/Tap/AudioTapDecoder.swift
 +++ b/Sources/AetherEngine/Audio/Tap/AudioTapDecoder.swift
 @@ -28,7 +28,9 @@ final class AudioTapDecoder: @unchecked Sendable {
@@ -109,27 +136,22 @@ index 3882b1c..dacab57 100644
          guard swr_init(swrContext) >= 0 else {
              swr_free(&swrContext)
              return false
-@@ -196,6 +206,32 @@ final class AudioTapDecoder: @unchecked Sendable {
+@@ -196,6 +206,27 @@ final class AudioTapDecoder: @unchecked Sendable {
          frontCentreIndex(of: layout)
      }
  
 +    /// One output row per `.rearsAndFront` channel, one column per input channel: rear left, rear
 +    /// right, and a third of L+R+C. nil when the layout has no front trio or no ear-level surrounds.
 +    /// Found by label, so a 5.1.2 bed (surrounds) and a 7.1.4 one (backs) each give the right pair.
++    /// A layout that states only a count is refused, not guessed: the rendered beds put the sides
++    /// before the backs and FFmpeg's default order the other way round.
 +    static func rearsAndFrontMatrix(of layout: UnsafePointer<AVChannelLayout>) -> [Double]? {
 +        let count = Int(layout.pointee.nb_channels)
-+        guard count >= 5 else { return nil }
-+        var known = AVChannelLayout()
-+        defer { av_channel_layout_uninit(&known) }
-+        if layout.pointee.order == AV_CHANNEL_ORDER_UNSPEC {
-+            av_channel_layout_default(&known, Int32(count))
-+        } else if av_channel_layout_copy(&known, layout) < 0 {
-+            return nil
-+        }
++        guard count >= 5, layout.pointee.order != AV_CHANNEL_ORDER_UNSPEC else { return nil }
 +        let wanted = [AV_CHAN_FRONT_LEFT, AV_CHAN_FRONT_RIGHT, AV_CHAN_FRONT_CENTER,
 +                      AV_CHAN_BACK_LEFT, AV_CHAN_BACK_RIGHT, AV_CHAN_SIDE_LEFT, AV_CHAN_SIDE_RIGHT]
 +        var found: [Int] = []
-+        for channel in wanted { found.append(Int(av_channel_layout_index_from_channel(&known, channel))) }
++        for channel in wanted { found.append(Int(av_channel_layout_index_from_channel(layout, channel))) }
 +        let rear = found[3] >= 0 && found[4] >= 0 ? (found[3], found[4]) : (found[5], found[6])
 +        guard found[0] >= 0, found[1] >= 0, found[2] >= 0, rear.0 >= 0, rear.1 >= 0 else { return nil }
 +        var matrix = [Double](repeating: 0, count: 3 * count)
@@ -142,7 +164,7 @@ index 3882b1c..dacab57 100644
      private func ingest(frame f: UnsafeMutablePointer<AVFrame>) {
          guard let swr = swrContext, f.pointee.nb_samples > 0 else { return }
          // Corrupt live MPEG-TS decodes to a frame with samples but a NULL plane and declares no
-@@ -218,7 +254,8 @@ final class AudioTapDecoder: @unchecked Sendable {
+@@ -218,7 +249,8 @@ final class AudioTapDecoder: @unchecked Sendable {
  
          let maxOut = Int(swr_get_out_samples(swr, f.pointee.nb_samples))
          guard maxOut > 0 else { return }
@@ -152,7 +174,7 @@ index 3882b1c..dacab57 100644
          let converted: Int32 = out.withUnsafeMutableBytes { raw in
              var outPtr: UnsafeMutablePointer<UInt8>? =
                  raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
-@@ -230,25 +267,35 @@ final class AudioTapDecoder: @unchecked Sendable {
+@@ -230,25 +262,35 @@ final class AudioTapDecoder: @unchecked Sendable {
              }
          }
          guard converted > 0 else { return }
@@ -220,7 +242,7 @@ index 499f878..aa884f6 100644
      }
  }
 diff --git a/Sources/AetherEngine/Audio/Tap/AudioTapTypes.swift b/Sources/AetherEngine/Audio/Tap/AudioTapTypes.swift
-index e75a7fd..adb8bc4 100644
+index e75a7fd..04d0145 100644
 --- a/Sources/AetherEngine/Audio/Tap/AudioTapTypes.swift
 +++ b/Sources/AetherEngine/Audio/Tap/AudioTapTypes.swift
 @@ -1,5 +1,6 @@
@@ -230,7 +252,7 @@ index e75a7fd..adb8bc4 100644
  
  /// Which part of the source's channels the tap folds into its mono output (#908).
  public enum AudioTapChannels: Sendable, Equatable {
-@@ -9,6 +10,17 @@ public enum AudioTapChannels: Sendable, Equatable {
+@@ -9,6 +10,19 @@ public enum AudioTapChannels: Sendable, Equatable {
      /// without one (mono, stereo, 2.1, an unlabelled layout) is delivered as `.downmix`, and each
      /// buffer's `channels` says which it got. A mono track's only channel is not a centre.
      case dialogue
@@ -239,8 +261,10 @@ index e75a7fd..adb8bc4 100644
 +    /// 7.1 bed, else the surrounds), 2 is a third of L+R+C, a reference for what the front plays.
 +    /// `sourceTime` is the true source PTS (the offset the bytes were written with), so
 +    /// `presentationAxisMap` turns it into item time even where AVPlayer placed a segment off its
-+    /// advertised start. Loopback sessions only; elsewhere the stream finishes at once. A source
-+    /// without surrounds is delivered as the mono `.downmix`, and `channels` says so.
++    /// advertised start. A segment whose offset is unknown is skipped and counted in
++    /// `audioTapUntimedSegments`. Loopback sessions only; elsewhere the stream finishes at once. A
++    /// source without surrounds, or whose channels are not labelled, is delivered as the mono
++    /// `.downmix`, and `channels` says so.
 +    case rearsAndFront
 +
 +    /// Channels in each delivered buffer.
@@ -248,7 +272,7 @@ index e75a7fd..adb8bc4 100644
  }
  
  /// One decoded tap buffer (#95). Handed to exactly one consumer via `AsyncStream`; the engine
-@@ -50,6 +62,13 @@ public extension AetherEngine {
+@@ -50,6 +64,13 @@ public extension AetherEngine {
      nonisolated static var audioTapFormat: AVAudioFormat {
          AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
      }
@@ -263,25 +287,49 @@ index e75a7fd..adb8bc4 100644
  
  enum AudioTapDefaults {
 diff --git a/Sources/AetherEngine/Audio/Tap/LoopbackAudioReader.swift b/Sources/AetherEngine/Audio/Tap/LoopbackAudioReader.swift
-index 4f002e5..a5e38c5 100644
+index 4f002e5..9dc1f6d 100644
 --- a/Sources/AetherEngine/Audio/Tap/LoopbackAudioReader.swift
 +++ b/Sources/AetherEngine/Audio/Tap/LoopbackAudioReader.swift
-@@ -23,6 +23,9 @@ final class LoopbackAudioReader: @unchecked Sendable {
+@@ -23,6 +23,13 @@ final class LoopbackAudioReader: @unchecked Sendable {
          let decodeSegment: @Sendable (Data, Data) -> [AudioTapChunk]
          /// Deliver one tap buffer to the consumer stream.
          let emit: @Sendable (AudioTapBuffer) -> Void
-+        /// Source-to-item offset the bytes of a segment were written with; nil takes `shiftSeconds`.
-+        /// Only a `.rearsAndFront` tap sets it (see `AudioTapChannels`).
-+        var writtenShift: @Sendable (Int) -> Double? = { _ in nil }
++        /// Source-to-item offset the bytes of a segment were written with, set only by a
++        /// `.rearsAndFront` tap (see `AudioTapChannels`); without it `shiftSeconds` stamps. When it is
++        /// set and answers nil, the segment is skipped: `shiftSeconds` can hold a placement offset,
++        /// and sound at a time that may be wrong is worse than a gap.
++        var writtenShift: (@Sendable (Int) -> Double?)?
++        /// A segment was skipped because `writtenShift` had no answer for it.
++        var skippedUntimed: @Sendable () -> Void = {}
      }
  
      enum StepResult: Equatable {
-@@ -134,7 +137,7 @@ final class LoopbackAudioReader: @unchecked Sendable {
+@@ -124,6 +131,20 @@ final class LoopbackAudioReader: @unchecked Sendable {
+         }
+         missStreak = 0
+ 
++        let shift: Double
++        if let writtenShift = deps.writtenShift {
++            guard let known = writtenShift(idx) else {
++                EngineLog.emit("[AudioTap] seg\(idx) has no written offset, skipping", category: .engine)
++                nextIndex = idx + 1
++                pendingDiscontinuity = true
++                deps.skippedUntimed()
++                return .slept
++            }
++            shift = known
++        } else {
++            shift = deps.shiftSeconds()
++        }
++
+         guard let initBlob = deps.initData(idx) else { return .slept }
+         let chunks = deps.decodeSegment(initBlob, segment)
+         guard !chunks.isEmpty else {
+@@ -134,7 +155,6 @@ final class LoopbackAudioReader: @unchecked Sendable {
              return .slept
          }
  
 -        let shift = deps.shiftSeconds()
-+        let shift = deps.writtenShift(idx) ?? deps.shiftSeconds()
          for chunk in chunks {
              held.append(start: chunk.ptsSeconds,
                          buffer: AudioTapBuffer(buffer: chunk.buffer,
@@ -307,10 +355,10 @@ index 8fe8b36..952c159 100644
          restartLock.lock()
          let prov = provider
 diff --git a/Tests/AetherEngineTests/AudioTapDecoderTests.swift b/Tests/AetherEngineTests/AudioTapDecoderTests.swift
-index 2e1e31e..cf593b3 100644
+index 2e1e31e..b17b8d1 100644
 --- a/Tests/AetherEngineTests/AudioTapDecoderTests.swift
 +++ b/Tests/AetherEngineTests/AudioTapDecoderTests.swift
-@@ -182,6 +182,74 @@ final class AudioTapDecoderTests: XCTestCase {
+@@ -182,6 +182,88 @@ final class AudioTapDecoderTests: XCTestCase {
          XCTAssertNil(index(1, order: AV_CHANNEL_ORDER_NATIVE))
      }
  
@@ -353,7 +401,7 @@ index 2e1e31e..cf593b3 100644
 +    }
 +
 +    func testRearsAndFrontReadsTheRenderedBedsByLabel() throws {
-+        for (layout, left) in [(SpatialSpeakerLayout.l512, 4), (.l714, 6)] {
++        for (layout, left) in [(SpatialSpeakerLayout.l512, 4), (SpatialSpeakerLayout.l714, 6)] {
 +            let made = PCMBedPacker.makeCodecpar(layout: layout, sampleRate: 48_000)
 +            var cp: UnsafeMutablePointer<AVCodecParameters>? = try XCTUnwrap(made)
 +            defer { avcodec_parameters_free(&cp) }
@@ -373,6 +421,20 @@ index 2e1e31e..cf593b3 100644
 +        XCTAssertTrue(chunks.allSatisfy { $0.channels == .downmix && $0.buffer.format.channelCount == 1 })
 +    }
 +
++    /// Six or more channels with only a count could be in either order, so there is no pick.
++    func testRearsAndFrontRefusesAnUnlabelledLayout() {
++        for count: Int32 in [6, 8, 12] {
++            var layout = AVChannelLayout()
++            layout.order = AV_CHANNEL_ORDER_UNSPEC
++            layout.nb_channels = count
++            XCTAssertNil(AudioTapDecoder.rearsAndFrontMatrix(of: &layout), "\(count)ch")
++        }
++        var labelled = AVChannelLayout()
++        av_channel_layout_default(&labelled, 6)
++        defer { av_channel_layout_uninit(&labelled) }
++        XCTAssertNotNil(AudioTapDecoder.rearsAndFrontMatrix(of: &labelled))
++    }
++
 +    func testTrimKeepsEveryPlaneOfARearsBuffer() throws {
 +        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: AetherEngine.audioTapRearsFormat, frameCapacity: 10))
 +        buffer.frameLength = 10
@@ -385,3 +447,198 @@ index 2e1e31e..cf593b3 100644
      func testSelfContainedGarbageReturnsEmpty() {
          XCTAssertTrue(AudioTapSegmentDecoder().decode(selfContainedSegment: Data([0, 1, 2, 3])).isEmpty)
      }
+diff --git a/Tests/AetherEngineTests/AudioTapRearsRoundTripTests.swift b/Tests/AetherEngineTests/AudioTapRearsRoundTripTests.swift
+new file mode 100644
+index 0000000..87f1ded
+--- /dev/null
++++ b/Tests/AetherEngineTests/AudioTapRearsRoundTripTests.swift
+@@ -0,0 +1,135 @@
++import XCTest
++import AVFAudio
++import AetherLibavcodec
++import AetherLibavutil
++@testable import AetherEngine
++
++/// Glass rear-speaker test: a bed goes through the session's own muxer into fMP4 and comes back
++/// through the tap. Every channel holds a value of its own, so a lost label, a reorder or a swapped
++/// pair is a wrong number, which the matrix tests alone can't show.
++final class AudioTapRearsRoundTripTests: XCTestCase {
++
++    private struct CutFailed: Error {}
++
++    private static let frames = 48_000
++
++    /// What channel `c` holds throughout, exact in 24 bits.
++    private static func level(_ c: Int) -> Float { Float(c + 1) / 32 }
++
++    /// One second of the bed beside a scrap of video, as an init segment and one media segment.
++    private func mux(_ layout: SpatialSpeakerLayout) throws -> (initBytes: Data, segment: Data) {
++        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rears-\(UUID().uuidString)")
++        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
++        defer { try? FileManager.default.removeItem(at: dir) }
++
++        let video = Demuxer()
++        defer { video.close() }
++        let clip = try XCTUnwrap(Data(base64Encoded: AtmosDetectionProbeIntegrationTests.videoOnlyBase64,
++                                      options: .ignoreUnknownCharacters))
++        try video.open(reader: DataIOReader(data: clip), formatHint: "mp4")
++        let picture = try XCTUnwrap(video.stream(at: video.videoStreamIndex))
++
++        let made = PCMBedPacker.makeCodecpar(layout: layout, sampleRate: 48_000)
++        var codecpar: UnsafeMutablePointer<AVCodecParameters>? = try XCTUnwrap(made)
++        defer { avcodec_parameters_free(&codecpar) }
++        let sound = UnsafePointer(try XCTUnwrap(codecpar))
++        let samples = AVRational(num: 1, den: 48_000)
++
++        var initBytes: Data?
++        let muxer = try MP4SegmentMuxer(
++            initialSegmentIndex: 0, sessionDir: dir,
++            video: .init(codecpar: UnsafePointer(picture.pointee.codecpar), timeBase: picture.pointee.time_base,
++                         codecTagOverride: nil),
++            audio: .init(codecpar: sound, timeBase: samples),
++            onInitCaptured: { initBytes = $0 })
++
++        while let packet = try video.readPacket() {
++            var owned: UnsafeMutablePointer<AVPacket>? = packet
++            defer { trackedPacketFree(&owned) }
++            guard packet.pointee.stream_index == video.videoStreamIndex else { continue }
++            packet.pointee.stream_index = muxer.videoOutputStreamIndex
++            av_packet_rescale_ts(packet, picture.pointee.time_base, muxer.muxerVideoTimeBase)
++            XCTAssertGreaterThanOrEqual(muxer.writePacket(packet).rc, 0)
++        }
++
++        let bed = SpatialBedBuffer(channels: layout.channelCount, capacity: Self.frames)
++        for (c, plane) in bed.planes.enumerated() { plane.update(repeating: Self.level(c), count: Self.frames) }
++        let packer = PCMBedPacker(channels: layout.channelCount, bufferFrames: Self.frames)
++        _ = packer.submit(bed, frames: Self.frames, position: 0)
++        for ready in packer.collect().packets {
++            var owned: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
++            defer { av_packet_free(&owned) }
++            let packet = try XCTUnwrap(owned)
++            XCTAssertGreaterThanOrEqual(av_new_packet(packet, Int32(ready.data.count)), 0)
++            ready.data.copyBytes(to: packet.pointee.data, count: ready.data.count)
++            packet.pointee.pts = ready.pts
++            packet.pointee.dts = ready.pts
++            packet.pointee.duration = Int64(ready.frames)
++            packet.pointee.flags |= AV_PKT_FLAG_KEY
++            packet.pointee.stream_index = muxer.audioOutputStreamIndex
++            av_packet_rescale_ts(packet, samples, muxer.muxerAudioTimeBase)
++            XCTAssertGreaterThanOrEqual(muxer.writePacket(packet).rc, 0)
++        }
++        guard case .completed(let path, _) = muxer.cutFragmentForNextSegment(1) else {
++            throw CutFailed()
++        }
++        return (try XCTUnwrap(initBytes), try Data(contentsOf: path))
++    }
++
++    /// The container itself: labels in the bed's order, and every channel's samples in its own slot.
++    private func assertEveryChannelKeepsItsPlace(_ layout: SpatialSpeakerLayout, _ bytes: (initBytes: Data, segment: Data)) throws {
++        let demuxer = Demuxer()
++        defer { demuxer.close() }
++        try demuxer.open(reader: DataIOReader(parts: [bytes.initBytes, bytes.segment]))
++        let index = demuxer.audioStreamIndex
++        let stream = try XCTUnwrap(index >= 0 ? demuxer.stream(at: index) : nil)
++        let count = layout.channelCount
++        let codecpar = try XCTUnwrap(stream.pointee.codecpar)
++        XCTAssertNotEqual(codecpar.pointee.ch_layout.order, AV_CHANNEL_ORDER_UNSPEC, layout.rawValue)
++        XCTAssertEqual(Int(codecpar.pointee.ch_layout.nb_channels), count, layout.rawValue)
++        for (slot, speaker) in layout.speakers.enumerated() {
++            XCTAssertEqual(Int(av_channel_layout_index_from_channel(&codecpar.pointee.ch_layout, speaker.avChannel)), slot,
++                           "\(layout.rawValue) \(speaker.rawValue)")
++        }
++        var checked = 0
++        while let packet = try demuxer.readPacket() {
++            var owned: UnsafeMutablePointer<AVPacket>? = packet
++            defer { trackedPacketFree(&owned) }
++            guard packet.pointee.stream_index == index, let data = packet.pointee.data,
++                  Int(packet.pointee.size) >= count * 3 else { continue }
++            for c in 0..<count {
++                let value = Int32(data[c * 3]) | Int32(data[c * 3 + 1]) << 8
++                    | Int32(Int8(bitPattern: data[c * 3 + 2])) << 16
++                XCTAssertEqual(Float(value) / 8_388_608, Self.level(c), "\(layout.rawValue) slot \(c)")
++            }
++            checked += 1
++        }
++        XCTAssertGreaterThan(checked, 0, layout.rawValue)
++    }
++
++    func testRearsSurviveTheMuxerAndTheTap() throws {
++        // 5.1.2 has only surrounds (slots 4, 5); 7.1.4 has sides there and its backs in 6, 7.
++        for (layout, left) in [(SpatialSpeakerLayout.l512, 4), (SpatialSpeakerLayout.l714, 6)] {
++            let bytes = try mux(layout)
++            try assertEveryChannelKeepsItsPlace(layout, bytes)
++
++            let chunks = AudioTapSegmentDecoder(channels: .rearsAndFront)
++                .decode(initData: bytes.initBytes, segment: bytes.segment)
++            XCTAssertFalse(chunks.isEmpty, layout.rawValue)
++            let front: Float = (Self.level(0) + Self.level(1) + Self.level(2)) / 3
++            let expected: [Float] = [Self.level(left), Self.level(left + 1), front]
++            var total = 0
++            for chunk in chunks {
++                XCTAssertEqual(chunk.channels, .rearsAndFront, layout.rawValue)
++                let planes = try XCTUnwrap(chunk.buffer.floatChannelData)
++                let n = Int(chunk.buffer.frameLength)
++                total += n
++                for (c, value) in expected.enumerated() {
++                    XCTAssertEqual(planes[c][0], value, accuracy: 0.0001, "\(layout.rawValue) output \(c)")
++                    XCTAssertEqual(planes[c][n - 1], value, accuracy: 0.0001, "\(layout.rawValue) output \(c)")
++                }
++            }
++            XCTAssertEqual(total, Self.frames, layout.rawValue)
++        }
++    }
++}
+diff --git a/Tests/AetherEngineTests/LoopbackAudioReaderTests.swift b/Tests/AetherEngineTests/LoopbackAudioReaderTests.swift
+index 909687e..2be3ddb 100644
+--- a/Tests/AetherEngineTests/LoopbackAudioReaderTests.swift
++++ b/Tests/AetherEngineTests/LoopbackAudioReaderTests.swift
+@@ -16,10 +16,12 @@ final class LoopbackAudioReaderTests: XCTestCase {
+         var emitted: [AudioTapBuffer] = []
+         var segmentSeconds: Double = 1.0
+         var chunkSeconds: Double = 1.0
++        var written: [Int: Double] = [:]     // offsets a `.rearsAndFront` tap knows
++        var untimed = 0
+     }
+ 
+-    private func makeReader(_ w: World) -> LoopbackAudioReader {
+-        let deps = LoopbackAudioReader.Dependencies(
++    private func makeReader(_ w: World, rears: Bool = false) -> LoopbackAudioReader {
++        var deps = LoopbackAudioReader.Dependencies(
+             playhead: { w.playhead },
+             shiftSeconds: { w.shift },
+             anchorIndex: { Int($0 / w.segmentSeconds) },
+@@ -42,6 +44,10 @@ final class LoopbackAudioReaderTests: XCTestCase {
+             },
+             emit: { w.emitted.append($0) }
+         )
++        if rears {
++            deps.writtenShift = { w.written[$0] }
++            deps.skippedUntimed = { w.untimed += 1 }
++        }
+         return LoopbackAudioReader(deps: deps)
+     }
+ 
+@@ -67,6 +73,23 @@ final class LoopbackAudioReaderTests: XCTestCase {
+         XCTAssertEqual(w.emitted[0].sourceTime, 42.0, accuracy: 0.001)
+     }
+ 
++    /// Glass rear-speaker test: a segment whose written offset is unknown is left out, counted, and
++    /// never stamped with the playlist's shift; the next one says it doesn't abut.
++    func testUnknownWrittenOffsetSkipsTheSegment() {
++        let w = World()
++        w.segments = Set(0...5); w.highestStored = 5
++        w.shift = 42.0
++        w.written = [0: 600, 2: 600]
++        let reader = makeReader(w, rears: true)
++        XCTAssertEqual(reader.runOnce(), .decoded)
++        XCTAssertEqual(reader.runOnce(), .slept)
++        XCTAssertEqual(reader.runOnce(), .decoded)
++        XCTAssertEqual(w.decoded, [0, 2], "the unknown one isn't even decoded")
++        XCTAssertEqual(w.untimed, 1)
++        XCTAssertEqual(w.emitted.map(\.sourceTime), [600, 602])
++        XCTAssertEqual(w.emitted.map(\.discontinuity), [true, true])
++    }
++
+     func testNotYetProducedSleepsInsteadOfSkipping() {
+         let w = World()
+         w.segments = [0]; w.highestStored = 0
