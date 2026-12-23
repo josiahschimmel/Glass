@@ -142,7 +142,7 @@ public:
             } else if (p.item == t.item && wasPlaying != playing) note(Stall, now);  // a pause also says so itself
         }
         timeline_.add({t.item, t.host, t.source, t.rate, t.axis});
-        if (!PlayerTimeline::normal(t.rate)) disturbed_ = now;
+        if (!PlayerTimeline::normal(t.rate) || disturbed_ > now) disturbed_ = now;
         lastTimeline_ = now;
     }
 
@@ -168,6 +168,9 @@ public:
         timeline_.clear();
         film_.clear();
         sync_.clear();
+        // Another film may have opened by the time Glass is back.
+        stopped_ = false;
+        disturbed_ = 1e18;
     }
 
     // ---- From the sound card ---------------------------------------------

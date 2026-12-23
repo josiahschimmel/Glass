@@ -17,23 +17,20 @@ final class RearSpeakerTests: XCTestCase {
     /// The same strings are checked by tools/rear-speaker-test/tests.cpp, so the
     /// two programs cannot drift apart.
     func testMessagesMatchTheLaptopByteForByte() {
-        XCTAssertEqual(hex(RearSpeakerWire.welcome(.wrongCode)), "475253540102000001000000" + "01")
+        XCTAssertEqual(hex(RearSpeakerWire.welcome(.wrongCode)), "47525354010200000100000001")
         XCTAssertEqual(hex(RearSpeakerWire.pong(sequence: 7, clientNanos: 1, received: 2, sent: 0x0102030405060708)),
-                       "47525354010400001c000000" + "07000000" + "0100000000000000" + "0200000000000000" + "0807060504030201")
+                       "47525354010400001c00000007000000010000000000000002000000000000000807060504030201")
         XCTAssertEqual(hex(RearSpeakerWire.audio(item: 3, sourceTime: 1.5, discontinuity: true, channels: 3,
                                                  samples: [1, -1, 256, 0, 32_767, -32_767])),
-                       "475253540105000020000000" + "03000000" + "02000000" + "03010000" + "000000000000f83f"
-                       + "0100ffff00010000ff7f0180")
+                       "475253540105000020000000030000000200000003010000000000000000f83f0100ffff00010000ff7f0180")
         XCTAssertEqual(hex(RearSpeakerWire.timeline(item: 3, hostNanos: 1_000_000_000, sourceTime: 1.5, rate: 1, axisShift: -0.5)),
-                       "475253540106000024000000" + "03000000" + "00ca9a3b00000000" + "000000000000f83f"
-                       + "000000000000f03f" + "000000000000e0bf")
+                       "4752535401060000240000000300000000ca9a3b00000000000000000000f83f000000000000f03f000000000000e0bf")
         XCTAssertEqual(hex(RearSpeakerWire.event(.audioStatus, item: 3, hostNanos: 1, value: 512)),
-                       "475253540107000018000000" + "03000000" + "08000000" + "0100000000000000" + "0000000000008040")
+                       "475253540107000018000000030000000800000001000000000000000000000000008040")
     }
 
     func testReaderTakesMessagesSplitAnywhere() throws {
-        let stream = bytes("475253540101000007000000" + "01" + "303132333435"
-                           + "47525354010300000c000000" + "09000000" + "0807060504030201")
+        let stream = bytes("4752535401010000070000000130313233343547525354010300000c000000090000000807060504030201")
         for cut in 0...stream.count {
             var reader = RearSpeakerReader()
             var got: [RearSpeakerReader.Message] = []
@@ -47,11 +44,13 @@ final class RearSpeakerTests: XCTestCase {
     }
 
     func testReaderRefusesAnythingElse() {
-        let bad = ["48545450010100000700000000303132333435",            // not GRST
-                   "4752535402010000" + "07000000" + "00303132333435",  // another version
-                   "4752535401010000" + "ffffff7f",                     // a huge body
-                   "4752535401010000" + "07000000" + "05303132333435",  // no such role
-                   "4752535401050000" + "00000000"]                     // a server message
+        let bad: [String] = [
+            "48545450010100000700000000303132333435",  // not GRST
+            "47525354020100000700000000303132333435",  // another version
+            "4752535401010000ffffff7f",                // a huge body
+            "47525354010100000700000005303132333435",  // no such role
+            "475253540105000000000000",                // a server message
+        ]
         for text in bad {
             var reader = RearSpeakerReader()
             reader.append(bytes(text))

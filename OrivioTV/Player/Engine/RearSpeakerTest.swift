@@ -351,7 +351,11 @@ final class RearSpeakerServer: @unchecked Sendable {
         queue.async { [self] in
             guard !stopped else { return }
             switch tcp?.state {
-            case .setup, .ready: return
+            case .setup: return
+            case .ready:
+                // Told again: the network can have come up, or changed, since.
+                if let port = tcp?.port?.rawValue { onStatus(.listening(port: port)) }
+                return
             default: break
             }
             tcp?.cancel()
@@ -384,6 +388,8 @@ final class RearSpeakerServer: @unchecked Sendable {
         options.noDelay = true
         options.enableKeepalive = true
         options.keepaliveIdle = 5
+        options.keepaliveInterval = 5
+        options.keepaliveCount = 3
         let parameters = NWParameters(tls: nil, tcp: options)
         parameters.allowLocalEndpointReuse = true
         guard let made = try? NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port) ?? .any) else {
@@ -511,6 +517,9 @@ final class RearSpeakerServer: @unchecked Sendable {
     /// The newest laptop wins; the one before it is dropped.
     private func attach(_ client: Client) {
         if let old = stream { drop(old) }
+        // The laptop opens its stream first, so any clock connection here belongs
+        // to one that vanished without a goodbye.
+        for stale in Array(clients.values) where stale.role == .clock { drop(stale) }
         stream = client
         lock.lock()
         lastListenerID += 1
