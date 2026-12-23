@@ -1070,7 +1070,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.21;
-				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass.topshelf;
+				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass2.topshelf;
 				SDKROOT = appletvos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = 3;
@@ -1230,7 +1230,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.21;
-				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass.topshelf;
+				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass2.topshelf;
 				SDKROOT = appletvos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = 3;
@@ -1257,7 +1257,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.21;
-				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass;
+				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass2;
 				SDKROOT = appletvos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = 3;
@@ -1284,7 +1284,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.21;
-				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass;
+				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass2;
 				SDKROOT = appletvos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.9;
@@ -1306,7 +1306,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.21;
-				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass.topshelf;
+				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass2.topshelf;
 				SDKROOT = appletvos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = 3;
@@ -1333,7 +1333,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.21;
-				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass;
+				PRODUCT_BUNDLE_IDENTIFIER = com.josiahschimmel.glass2;
 				SDKROOT = appletvos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = 3;

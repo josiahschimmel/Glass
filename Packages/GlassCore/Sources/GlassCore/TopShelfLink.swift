@@ -32,7 +32,10 @@ public struct TopShelfLink: Equatable, Sendable {
 
     private var path: String { "\(Self.encode(type))/\(Self.encode(metaID))" }
 
-    public var displayURL: String { "glass://meta/\(path)" }
+    /// Glass 2.0's own. `glass` belongs to the current Glass, installed beside it.
+    public static let scheme = "glass2"
+
+    public var displayURL: String { "\(Self.scheme)://meta/\(path)" }
 
     public var playURL: String {
         var fields = [String]()
@@ -43,12 +46,12 @@ public struct TopShelfLink: Equatable, Sendable {
             if !episodeTitle.isEmpty { fields.append("t=\(Self.encode(episodeTitle))") }
         }
         if !title.isEmpty { fields.append("n=\(Self.encode(title))") }
-        return "glass://play/\(path)" + (fields.isEmpty ? "" : "?" + fields.joined(separator: "&"))
+        return "\(Self.scheme)://play/\(path)" + (fields.isEmpty ? "" : "?" + fields.joined(separator: "&"))
     }
 
     public static func accepts(_ url: URL, bundleID: String?) -> Bool {
         guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
-        return ["glass", "orivio", "stremio"].contains(scheme) || scheme == bundleID?.lowercased()
+        return [Self.scheme, "glass", "orivio", "stremio"].contains(scheme) || scheme == bundleID?.lowercased()
     }
 
     public init?(url: URL, bundleID: String? = nil) {

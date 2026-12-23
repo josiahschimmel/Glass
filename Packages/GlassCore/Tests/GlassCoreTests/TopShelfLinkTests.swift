@@ -20,7 +20,7 @@ final class TopShelfLinkTests: XCTestCase {
         let play = try XCTUnwrap(TopShelfLink(url: XCTUnwrap(URL(string: link.playURL))))
         XCTAssertEqual(play.progressKey, "tt42")
         XCTAssertNil(play.videoID)
-        XCTAssertEqual(link.displayURL, "glass://meta/movie/tt42")
+        XCTAssertEqual(link.displayURL, "glass2://meta/movie/tt42")
         let detail = try XCTUnwrap(TopShelfLink(url: XCTUnwrap(URL(string: link.displayURL))))
         XCTAssertEqual(detail.metaID, play.metaID)
         XCTAssertEqual(detail.type, play.type)

@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Builds the two sideloadable IPAs from one Release build (§14).
 #
-#   …Sideload.ipa    ids as built (com.josiahschimmel.glass + .topshelf).
-#   …Sideloadly.ipa  ids rewritten to the same com.josiahschimmel.glass
+#   …Sideload.ipa    ids as built (com.josiahschimmel.glass2 + .topshelf).
+#   …Sideloadly.ipa  ids rewritten to the same com.josiahschimmel.glass2
 #                    (app AND every appex). BeamIPA re-signs on Windows.
 #
 # Sideloadly / AltStore re-sign the bundle with the user's Apple ID, so no
@@ -13,7 +13,9 @@ cd "${0:A:h}/.."
 # Rear-speaker test branch: GlassPlayback builds against the patched engine.
 ./scripts/fetch-patched-engine.sh
 
-DIST_ID="com.josiahschimmel.glass"
+# Glass 2.0. The current Glass is com.josiahschimmel.glass and is installed beside
+# this one, so nothing here may ever carry that id (checked in `package`).
+DIST_ID="com.josiahschimmel.glass2"
 OUT_DIR="ipa_out"
 # Info.plist holds $(MARKETING_VERSION); project.yml is the real source.
 VERSION=$(grep -m1 'MARKETING_VERSION:' project.yml | sed 's/.*: *"\(.*\)"/\1/' || true)
@@ -75,9 +77,14 @@ package() {
   check=$(mktemp -d)
   unzip -qo "$ipa" 'Payload/Glass.app/Info.plist' 'Payload/Glass.app/PlugIns/*/Info.plist' -d "$check"
   echo "==> $(du -h "$ipa" | cut -f1)  $ipa"
-  echo "    app:     $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$check/Payload/Glass.app/Info.plist")"
+  local app="$check/Payload/Glass.app/Info.plist" plist id
+  id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app")
+  echo "    app:     $id  \"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app")\""
+  [ "$id" = "$DIST_ID" ] || { echo "error: $ipa is $id, not $DIST_ID"; exit 1; }
   for plist in "$check/Payload/Glass.app/PlugIns"/*.appex/Info.plist(N); do
-    echo "    plugin:  $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
+    id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
+    echo "    plugin:  $id  \"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$plist")\""
+    [ "$id" = "$DIST_ID.topshelf" ] || { echo "error: a plugin in $ipa is $id, not $DIST_ID.topshelf"; exit 1; }
   done
   rm -rf "$check"
 }
@@ -92,5 +99,5 @@ if [ "${UNSIGNED:-0}" = 1 ]; then
 fi
 
 echo
-echo "Sideload.ipa   — com.josiahschimmel.glass, as built."
+echo "Sideload.ipa   — com.josiahschimmel.glass2, as built."
 echo "Sideloadly.ipa — same id, packaged for a sideloader that rewrites the bundle id."

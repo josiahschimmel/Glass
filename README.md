@@ -13,7 +13,7 @@ BeamIPA on Windows 11. The workflow lands in Milestone 1.
 
 The sideload build is the unsigned Release `.ipa` from GitHub Actions
 (`Glass-tvOS-unsigned.ipa`). BeamIPA on Windows 11 re-signs it over the air.
-The bundle id is `com.josiahschimmel.glass`.
+The bundle id is `com.josiahschimmel.glass2` on this branch ("Glass 2.0", installed beside the current Glass, `com.josiahschimmel.glass`).
 
 The upstream app is Kotlin + Jetpack Compose + ExoPlayer/mpv, so nothing could be reused
 directly; this is a from-scratch reimplementation of the same product:
