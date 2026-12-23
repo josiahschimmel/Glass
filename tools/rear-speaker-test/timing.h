@@ -298,7 +298,10 @@ public:
         return w;
     }
 
-    // Steady play across [from, to]: one film, normal speed, no jump over 1 ms.
+    // More than this from one reading to the next is a jump; less is only wobble.
+    static constexpr double kStep = 0.002;
+
+    // Steady play across [from, to]: one film, normal speed, no jump.
     bool steady(double from, double to) const {
         if (pts_.empty() || pts_.front().host > from || pts_.back().host < to - 0.5) return false;
         const Point* first = nullptr;
@@ -306,7 +309,7 @@ public:
         for (auto& p : pts_) {
             if (p.host < from) { first = prev = &p; continue; }
             if (!first || p.item != first->item || !normal(p.rate) || !normal(prev->rate)) return false;
-            if (std::fabs((p.source - prev->source) - (p.host - prev->host)) > 0.001) return false;
+            if (std::fabs((p.source - prev->source) - (p.host - prev->host)) > kStep) return false;
             prev = &p;
             if (p.host > to) break;
         }

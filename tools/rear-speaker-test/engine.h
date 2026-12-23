@@ -227,7 +227,7 @@ public:
             if (p.item == t.item && wasPlaying && playing) {
                 double jump = (t.source - p.source) - (t.host - p.host);
                 if (std::fabs(jump) > 0.25) note(Skip, now);
-                else if (std::fabs(jump) > 0.002) {
+                else if (std::fabs(jump) > PlayerTimeline::kStep) {
                     // The engine re-measured where AVPlayer put a segment. Not the Arc.
                     if (std::fabs(t.axis - p.axis) > 0.001) note(Correction, now);
                     else note(Stall, now);
