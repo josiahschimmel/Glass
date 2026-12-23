@@ -1,5 +1,19 @@
 # Glass v1 handoff
 
+## Rear speaker test (experimental, off by default)
+
+`claude/rear-speaker-test` from `codex/v0.21-p0-p1-fixes` at `9c08145`. Owner-approved on this branch only, though it touches the Atmos path and the engine pin. Not stacked on #44 or #45. **The Swift is not compiled**, and nothing has run on an Apple TV, an Arc or Windows. Do not merge.
+
+Question it answers: how late is the Sonos Arc, and does that stay the same after pauses, skips and film changes? Target: other rear speakers within about 10 ms of it.
+
+- **Engine** (`480df4e`): `scripts/fetch-patched-engine.sh` clones AetherEngine 7.83.1, checks `83ca751` and applies `Packages/GlassPlayback/Patches/aetherengine-7.83.1-rears-tap.patch` in the git-ignored `Vendor/AetherEngine`; `GlassPlayback` points there with the same traits, and `make-ipa.sh` runs the script. The patch adds `installAudioTap(channels: .rearsAndFront)`: the rear pair (surrounds of 5.1.2, backs of 7.1.4, by label) and a third of L+R+C, stamped with true source time. Mono taps are unchanged.
+- **Glass** (`3dc83f3`, `3e669e4`): Settings → Subtitles & Audio → Rear speaker test. On: a LAN server on 8777 (8778, 8779), a six-digit code, one laptop at a time. `OrivioTV/Player/Engine/RearSpeakerTest.swift` sends the sound, ten clock readings a second and events; no titles or links. Off: no listener, tap or timer. Messages and rules are in GlassCore (`RearSpeakerWire`, `RearSpeakerPolicy`).
+- **Atmos layout**, a separate setting: 5.1.2 (default, `.render(.l512)`) or 7.1.4 (`.l714`). The badge accepts both.
+- **Laptop** (`e9004e3`): `tools/rear-speaker-test` (README there). Built for Windows with `build.sh`; the .exe is not committed.
+- **Why the clock message carries `axisShift`**: after a skip AVPlayer can place a segment a frame or more off its advertised start, and the engine corrects its axis map when it measures that. Such a correction would look like the Arc moving, so the report shows both and marks a change that matches.
+- **Known gap**: on a file whose cues don't match its keyframes, a resume or skip can leave the first seconds of rears unsent (the tap picks sound by written time). It recovers by itself.
+- **Not done**: taking the rears out of the Arc's own feed, boosting surrounds or heights, rear heights, DD+ Atmos, volume following.
+
 ## 0.21 (21) on codex/v0.21-p0-p1-fixes — `09712b4`
 
 - `.github/workflows/build-tvos-ipa.yml`, `project.yml`, `Glass.xcodeproj/project.pbxproj` — Trakt injection and release versions.
