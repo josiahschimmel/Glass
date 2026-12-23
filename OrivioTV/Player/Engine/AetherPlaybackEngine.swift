@@ -96,6 +96,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.objectLayout = nil
+                self?.rears?.audioTrackChanged()
                 self?.formatChanged()
             }
             .store(in: &bag)
@@ -312,7 +313,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         openStartedAt = CFAbsoluteTimeGetCurrent()
         delegate?.engine(self, state: .preparing)
         var options = LoadOptions()
-        // 5.1.2 unless the experimental Atmos layout setting says 7.1.4.
+        // 5.1.2, except that the rear speaker test can ask for 7.1.4 while it is on.
         options.objectAudioRendering = .render(RearSpeakerTest.atmosLayout == .l714 ? .l714 : .l512)
         options.foldsDolbyVisionFEL = true
         options.dolbyVisionHandling = .automatic
@@ -365,6 +366,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
     }
 
     func select(audio track: EngineTrack) {
+        rears?.audioTrackChanged()
         core?.selectAudioTrack(index: track.index)
     }
 

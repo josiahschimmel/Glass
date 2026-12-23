@@ -29,6 +29,10 @@ public enum RearSpeakerWire {
         case bufferingStarted, bufferingEnded
         /// value: audio messages dropped because the network was behind.
         case audioDropped
+        /// value: film segments left out because their exact time isn't known.
+        case audioUntimed
+        /// The film's sound came without channel labels or surrounds, so no rears.
+        case audioUnlabelled
     }
 
     public static func welcome(_ result: Welcome) -> Data {
@@ -46,7 +50,9 @@ public enum RearSpeakerWire {
     }
 
     /// Rear left, rear right and the front reference as interleaved 16-bit.
-    /// `sourceTime` is the source second of the first frame.
+    /// `sourceTime` is the source second of the first frame. `item` is the playback
+    /// generation: it only ever goes up, once per film and once per audio track,
+    /// and the laptop throws away anything from an older one.
     public static func audio(item: UInt32, sourceTime: Double, discontinuity: Bool, channels: Int, samples: [Int16]) -> Data {
         let width = max(1, channels)
         return message(.audio, reserving: 20 + samples.count * 2) {

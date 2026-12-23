@@ -1,17 +1,54 @@
 import Foundation
 
 /// The bed TrueHD Atmos is rendered into. 5.1.2 is what Glass always used; a
-/// missing or unknown stored value is 5.1.2.
+/// missing or unknown stored value is 5.1.2, and so is anything while the rear
+/// speaker test is off.
 public enum AtmosLayout: String, CaseIterable, Sendable {
     case l512 = "5.1.2"
     case l714 = "7.1.4"
 
-    public init(stored: String?) {
-        self = stored.flatMap(AtmosLayout.init(rawValue:)) ?? .l512
+    public init(stored: String?, testOn: Bool) {
+        guard testOn, let stored, let layout = AtmosLayout(rawValue: stored) else {
+            self = .l512
+            return
+        }
+        self = layout
     }
 
     /// `RearSpeakerWire.EventKind.audioStatus` value.
     public var wireValue: Double { self == .l512 ? 512 : 714 }
+}
+
+/// Whether the film playing has rears to send, from what the engine reports once a
+/// second. A report can go missing for a moment, so a bed is held for a few
+/// seconds. After an audio-track change the old bed counts for nothing, and
+/// neither does a report that may still be about the old track.
+public struct RearSpeakerBed: Sendable {
+    public static let holdSeconds: Double = 5
+    public static let settleSeconds: Double = 1.5
+
+    private var layout: AtmosLayout?
+    private var seenAt = -Double.infinity
+    private var ignoreUntil = -Double.infinity
+
+    public init() {}
+
+    public mutating func trackChanged(now: Double) {
+        layout = nil
+        ignoreUntil = now + Self.settleSeconds
+    }
+
+    /// `reported` is the engine's layout name, nil when it reports no Atmos bed.
+    public mutating func update(reported: String?, now: Double) -> AtmosLayout? {
+        guard now >= ignoreUntil else { return nil }
+        if let seen = reported.flatMap(AtmosLayout.init(rawValue:)) {
+            layout = seen
+            seenAt = now
+        } else if now - seenAt > Self.holdSeconds {
+            layout = nil
+        }
+        return layout
+    }
 }
 
 /// The six digits shown on the TV. Five wrong tries lock the door for a minute.

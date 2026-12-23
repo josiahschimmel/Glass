@@ -99,9 +99,23 @@ final class RearSpeakerTests: XCTestCase {
         XCTAssertEqual(RearSpeakerClockSample.nanos(-1), 0)
     }
 
-    func testAtmosLayoutDefaultsTo512() {
-        XCTAssertEqual(AtmosLayout(stored: nil), .l512)
-        XCTAssertEqual(AtmosLayout(stored: "9.1.6"), .l512)
-        XCTAssertEqual(AtmosLayout(stored: "7.1.4"), .l714)
+    func testAtmosLayoutIs512UnlessTheTestIsOnAndSays714() {
+        XCTAssertEqual(AtmosLayout(stored: nil, testOn: true), .l512)
+        XCTAssertEqual(AtmosLayout(stored: "9.1.6", testOn: true), .l512)
+        XCTAssertEqual(AtmosLayout(stored: "7.1.4", testOn: true), .l714)
+        XCTAssertEqual(AtmosLayout(stored: "7.1.4", testOn: false), .l512)
+    }
+
+    func testBedIsHeldThroughAGapButNotATrackChange() {
+        var bed = RearSpeakerBed()
+        XCTAssertNil(bed.update(reported: nil, now: 0))
+        XCTAssertEqual(bed.update(reported: "5.1.2", now: 1), .l512)
+        XCTAssertEqual(bed.update(reported: nil, now: 5), .l512, "a missed report")
+        XCTAssertNil(bed.update(reported: nil, now: 6.5))
+        XCTAssertEqual(bed.update(reported: "7.1.4", now: 7), .l714)
+        bed.trackChanged(now: 8)
+        XCTAssertNil(bed.update(reported: nil, now: 8.1), "the old track's bed is gone at once")
+        XCTAssertNil(bed.update(reported: "7.1.4", now: 9), "still the old track's report")
+        XCTAssertEqual(bed.update(reported: "5.1.2", now: 9.6), .l512)
     }
 }

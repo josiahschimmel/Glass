@@ -29,8 +29,10 @@ final class RearSpeakerTest: ObservableObject {
     private var server: RearSpeakerServer?
 
     /// The bed TrueHD Atmos is rendered into; the next film opened uses it.
+    /// Always 5.1.2 while the test is off.
     static var atmosLayout: AtmosLayout {
-        AtmosLayout(stored: UserDefaults.standard.string(forKey: layoutKey))
+        AtmosLayout(stored: UserDefaults.standard.string(forKey: layoutKey),
+                    testOn: UserDefaults.standard.bool(forKey: enabledKey))
     }
 
     static func setAtmosLayout(_ layout: AtmosLayout) {
@@ -46,6 +48,8 @@ final class RearSpeakerTest: ObservableObject {
             UserDefaults.standard.removeObject(forKey: Self.codeKey)
             startIfOn()
         } else {
+            // Off means Glass as it was: 7.1.4 goes too, and doesn't come back by itself.
+            UserDefaults.standard.removeObject(forKey: Self.layoutKey)
             server?.stop()
             server = nil
             laptop = "Not connected"
@@ -114,10 +118,8 @@ final class RearSpeakerSession {
     private var playing: Bool?
     private var buffering = false
     private var sentStatus: Double?
-    /// The bed, held for a few seconds: the engine reports it once a second and
-    /// starts over after a reload.
-    private var bed: String?
-    private var bedSeenAt = -Double.infinity
+    private var bed = RearSpeakerBed()
+    private var untimedSeen = 0
 
     init(core: AetherEngine, server: RearSpeakerServer, bedLayout: @escaping @MainActor () -> String?) {
         self.core = core
@@ -133,7 +135,7 @@ final class RearSpeakerSession {
         playing = nil
         buffering = false
         sentStatus = nil
-        bed = nil
+        bed = RearSpeakerBed()
         send(.filmOpened)
         guard ticker == nil else { return }
         ticker = Task { [weak self] in
@@ -143,6 +145,17 @@ final class RearSpeakerSession {
                 try? await Task.sleep(nanoseconds: listening ? 100_000_000 : 500_000_000)
             }
         }
+    }
+
+    /// The sound sent so far belongs to another track. A new generation makes the
+    /// laptop drop it, whatever is still on its way.
+    func audioTrackChanged() {
+        guard ticker != nil else { return }
+        stopTap()
+        item = server.nextItem()
+        bed.trackChanged(now: Self.hostSeconds())
+        sentStatus = 0
+        send(.audioStatus, value: 0)
     }
 
     func stateChanged(_ state: PlaybackState) {
@@ -193,13 +206,7 @@ final class RearSpeakerSession {
             return false
         }
         let now = Self.hostSeconds()
-        if let seen = bedLayout() {
-            bed = seen
-            bedSeenAt = now
-        } else if now - bedSeenAt > 5 {
-            bed = nil
-        }
-        let status = bed.flatMap(AtmosLayout.init(rawValue:))?.wireValue ?? 0
+        let status = bed.update(reported: bedLayout(), now: now)?.wireValue ?? 0
         if listener != tapListener || sentStatus != status {
             sentStatus = status
             send(.audioStatus, value: status)
@@ -212,7 +219,15 @@ final class RearSpeakerSession {
         }
         if status != 0, tap == nil, now - tapInstalledAt > 1 { installTap() }
         if status == 0 { stopTap() }
+        reportUntimed()
         return true
+    }
+
+    /// Segments the tap left out because their exact time isn't known.
+    private func reportUntimed() {
+        let count = tap == nil ? 0 : core?.audioTapUntimedSegments ?? 0
+        if count > untimedSeen { send(.audioUntimed, value: Double(count - untimedSeen)) }
+        untimedSeen = count
     }
 
     /// The stream ends by itself on an audio-track switch or a reload; `tick`
@@ -225,10 +240,15 @@ final class RearSpeakerSession {
         let item = self.item
         tapNumber += 1
         let number = tapNumber
+        untimedSeen = 0
         tap = Task.detached(priority: .utility) { [weak self] in
+            var told = false
             for await buffer in stream {
                 if Task.isCancelled { break }
-                Self.forward(buffer, item: item, to: server)
+                if !Self.forward(buffer, item: item, to: server), !told {
+                    told = true
+                    await self?.unlabelled(number)
+                }
             }
             guard !Task.isCancelled else { return }
             await self?.tapEnded(number)
@@ -239,6 +259,10 @@ final class RearSpeakerSession {
         if number == tapNumber { tap = nil }
     }
 
+    private func unlabelled(_ number: Int) {
+        if number == tapNumber, tap != nil { send(.audioUnlabelled) }
+    }
+
     private func stopTap() {
         guard let running = tap else { return }
         running.cancel()
@@ -246,10 +270,11 @@ final class RearSpeakerSession {
         core?.removeAudioTap()
     }
 
-    private nonisolated static func forward(_ tapped: AudioTapBuffer, item: UInt32, to server: RearSpeakerServer) {
+    /// False when the sound has no labelled rears: it arrives as the mono downmix.
+    private nonisolated static func forward(_ tapped: AudioTapBuffer, item: UInt32, to server: RearSpeakerServer) -> Bool {
+        guard tapped.channels == .rearsAndFront else { return false }
         let frames = Int(tapped.buffer.frameLength)
-        // A source without surrounds arrives as the mono downmix: nothing to send.
-        guard tapped.channels == .rearsAndFront, frames > 0, let planes = tapped.buffer.floatChannelData else { return }
+        guard frames > 0, let planes = tapped.buffer.floatChannelData else { return true }
         var samples = [Int16](repeating: 0, count: frames * 3)
         for c in 0..<3 {
             let plane = planes[c]
@@ -257,6 +282,7 @@ final class RearSpeakerSession {
         }
         server.sendAudio(RearSpeakerWire.audio(item: item, sourceTime: tapped.sourceTime,
                                                discontinuity: tapped.discontinuity, channels: 3, samples: samples))
+        return true
     }
 
     /// Where the player is at a known instant. The item's timebase is what AVPlayer
