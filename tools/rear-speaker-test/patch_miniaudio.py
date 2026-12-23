@@ -10,7 +10,7 @@ anchor = "    /* Try enabling hardware offloading. */\n"
 assert source.count(anchor) == 1
 source = source.replace(anchor, """    /* Glass rear-speaker test: no echo cancellation or noise suppression on the mic. */
     if (deviceType == ma_device_type_capture) {
-        hr = ma_IAudioClient_QueryInterface(pData->pAudioClient, &MA_IID_IAudioClient2, (void**)&pAudioClient2);
+        hr = ma_glass_want_raw ? ma_IAudioClient_QueryInterface(pData->pAudioClient, &MA_IID_IAudioClient2, (void**)&pAudioClient2) : E_NOTIMPL;
         if (SUCCEEDED(hr)) {
             ma_AudioClientProperties raw;
             MA_ZERO_OBJECT(&raw);
@@ -44,6 +44,6 @@ source = source.replace(anchor, """
 """)
 anchor = "#define MA_VERSION_MAJOR"
 assert source.count(anchor) == 1
-source = source.replace(anchor, "#define MA_GLASS_RAW_CAPTURE\nstatic int ma_glass_raw_capture = 0;\n"
+source = source.replace(anchor, "#define MA_GLASS_RAW_CAPTURE\nstatic int ma_glass_raw_capture = 0, ma_glass_want_raw = 1;\n"
                         "static unsigned long long ma_glass_captured = 0, ma_glass_stamp_frame = 0, ma_glass_stamp_time = 0;\n" + anchor)
 open(sys.argv[2], "w", encoding="utf-8").write(source)

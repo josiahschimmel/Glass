@@ -11,7 +11,7 @@ OUT="$(cd "$OUT" && pwd)"
 MINIAUDIO=1.73
 MINIAUDIO_SHA=6b376c7fbb1352ba1e0e432ab66069b335ea9405e45cb6c30b97ef0f3c9c3e0e
 
-if [ ! -f "$OUT/miniaudio.h" ]; then
+if [ ! -f "$OUT/miniaudio.h" ] || [ "$HERE/patch_miniaudio.py" -nt "$OUT/miniaudio.h" ]; then
   T="$(mktemp -d)"
   pip download --quiet --no-deps --no-binary :all: -d "$T" "miniaudio==$MINIAUDIO"
   tar -xzf "$T/miniaudio-$MINIAUDIO.tar.gz" -C "$T" "miniaudio-$MINIAUDIO/miniaudio/miniaudio.h"

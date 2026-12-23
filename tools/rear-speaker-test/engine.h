@@ -342,6 +342,10 @@ public:
         room_ = measure::Fingerprint();
     }
 
+    // When each side last called, 0 for not since it was opened.
+    double outHeard() { std::lock_guard<std::mutex> l(mu_); return outHeard_; }
+    double micHeard() { std::lock_guard<std::mutex> l(mu_); return micHeard_; }
+
     // ---- From the page ----------------------------------------------------
 
     void calibrate(double now) {

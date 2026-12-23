@@ -106,6 +106,16 @@ static void setTimeout(Socket s, int millis) {
 #endif
 }
 
+// Something to read, or an end to find out about, within that time. A receive that
+// times out would do as well, but Windows doesn't promise the connection survives one.
+static bool readable(Socket s, int millis) {
+    fd_set r;
+    FD_ZERO(&r);
+    FD_SET(s, &r);
+    timeval t{millis / 1000, (millis % 1000) * 1000};
+    return select(int(s) + 1, &r, nullptr, nullptr, &t) != 0;
+}
+
 // Gives up early when `go` turns false.
 static Socket dial(const std::string& ip, uint16_t port, int millis, const std::function<bool()>& go) {
     sockaddr_in a{};
@@ -273,7 +283,6 @@ private:
         std::thread clock([&] { pings(port, link, up); });
         phase_ = Phase::Up;
         std::vector<uint8_t> buf(1 << 16);
-        setTimeout(s, 500);
         while (wanted_ && up) {
             wire::Message m;
             while (r.next(m)) {
@@ -286,19 +295,11 @@ private:
                 else if (wire::parse(m, e)) engine.onEvent(link, e, now);
             }
             if (r.bad) break;
+            // Between films Glass says nothing, so silence isn't a loss. The clock
+            // connection, always busy, is what notices one.
+            if (!readable(s, 500)) continue;
             long n = receive(s, buf.data(), buf.size());
-            if (n == 0) break;
-            if (n < 0) {
-#ifdef _WIN32
-                bool waiting = WSAGetLastError() == WSAETIMEDOUT;
-#else
-                bool waiting = errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
-#endif
-                // Between films Glass says nothing, so silence isn't a loss. The
-                // clock connection, always busy, is what notices one.
-                if (!waiting) break;
-                continue;
-            }
+            if (n <= 0) break;
             r.append(buf.data(), size_t(n));
         }
         // The engine first: the rears stop now, not when the other thread is done.
@@ -351,16 +352,22 @@ static Link link_;
 
 // ---- The sound card ------------------------------------------------------------
 
+// Goes up each time the speakers are opened. Speakers that were pulled out don't
+// always say that they stopped, so this is how their clock is known to be old.
+static std::atomic<int> speakersOpened{0};
+
 #ifdef _WIN32
 // Which frame the speakers are at, from Windows. Asked for, used and released on
 // the sound thread, as WASAPI wants.
 static IAudioClock* speakerClock = nullptr;
-static bool speakerClockAsked = false;
+static int speakerClockOf = 0;
 
 static Stamp speakerStamp(ma_device* d) {
     static const IID clockID = {0xCD63314F, 0x3FBA, 0x4A1B, {0x81, 0x2C, 0xEF, 0x96, 0x35, 0x87, 0x28, 0xE7}};
-    if (!speakerClockAsked && d->pContext->backend == ma_backend_wasapi && d->wasapi.pAudioClientPlayback) {
-        speakerClockAsked = true;
+    int opened = speakersOpened;
+    if (speakerClockOf != opened && d->pContext->backend == ma_backend_wasapi && d->wasapi.pAudioClientPlayback) {
+        speakerClockOf = opened;
+        speakerClock = nullptr;  // one still here lost its thread without a word, and no other may release it
         auto client = static_cast<IAudioClient*>(d->wasapi.pAudioClientPlayback);
         if (FAILED(client->GetService(clockID, reinterpret_cast<void**>(&speakerClock)))) speakerClock = nullptr;
     }
@@ -379,7 +386,7 @@ static void onChange(const ma_device_notification* n) {
     if (n->type != ma_device_notification_type_stopped || n->pDevice->type != ma_device_type_playback) return;
     if (speakerClock) speakerClock->Release();
     speakerClock = nullptr;
-    speakerClockAsked = false;
+    speakerClockOf = 0;
 }
 #else
 static Stamp speakerStamp(ma_device*) { return {}; }
@@ -415,17 +422,23 @@ public:
         openIn();
     }
 
-    // Keeps what is in use if it is still there, else takes the default.
+    // Open, but nothing heard from it for two seconds.
+    bool outDead(double now) const { return playing_ && now - std::max(outOpened_, engine.outHeard()) > 2; }
+    bool inDead(double now) const { return recording_ && now - std::max(inOpened_, engine.micHeard()) > 2; }
+
+    // Keeps what is in use if it is still there and working, else opens it again or
+    // takes the default.
     void refresh() {
         std::lock_guard<std::mutex> l(mu);
         if (!ready_) return;
+        double now = nowSeconds();
         std::string o = out >= 0 ? outs[size_t(out)] : "", i = in >= 0 ? ins[size_t(in)] : "";
         list();
         int no = find(outs, o), ni = find(ins, i);
-        if (no >= 0 && playing_) out = no;
-        else openOut();
-        if (ni >= 0 && recording_) in = ni;
-        else openIn();
+        if (no >= 0) out = no;
+        if (no < 0 || !playing_ || outDead(now)) openOut();
+        if (ni >= 0) in = ni;
+        if (ni < 0 || !recording_ || inDead(now)) openIn();
     }
 
     void chooseOut(int n) {
@@ -456,6 +469,7 @@ private:
     ma_device play_{}, rec_{};
     std::vector<ma_device_id> outIDs_, inIDs_;
     bool ready_ = false, playing_ = false, recording_ = false;
+    double outOpened_ = 0, inOpened_ = 0;
 
     static int find(const std::vector<std::string>& v, const std::string& n) {
         for (size_t i = 0; i < v.size(); i++)
@@ -514,7 +528,9 @@ private:
         c.playback.channels = 2;
         c.dataCallback = onPlay;
         c.notificationCallback = onChange;
+        speakersOpened++;
         playing_ = open(c, play_);
+        outOpened_ = nowSeconds();
         outError = playing_ ? "" : "Those speakers wouldn't open. Another program may be using them.";
     }
 
@@ -532,6 +548,16 @@ private:
         c.capture.channels = 1;
         c.dataCallback = onRecord;
         recording_ = open(c, rec_);
+#ifdef MA_GLASS_RAW_CAPTURE
+        if (!recording_) {
+            // A driver can agree to raw sound and then not open with it. Processed
+            // sound is worse, but not as bad as none; the report says which it was.
+            ma_glass_want_raw = 0;
+            recording_ = open(c, rec_);
+            ma_glass_want_raw = 1;
+        }
+#endif
+        inOpened_ = nowSeconds();
         inError = recording_ ? "" : "The microphone wouldn't open. In Windows Settings, Privacy & security, Microphone, let desktop apps use it.";
     }
 };
@@ -640,8 +666,10 @@ static std::string stateJson() {
         if (s.pathBroken && !s.recheckSpeakers)
             alert = "The rears are off and new measurements don't count: " + s.pathWhy + ". Close other programs, pause the film, then play the test chirps again.";
         else if (s.pathSuspect && s.haveTrip && s.mode == Mode::Listening) alert = "The laptop's own sound delay just moved. The rears are off for a moment to see if it comes back.";
-        if (s.micStalled) alert = "The microphone has stopped sending sound, so nothing can be measured. Press Find new devices, or pick the mic again.";
-        if (s.micSilent) alert = "The microphone is completely silent. Check the laptop's mic mute key and Windows Settings, Privacy & security, Microphone.";
+        double now = nowSeconds();
+        if (sound.outDead(now)) alert = "The speakers have stopped taking sound. Press Find new devices, then play the test chirps again.";
+        if (sound.inDead(now)) alert = "The microphone has stopped sending sound, so nothing can be measured. Press Find new devices, then play the test chirps again.";
+        else if (s.micSilent) alert = "The microphone is completely silent. Check the laptop's mic mute key and Windows Settings, Privacy & security, Microphone.";
         if (!sound.outError.empty()) alert = sound.outError;
         if (!sound.inError.empty()) alert = sound.inError;
     }
@@ -663,7 +691,13 @@ static std::string report() {
     auto s = engine.state(nowSeconds());
     char date[40];
     time_t t = time(nullptr);
-    strftime(date, sizeof date, "%Y-%m-%d %H:%M", localtime(&t));
+    tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &t);
+#else
+    localtime_r(&t, &local);
+#endif
+    strftime(date, sizeof date, "%Y-%m-%d %H:%M", &local);
     Spread d = spreadOf(s.rows);
     std::string o = "Glass rear speaker test, laptop program version " + std::string(kVersionText) + "\r\n" + date + "\r\n\r\n";
     o += "DOES THE DELAY HOLD STILL? " + s.verdict.text + "\r\n\r\n";
