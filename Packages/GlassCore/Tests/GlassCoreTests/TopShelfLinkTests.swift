@@ -6,7 +6,7 @@ final class TopShelfLinkTests: XCTestCase {
         let link = TopShelfLink(type: "series", metaID: "tt123", videoID: "tt123:1:3",
                                 season: 1, episode: 3, title: "A Show", episodeTitle: "Third")
         let url = try XCTUnwrap(URL(string: link.playURL))
-        XCTAssertEqual(url.scheme, "glass")
+        XCTAssertEqual(url.scheme, "glass2")
         XCTAssertEqual(url.host, "play")
         let parsed = try XCTUnwrap(TopShelfLink(url: url, bundleID: "resigned.app"))
         XCTAssertEqual(parsed, link)
