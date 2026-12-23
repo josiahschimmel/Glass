@@ -40,15 +40,18 @@ struct Line {
     }
 };
 
-// Apple TV clock from ping round trips. Only the fastest trip of each second
-// counts, and slower ones count for less: a trip can only be delayed, never
-// hurried, so the fastest have the least room for error.
+// Apple TV clock from pings. A message can be held up on its way, never hurried,
+// so whichever got through quickest says the most. The way there and the way back
+// are looked at apart: what the clocks differ by makes one look longer and the
+// other shorter by the same, and it takes far less luck for each to be quick once
+// than for one ping to be quick both ways. Half the difference is the answer, if
+// the quickest way there takes as long as the quickest way back.
 class ClockSync {
 public:
     void add(double t0, double t1, double t2, double t3) {
-        double rtt = (t3 - t0) - (t2 - t1);
+        double there = t1 - t0, back = t3 - t2, rtt = there + back;
         if (!(rtt >= 0) || rtt > 2) return;
-        double x = (t0 + t3) / 2, off = ((t1 - t0) + (t2 - t3)) / 2;
+        double x = (t0 + t3) / 2, off = (there - back) / 2;
         if (!best_.empty() && std::fabs(off - line_.at(x)) > rtt / 2 + minRtt_ / 2 + 0.01) {
             // The Apple TV restarted, or its clock was replaced.
             if (++odd_ < 8) return;
@@ -60,15 +63,18 @@ public:
             resets++;
         }
         odd_ = 0;
-        if (best_.empty() || x - best_.back().start >= 1) best_.push_back({x, x, off, rtt});
-        else if (rtt < best_.back().rtt) best_.back() = {best_.back().start, x, off, rtt};
+        if (best_.empty() || x - best_.back().start >= 1) best_.push_back({x, t0, there, t3, back, rtt});
+        else {
+            auto& b = best_.back();
+            if (there < b.there) { b.there = there; b.atThere = t0; }
+            if (back < b.back) { b.back = back; b.atBack = t3; }
+            b.rtt = std::min(b.rtt, rtt);
+        }
         while (best_.size() > 90) best_.pop_front();
         samples_++;
         minRtt_ = 1e9;
         for (auto& s : best_) minRtt_ = std::min(minRtt_, s.rtt);
-        std::vector<Line::Point> pts;
-        for (auto& s : best_) pts.push_back({s.x, s.offset, 0.0002 + (s.rtt - minRtt_)});
-        line_ = Line::fit(pts, 60e-6);
+        fit();
     }
 
     bool ready() const { return samples_ >= 20; }
@@ -79,19 +85,46 @@ public:
         return t;
     }
     // Half the fastest round trip. A good guess at the match, not a guarantee:
-    // it knows nothing of the line fitted through the trips or of how old they are.
+    // nothing shows whether the way there takes as long as the way back.
     double tripError() const { return best_.empty() ? 0 : minRtt_ / 2; }
     double ppm() const { return line_.b * 1e6; }
     void clear() { *this = ClockSync(); }
     int resets = 0;
 
 private:
-    struct Best { double start, x, offset, rtt; };
+    struct Best { double start, atThere, there, atBack, back, rtt; };  // the quickest each way in one second
     std::deque<Best> best_;
     Line line_;
     double minRtt_ = 0;
     int odd_ = 0;
     long samples_ = 0;
+
+    // One straight line for the difference, with every trip there above it and every
+    // trip back, turned over, below it, and as much room between them as they allow:
+    // that is the drift between the clocks that explains the trips best. Held near
+    // none until there is enough to go by.
+    void fit() {
+        double x0 = best_.back().start, a = 0;
+        auto room = [&](double drift) {
+            double there = 1e18, back = 1e18;
+            for (auto& s : best_) {
+                there = std::min(there, s.there - drift * (s.atThere - x0));
+                back = std::min(back, s.back + drift * (s.atBack - x0));
+            }
+            a = (there - back) / 2;
+            return there + back - 0.0001 * (drift / 60e-6) * (drift / 60e-6);
+        };
+        double lo = -500e-6, hi = 500e-6;
+        for (int i = 0; i < 40; i++) {
+            double l = lo + (hi - lo) / 3, h = hi - (hi - lo) / 3;
+            if (room(l) < room(h)) lo = l;
+            else hi = h;
+        }
+        line_.b = (lo + hi) / 2;
+        room(line_.b);
+        line_.x0 = x0;
+        line_.a = a;
+    }
 };
 
 // When an audio device's frame n is due, learned from when its callbacks come.
