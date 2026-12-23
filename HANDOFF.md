@@ -1,18 +1,48 @@
 # Glass v1 handoff
 
-## Rear speaker test (experimental, off by default)
+## Glass 2.0 (this branch only)
 
-`claude/rear-speaker-test` from `codex/v0.21-p0-p1-fixes` at `9c08145`. Owner-approved on this branch only, though it touches the Atmos path and the engine pin. Not stacked on #44 or #45. **The Swift is not compiled**, and nothing has run on an Apple TV, an Arc or Windows. Do not merge.
+`claude/rear-speaker-test` builds a separate app, **Glass 2.0**, installed beside the current Glass. `main` and every other branch still build `com.josiahschimmel.glass`.
+
+- App `com.josiahschimmel.glass2`, Top Shelf `com.josiahschimmel.glass2.topshelf`, both named "Glass 2.0", in `project.yml`, every configuration of `Glass.xcodeproj` and the two Info.plists. Version stays 0.21 (21).
+- `scripts/make-ipa.sh`: `DIST_ID` is the new id, and packaging stops with an error if an app or extension in either IPA carries anything else. It prints the ids and names read back from the IPA. Codemagic and GitHub only call this script.
+- **Links**: Glass 2.0 registers `glass2://` and its own id, not `glass`, `stremio` or `orivio`. With two apps claiming `glass://`, the current Glass's Top Shelf links could have opened the wrong one.
+- **Shared storage**: nothing collides. The Top Shelf file is the only thing in the app group and is named after the app id (`topshelf-<id>.json`). Settings, sign-ins and caches are in each app's own container, so Glass 2.0 starts empty. An unsigned IPA carries no entitlements; whether there is a group at all is up to the sideloader.
+- **Ports are per device**: with the current Glass playing in the background, the disk cache (8097) or log server (8123) of one app could be answered by the other. Close the current Glass before testing.
+- Icon and Top Shelf art: the glass mark with a "2.0" badge (`scripts/badge-icons.py`).
+
+## Rear speaker test (Stage 2, experimental, off by default)
+
+`claude/rear-speaker-test` from `codex/v0.21-p0-p1-fixes` at `9c08145`, draft PR #46. Owner-approved on this branch only, though it touches the Atmos path and the engine pin. Not stacked on #44 or #45. Do not merge. Codemagic built `818b4a6` and passed 276 GlassCore tests; nothing has run on an Apple TV, an Arc or Windows yet.
 
 Question it answers: how late is the Sonos Arc, and does that stay the same after pauses, skips and film changes? Target: other rear speakers within about 10 ms of it.
 
-- **Engine** (`480df4e`): `scripts/fetch-patched-engine.sh` clones AetherEngine 7.83.1, checks `83ca751` and applies `Packages/GlassPlayback/Patches/aetherengine-7.83.1-rears-tap.patch` in the git-ignored `Vendor/AetherEngine`; `GlassPlayback` points there with the same traits, and `make-ipa.sh` runs the script. The patch adds `installAudioTap(channels: .rearsAndFront)`: the rear pair (surrounds of 5.1.2, backs of 7.1.4, by label) and a third of L+R+C, stamped with true source time. Mono taps are unchanged.
-- **Glass** (`3dc83f3`, `3e669e4`): Settings → Subtitles & Audio → Rear speaker test. On: a LAN server on 8777 (8778, 8779), a six-digit code, one laptop at a time. `OrivioTV/Player/Engine/RearSpeakerTest.swift` sends the sound, ten clock readings a second and events; no titles or links. Off: no listener, tap or timer. Messages and rules are in GlassCore (`RearSpeakerWire`, `RearSpeakerPolicy`).
-- **Atmos layout**, a separate setting: 5.1.2 (default, `.render(.l512)`) or 7.1.4 (`.l714`). The badge accepts both.
-- **Laptop** (`e9004e3`): `tools/rear-speaker-test` (README there). Built for Windows with `build.sh`; the .exe is not committed.
+- **Engine**: `scripts/fetch-patched-engine.sh` clones AetherEngine 7.83.1, checks `83ca751` and applies `Packages/GlassPlayback/Patches/aetherengine-7.83.1-rears-tap.patch` in the git-ignored `Vendor/AetherEngine`; `GlassPlayback` points there with the same traits, and `make-ipa.sh` runs the script. Run it before opening a fresh checkout in Xcode. The patch adds `installAudioTap(channels: .rearsAndFront)`: the rear pair (surrounds of 5.1.2, backs of 7.1.4, by label) and a third of L+R+C, stamped with true source time. Mono taps are unchanged. Tests: Codemagic workflow `glass-engine-tap-tests`.
+- **Glass**: Settings → Subtitles & Audio → Rear speaker test. On: a LAN server on 8777 (8778, 8779), a six-digit code, one laptop at a time. `OrivioTV/Player/Engine/RearSpeakerTest.swift` sends the sound, ten clock readings a second and events; no titles or links. Off: no listener, tap or timer, and the bed is 5.1.2. Messages and rules are in GlassCore (`RearSpeakerWire`, `RearSpeakerPolicy`).
+- **Atmos layout** (7.1.4, `.l714`) exists only while the test is on; turning the test off clears it.
+- **Laptop**: `tools/rear-speaker-test` (README there, steps in `HOW-TO.txt`). Built for Windows with `build.sh`; the .exe is not committed.
 - **Why the clock message carries `axisShift`**: after a skip AVPlayer can place a segment a frame or more off its advertised start, and the engine corrects its axis map when it measures that. Such a correction would look like the Arc moving, so the report shows both and marks a change that matches.
-- **Known gap**: on a file whose cues don't match its keyframes, a resume or skip can leave the first seconds of rears unsent (the tap picks sound by written time). It recovers by itself.
-- **Not done**: taking the rears out of the Arc's own feed, boosting surrounds or heights, rear heights, DD+ Atmos, volume following.
+- **Phone check**: a phone beside the laptop at the main seat records a minute while the rears play the front's sound 110 ms late, then 70 ms early. `phone_check.py` reads the error off the two gaps, without the laptop's clocks or measurements. Ordinary film sound was too weak a match to prove anything.
+
+Fixed after Codex's review of `818b4a6`:
+
+1. **Stop** clears the timeline and the buffered sound at once, with a 5 ms fade. Nothing plays until a new film.
+2. **Track change**: every film and every audio track has its own number, only going up. The laptop drops sound, readings and events from an older one, drops what is buffered when Glass reports no TrueHD Atmos, and plays only after Glass reports it again. Glass forgets the old bed at once on a track change and ignores reports for 1.5 s. The discontinuity flag now replaces what was held from that point on.
+3. **Clock reset**: the sync is not ready again until it has 20 fresh readings, and the delay is measured again.
+4. **Unknown segment time**: the segment is skipped and counted in the report, never stamped with `playlistShiftSeconds`.
+5. **Unlabelled channels** are refused, and the page says so. `AudioTapRearsRoundTripTests` sends 5.1.2 and 7.1.4 beds with a different level per channel through the real muxer, demuxer and tap.
+6. **Off restores 5.1.2.**
+
+Codex's points not acted on yet: a consistent snapshot of player time, axis and rate (4C); the up-to-9 s mute while re-measuring, fine for a test but not for a final player; a two-hour run. On a file whose cues don't match its keyframes, a resume or skip can still leave the first seconds of rears unsent.
+
+### Stage 3 (not started; only after the home test)
+
+Four outside channels from a 7.1.4 render: `rearLeft`, `rearRight`, `topRearLeft`, `topRearRight`. HDMI keeps the other eight.
+
+- **Copy first, then mute.** The Stage 2 tap reads finished HLS segments. If the four channels are zeroed before those are written, the tap hears silence. So split in the renderer, around `SpatialAudioBridge.encodePending()`, after the gain stages and before `sink.submit()`: copy the four planes into buffers of our own on a bounded queue, then zero them in the buffer bound for HDMI. Keep no pointer into the engine's planes.
+- Work out the time stamps again at that point; the segment tap's don't carry over.
+- Mute nothing unless the receiver is connected, in sync and ready. About 10 s of sound is already encoded ahead when a receiver drops, so plan for getting those channels back. A lost receiver must never leave the film without them.
+- Try both: 7.1.4 with four silent channels, and the eight remapped into a smaller layout. Listen to what the Arc plays; the Atmos badge proves nothing.
 
 ## 0.21 (21) on codex/v0.21-p0-p1-fixes — `09712b4`
 
