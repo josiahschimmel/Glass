@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """phone_check.py against made-up recordings where the answer is known.
 build.sh runs it, along with one recording from the full simulation in tests.cpp."""
+import re
+
 import numpy as np
 
-from phone_check import EACH, RATE, analyse
+from phone_check import EACH, RATE, analyse, receiver
 
 BEFORE, AFTER = 8, 8  # seconds of film around the check
 
@@ -51,7 +53,7 @@ def check(name, sound, code, first=None, second=None, says=()):
     got, lines, halves = analyse(sound)
     text = "\n".join(lines)
     wrong = []
-    if got != code:
+    if got != code and not (isinstance(code, tuple) and got in code):
         wrong.append(f"code {got}, not {code}")
     for want, half in zip((first, second), halves):
         if want is not None and abs(half.error - want) > 0.5:
@@ -59,6 +61,10 @@ def check(name, sound, code, first=None, second=None, says=()):
     if first is not None and len(halves) < 2:
         wrong.append("halves missing")
     wrong += [f"doesn't say {s!r}" for s in says if s not in text]
+    if got == 1 and re.search(r"half: |\+\d|43", text):
+        wrong.append("gives numbers with nothing behind them")
+    if got == 2 and not text.startswith("NOT AN ANSWER"):
+        wrong.append("numbers not marked as no answer")
     if got != 0 and "In normal listening" in text:
         wrong.append("gives an answer it shouldn't")
     print(f"  {'FAIL' if wrong else 'ok'}  {name}")
@@ -82,6 +88,15 @@ check("18 ms early", room(-18, -18), 2, -18, -18, ["POSSIBLY A ROOM ECHO"])
 check("second half missing", room(5, None), 1, says=["INCONCLUSIVE"])
 check("first half missing", room(None, 5), 1, says=["INCONCLUSIVE"])
 check("rears stop 10 s into the second half", room(5, lambda s: 5 if s < 10 else None), 1, says=["INCONCLUSIVE"])
+# What long overlapping windows let through: ten seconds of thirty gone or elsewhere.
+gone = lambda e: lambda s: e if s < 20 else None
+moved = lambda e: lambda s: e if s < 20 else e + 28
+check("last 10 s of the second half silent", room(6, gone(6)), 2, 6, 6, ["end of the second half doesn't show", "end MISSING"])
+check("last 10 s of the first half silent", room(gone(6), 6), 2, 6, 6, ["end of the first half doesn't show"])
+check("last 10 s of the second half 28 ms off", room(6, moved(6)), 2, 6, 6, ["somewhere else, about 28 ms"])
+check("last 10 s of the first half 28 ms off", room(moved(6), 6), 2, 6, 6, ["somewhere else, about 28 ms"])
+check("middle 10 s of the second half silent", room(-4, lambda s: None if 10 <= s < 20 else -4), (1, 2), says=[])
+check("5 s of the first half 28 ms off", room(lambda s: 33 if 10 <= s < 15 else 5, 5), 2, 5, 5, ["from 10 to 15 s of the first half"])
 check("rears wander 12 ms in the first half", room(lambda s: -6 + 0.4 * s, 0), 1, says=["INCONCLUSIVE"])
 check("rears too faint", room(5, 5, rears=0.004), 1, says=["INCONCLUSIVE"])
 for i in range(6):
@@ -89,5 +104,11 @@ for i in range(6):
 check("no check, a strong echo at 90 ms", room(0, 0, check=False, echoes=((90, 0.6),)), 1, says=["INCONCLUSIVE", "POSSIBLY A ROOM ECHO"])
 check("too short", room(0, 0)[: 40 * RATE], 1, says=["too short"])
 check("silence", np.zeros(76 * RATE), 1, says=["INCONCLUSIVE"])
+for name, text, want in (("finished", "ARE THE REARS IN TIME? Phone check finished: 60 seconds without a break, with the slider at 0 ms.", True),
+                         ("cancelled", "Phone check STOPPED EARLY: the laptop's sound skipped.", False),
+                         ("not done", "Phone check: not done.", False), ("no line", "", False)):
+    ok = receiver(text)[0] == want
+    failures += not ok
+    print(f"  {'ok' if ok else 'FAIL'}  report says {name}")
 print(f"{failures} FAILED" if failures else "all passed")
 raise SystemExit(1 if failures else 0)
