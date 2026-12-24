@@ -1,5 +1,35 @@
 # Glass v1 handoff
 
+## 0.22 (22) on `codex/glass-7.85.0-updates`
+
+[Draft PR #47](https://github.com/josiahschimmel/Glass/pull/47) is stacked on #43 at `9c08145`. Josiah will start the builds and approve any merge. The app IDs and rear-speaker work are unchanged. Disk cache changes from #44 and #45 are outside this PR.
+
+### Changes by commit
+
+Player files are under `OrivioTV/Player`. Each GlassCore type below has a matching test file under `Packages/GlassCore/Tests/GlassCoreTests`.
+
+| Commit | Files | Change |
+| --- | --- | --- |
+| `4cbbfcb` | `Packages/GlassPlayback/Package.swift`, `AGENTS.md`, `HANDOFF.md`, `project.yml`, `Glass.xcodeproj/project.pbxproj`, `codemagic.yaml` | Pin AetherEngine 7.85.0 at `7e0235f`, keep TrueHDObjectAudio and DolbyVisionFelCurves, bump both versions and export the resolved dependencies. |
+| `d72e504` | `PlayerViewModel.swift`, `PictureInPicture.swift`, `Engine/PlaybackEngine.swift`, `Engine/AetherPlaybackEngine.swift`, `ForegroundRestore.swift`, `ForegroundRestoreTests.swift` | Restore paused, retain a pending Play, reopen once on throw and propagate PiP. Play immediately after the long-pause rewind. |
+| `c7f69b6` | `PlayerViewModel.swift`, both engine files, `PlaybackPosition.swift`, `PlaybackPositionTests.swift` | Keep watched time for progress, credits and scrobbling. Use the requested target for failover. |
+| `486f8ce` | `PlayerViewModel.swift`, both engine files, `SeekTracker.swift`, `SeekTrackerTests.swift` | Match seek IDs through deferred replay, rejection, supersession and late landing. |
+| `d6ed5fb` | `Engine/AetherPlaybackEngine.swift` | Set subtitle advance to zero to avoid the second forward read. |
+| `1247746` | `PlayerViewModel.swift`, `Engine/AetherPlaybackEngine.swift` | Apply saved Audio Sync before loading. |
+| `f1e034f` | `Engine/AetherPlaybackEngine.swift` | Skip container attachments. |
+| `16d2117` | `PlayerViewModel.swift`, both engine files, `SeekTracker.swift`, `SeekTrackerTests.swift` | After a stalled seek, accept two seconds of steady playback elsewhere. After 30 idle seconds, fail over at the wanted position. Pause, network loss, buffering and active recovery hold the timeout. |
+| `36df4d7` | `PlayerViewModel.swift` | Give an early seek another 25 seconds for the first frame. The stalled seek has its own deadline. |
+| `b58c1b7` | `PlayerViewModel.swift` | Restamp cache clocks on both notifications and start foreground restore on didBecomeActive. |
+| `0372790` | `PlayerViewModel.swift` | Show the spinner while restoring, including when Play is pending. |
+
+### Open checks
+
+- [ ] Builds and GlassCore tests are pending Josiah. Run Codemagic `glass-ipa` and `glass-tests` at the engine checkpoint `4cbbfcb` and at the updated PR head. Only the IPA build compiles the app.
+- [ ] The `Package.resolved` commit is pending. Check AetherEngine and FFmpegBuild revisions in the Xcode-generated `$GLASS_BUILD_RESULTS/Package.resolved` before committing it at `Glass.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. The checked-in file is stale.
+- [ ] On Apple TV, test an early skip spanning the first-frame deadline. Check a late landing, playback resuming elsewhere, an idle dead source reopening at the skip target, and holds during pause, network loss and buffering.
+- [ ] With hybrid cache on and off, try a Dolby Vision Atmos film, resume, long pause, repeated skips both ways, audio switching, Home and sleep while playing and paused, Play during restore and PiP through a source change.
+- [ ] Check forced English PGS, a skip into an active line and −5 s subtitle timing. Start a film at 0:00 with negative Audio Sync and listen for the known missing first sound.
+
 ## 0.21 (21) on codex/v0.21-p0-p1-fixes — `09712b4`
 
 - `.github/workflows/build-tvos-ipa.yml`, `project.yml`, `Glass.xcodeproj/project.pbxproj` — Trakt injection and release versions.
