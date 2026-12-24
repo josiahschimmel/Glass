@@ -122,6 +122,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
     var currentTime: Double { core?.currentTime ?? 0 }
     var duration: Double { core?.duration ?? 0 }
     var bufferedTime: Double { core?.bufferedPosition ?? 0 }
+    var isSeeking: Bool { core?.isSeeking == true }
     var isPlaying: Bool { core?.state == .playing }
     var isReady: Bool { ready }
     var naturalSize: CGSize {

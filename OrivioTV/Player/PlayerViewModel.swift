@@ -62,10 +62,11 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var firstFrameShown = false
     /// Published through `clock`, not on the model.
     let clock = PlayerClock()
-    private(set) var currentTime: Double = 0 {
+    var currentTime: Double { playback.watched }
+    private var playback = PlaybackPosition() {
         didSet {
-            if clock.currentTime != currentTime { clock.currentTime = currentTime }
-            refreshSkipIntroShown()
+            if clock.currentTime != playback.wanted { clock.currentTime = playback.wanted }
+            if oldValue.watched != playback.watched { refreshSkipIntroShown() }
         }
     }
     @Published private(set) var duration: Double = 0
@@ -174,8 +175,6 @@ final class PlayerViewModel: ObservableObject {
     private var keptEngineAudio = false
     private var triedLinks: Set<String> = []
     private var sessionStart: Date = Date()
-    private var sessionFloor: Double = 0
-    private var pendingResume: Double?
     private var lastProgressSave = Date.distantPast
     private var lastTransientSave = Date()
     var autoAdvanceCount = 0
@@ -250,8 +249,7 @@ final class PlayerViewModel: ObservableObject {
         allEntries = request.allEntries
         settings = AppStores.shared.player
         zoom = AppStores.shared.player.value.videoScaling
-        pendingResume = request.resumePosition
-        sessionFloor = request.resumePosition ?? 0
+        playback = PlaybackPosition(resume: request.resumePosition ?? 0)
         if request.shuffle { shuffleOrder = Self.makeShuffle(meta: request.meta, current: request.video) }
         subtitles.delay = AppStores.shared.player.value.subtitleDelay
         let mem = PlaybackMemory.get(titleKey)
@@ -268,7 +266,7 @@ final class PlayerViewModel: ObservableObject {
     var titleKey: String { video?.id ?? meta.id }
     /// Sources shorter than 180 s are add-on notice clips ("link expired" videos).
     var isNoticeClip: Bool { duration > 0 && duration < 180 }
-    var displayTime: Double { scrub?.target ?? (nudgeDelta.map { currentTime + $0 } ?? currentTime) }
+    var displayTime: Double { scrub?.target ?? (nudgeDelta.map { playback.wanted + $0 } ?? playback.wanted) }
 
     // MARK: - Lifecycle
 
@@ -276,8 +274,8 @@ final class PlayerViewModel: ObservableObject {
         guard isActive, !started else { return }
         started = true
         sessionStart = Date()
-        loadingStatus = (pendingResume ?? 0) > 1 ? "Resuming…" : "Loading…"
-        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: pendingResume ?? 0, trace: request.trace)
+        loadingStatus = playback.wanted > 1 ? "Resuming…" : "Loading…"
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: playback.wanted, trace: request.trace)
         startTick()
         computeNextEpisode()
         onNowPlayingChanged?(meta, video)
@@ -366,6 +364,7 @@ final class PlayerViewModel: ObservableObject {
         // still releases the display (`exit()` -> `releaseForExit()`).
         engine?.stop(resetDisplayCriteria: false)
         let e = AetherPlaybackEngine(isLive: false)
+        playback.reopen(at: startAt)
         e.pictureInPictureActive = pipActive
         returnedFromHome = false
         suspendedAt = nil
@@ -407,7 +406,7 @@ final class PlayerViewModel: ObservableObject {
             case .togglePlayPause:
                 self.togglePlayPause()
             case .skip(let seconds):
-                if seconds.isFinite { self.seek(to: self.currentTime + seconds) }
+                if seconds.isFinite { self.seek(to: self.playback.wanted + seconds) }
             case .changePosition(let target):
                 if target.isFinite { self.seek(to: target) }
             case .nextTrack, .previousTrack:
@@ -460,22 +459,23 @@ final class PlayerViewModel: ObservableObject {
     private func tick() {
         guard isActive, let e = engine else { return }
         let t = e.currentTime
-        if !restore.loading, !e.needsForegroundVideoRestore, abs(t - currentTime) > 0.05 { currentTime = t }
+        if firstFrameShown, !restore.loading, !e.needsForegroundVideoRestore, !e.isSeeking {
+            playback.observe(t, playing: e.isPlaying && !isPaused)
+        }
         let d = e.duration
         if d > 0, abs(d - duration) > 0.5 { duration = d }
         // P7: only a visible change. Publishing every 0.25 s re-ran the whole
         // PlayerScreen body and VideoHost all session, paused included.
         let buffered = e.bufferedTime
         if abs(buffered - bufferedTime) >= 1 { bufferedTime = buffered }
-        if !restore.loading, !e.needsForegroundVideoRestore, t > sessionFloor, firstFrameShown { sessionFloor = max(sessionFloor, min(t, duration)) }
         syncSubtitleTimer()
         // With a subtitle selected the 0.1 s clock ticks it; this one still
         // clears the cue after None.
         if subtitleTimer == nil { subtitles.tick(time: t) }
         if firstFrameShown { subtitles.autoPickIfNeeded(settings: settings.value) }
-        checkIntroAndCredits(t)
-        checkNextPrefetch(t)
-        checkUpNextTrigger(t)
+        checkIntroAndCredits(currentTime)
+        checkNextPrefetch(currentTime)
+        checkUpNextTrigger(currentTime)
         checkStall()
         if let s = scrub, !s.wheel, Date().timeIntervalSince(s.lastInput) > 6 { cancelScrub() }
         if cacheRoute == .proxy, !cacheDurationNoted, duration > 0 {
@@ -596,7 +596,7 @@ final class PlayerViewModel: ObservableObject {
     private func handleFailure(_ message: String) {
         guard isActive, !isSwitchingSource, !restore.loading else { return }
         saveProgress(transient: false)
-        let resumeAt = max(currentTime, sessionFloor, pendingResume ?? 0)
+        let resumeAt = playback.wanted
         decisions.log("engine", "AetherEngine", "failed: \(message)")
         failOverToNextLink(message, at: resumeAt)
     }
@@ -605,7 +605,7 @@ final class PlayerViewModel: ObservableObject {
     /// resolution, uncached last); the error card when none is left.
     func failOverToNextLink(_ message: String, at position: Double? = nil) {
         guard isActive, !isSwitchingSource else { return }
-        let resumeAt = position ?? max(currentTime, sessionFloor, pendingResume ?? 0)
+        let resumeAt = position ?? playback.wanted
         triedLinks.insert(entry.rejectionKey)
         guard triedLinks.count < 6 else { overlay = .error(message); return }
         if tryNextLink(message, at: resumeAt) { return }
@@ -655,7 +655,7 @@ final class PlayerViewModel: ObservableObject {
                       manual: Bool = true) {
         guard isActive else { return }
         cancelNextSearch()
-        let resumeAt = position ?? max(currentTime, 0)
+        let resumeAt = position ?? playback.wanted
         loadingStatus = label
         let trace = PlaybackTrace("source switch")
         transition { [self] token in
@@ -671,7 +671,6 @@ final class PlayerViewModel: ObservableObject {
                 entry = e
                 request.url = resolved.url
                 request.headers = resolved.headers
-                pendingResume = resumeAt
                 overlay = .none
                 sessionStart = Date()
                 openEngine(chooseEngine(), url: resolved.url, headers: resolved.headers, startAt: resumeAt, trace: trace)
@@ -709,7 +708,7 @@ final class PlayerViewModel: ObservableObject {
         isFinished = false
         triedLinks = []
         sessionStart = Date()
-        sessionFloor = 0
+        playback = PlaybackPosition()
         let mem = PlaybackMemory.get(titleKey)
         speed = mem.speed
         audioSync = mem.audioSync
@@ -717,8 +716,6 @@ final class PlayerViewModel: ObservableObject {
 
     /// Reopens the engine for the current request (episode advance keeps the display pin).
     func reopen(startAt: Double, trace: PlaybackTrace? = nil) {
-        pendingResume = startAt > 1 ? startAt : nil
-        sessionFloor = startAt
         loadingStatus = startAt > 1 ? "Resuming…" : "Loading…"
         openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: startAt, trace: trace)
     }
@@ -735,7 +732,7 @@ final class PlayerViewModel: ObservableObject {
         isPaused = false
         pausedAt = nil
         suspendedAt = nil
-        currentTime = 0
+        playback = PlaybackPosition()
         bufferedTime = 0
         sessionStart = Date()
         introDismissed = false
@@ -754,7 +751,7 @@ final class PlayerViewModel: ObservableObject {
             playNext(auto: false)
             return
         }
-        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: max(currentTime, sessionFloor))
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: playback.wanted)
     }
 
     // MARK: - Transport
@@ -785,7 +782,7 @@ final class PlayerViewModel: ObservableObject {
             suspendedAt = nil
             returnedFromHome = false
             seekPlayWatch?.cancel()
-            let position = max(currentTime, sessionFloor, pendingResume ?? 0)
+            let position = playback.wanted
             restoreTask = Task { [weak self, weak e] in
                 guard let e, !Task.isCancelled else { return }
                 do {
@@ -821,7 +818,7 @@ final class PlayerViewModel: ObservableObject {
         if reconnect, e.isReady {
             // Stale socket: reconnect-rewind (seek back 1 s with autoplay).
             decisions.log("resume", "reconnect-rewind", suspended ? "after suspension" : "after long idle")
-            seek(to: max(0, currentTime - 1), keepPaused: false)
+            seek(to: max(0, playback.wanted - 1), keepPaused: false)
         }
         e.play()
         scrobble("start")
@@ -838,7 +835,7 @@ final class PlayerViewModel: ObservableObject {
         let target = max(0, duration > 0 ? min(time, duration - 1) : time)
         nudgeTask?.cancel()
         nudgeDelta = nil
-        if target < currentTime { sessionFloor = min(sessionFloor, target) }
+        playback.seek(to: target)
         if let r = introRange, target < r.lowerBound { introDismissed = false }
         seekPlayWatch?.cancel()
         let revision = pauseRevision
@@ -850,16 +847,17 @@ final class PlayerViewModel: ObservableObject {
         let route = cacheRoute == .proxy ? "proxy" : "direct"
         let seekStarted = CFAbsoluteTimeGetCurrent()
         if cacheRoute == .proxy { MediaCacheServer.shared.noteSeek(id: seekID) }
-        e.seek(to: target) { [weak self, weak e] _ in
+        e.seek(to: target) { [weak self, weak e] success in
             let ms = Int((CFAbsoluteTimeGetCurrent() - seekStarted) * 1000)
             PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route)")
             guard let self, self.isActive, let e, self.engine === e else { return }
             guard self.seekCount == seekID else { return }
+            guard success else { self.playback.rejected(); return }
+            self.playback.landed(at: target)
             let stayPaused = self.pauseRevision == revision ? (keepPaused ?? self.isPaused) : self.isPaused
             if stayPaused { e.pause() }
             self.armSeekPlayWatch(for: e, expectPlaying: !stayPaused, from: target)
         }
-        currentTime = target
     }
 
     private func armSeekPlayWatch(for e: PlaybackEngine, expectPlaying: Bool, from: Double) {
@@ -884,7 +882,7 @@ final class PlayerViewModel: ObservableObject {
             let pending = nudgeDelta ?? 0
             nudgeTask?.cancel()
             nudgeDelta = nil
-            seek(to: currentTime + pending + amount)
+            seek(to: playback.wanted + pending + amount)
             if hud { flashQuickSeek(pending + amount) }
         case .accumulate(let amount):
             nudge(amount, debounce: SkipRun.window, hud: hud)
@@ -894,7 +892,7 @@ final class PlayerViewModel: ObservableObject {
     /// Skips accumulate: the first commits immediately when `immediate`, a run on a debounce.
     func nudge(_ seconds: Double, debounce: TimeInterval, immediate: Bool = false, hud: Bool) {
         if immediate, nudgeDelta == nil {
-            seek(to: currentTime + seconds)
+            seek(to: playback.wanted + seconds)
             if hud { flashQuickSeek(seconds) }
             return
         }
@@ -905,7 +903,7 @@ final class PlayerViewModel: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(debounce * 1_000_000_000))
             guard let self, self.isActive, !Task.isCancelled, let engine, self.engine === engine,
                   let d = self.nudgeDelta else { return }
-            let target = self.currentTime + d
+            let target = self.playback.wanted + d
             self.nudgeDelta = nil
             self.seek(to: target)
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -1025,7 +1023,7 @@ final class PlayerViewModel: ObservableObject {
         guard duration > 0 else { return }
         let paused = !isPaused
         if paused { engine?.pause() }
-        scrub = ScrubState(target: currentTime, pausedByScrub: paused)
+        scrub = ScrubState(target: playback.wanted, pausedByScrub: paused)
         hideTask?.cancel()
     }
 
@@ -1194,10 +1192,8 @@ final class PlayerViewModel: ObservableObject {
 
     func saveProgress(transient: Bool) {
         guard firstFrameShown, duration > 0, !isNoticeClip else { return }
-        var position = max(currentTime, pendingResume ?? 0, min(sessionFloor, duration))
-        guard position > 5 else { return }
-        // Into the end credits = finished: leaves Continue Watching and marks watched.
-        if let credits = creditsStart, position >= credits { position = duration }
+        guard currentTime > 5 else { return }
+        let position = playback.savedPosition(duration: duration, credits: creditsStart)
         var p = WatchProgress(id: titleKey, metaID: meta.id, type: meta.type, videoID: video?.id, season: video?.season,
                               episode: video?.episode, position: position, duration: duration, updatedAt: Date(),
                               name: meta.name, poster: meta.poster, background: meta.background, logo: meta.logo,
@@ -1467,7 +1463,6 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         // The cache's startup hold lifts 4 s after this.
         if cacheRoute == .proxy { MediaCacheServer.shared.noteFirstFrame(owner: cacheOwner) }
         loadingStatus = ""
-        pendingResume = nil
         if isPaused { e.pause() }
         if isNoticeClip { decisions.log("notice", "clip", "\(Int(duration)) s — no progress saved") }
         scrobble("start")

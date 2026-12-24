@@ -143,6 +143,7 @@ protocol PlaybackEngine: AnyObject {
     /// Seconds buffered ahead of the playhead (absolute time).
     var bufferedTime: Double { get }
     var isPlaying: Bool { get }
+    var isSeeking: Bool { get }
     var isReady: Bool { get }
     var naturalSize: CGSize { get }
     var chapters: [Chapter] { get }
