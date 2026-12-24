@@ -91,7 +91,7 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var audioBadge = AudioBadgeSchedule()
     @Published private var bufferingSpinner = false
     @Published private var stalledSeek = false
-    var showRebuffer: Bool { bufferingSpinner || stalledSeek }
+    var showRebuffer: Bool { bufferingSpinner || stalledSeek || restore.loading }
     @Published var loadingStatus = "Loading…"
     @Published private(set) var preparingProgress: Double?
     @Published var isSwitchingSource = false
@@ -187,7 +187,7 @@ final class PlayerViewModel: ObservableObject {
     private var pausedAt: Date?
     private var suspendedAt: Date?
     private var returnedFromHome = false
-    private var restore = ForegroundRestore()
+    @Published private var restore = ForegroundRestore()
     private var restoreTask: Task<Void, Never>?
     var upNextCancelled = false
     let transitions = PlaybackTransitions()
