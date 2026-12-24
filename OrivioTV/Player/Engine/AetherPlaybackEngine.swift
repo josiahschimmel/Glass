@@ -364,12 +364,51 @@ final class AetherPlaybackEngine: PlaybackEngine {
         core?.pause()
     }
 
-    func seek(to time: Double, completion: @escaping (Bool) -> Void) {
-        guard let core else { completion(false); return }
-        Task {
+    private var seekObservation: AnyCancellable?
+    private var seekReport: ((SeekTracker.Result) -> Void)?
+    private var seekRequest = 0
+    private var seekTracker = SeekTracker()
+
+    func seek(to time: Double, report: @escaping (SeekTracker.Result) -> Void) {
+        guard let core else { report(.rejected(noSession: true)); return }
+        seekObservation = nil
+        seekReport?(.superseded)
+        seekReport = report
+        seekRequest += 1
+        let request = seekRequest
+        Task { [weak self] in
+            guard let self, self.seekRequest == request else { return }
+            self.seekTracker = SeekTracker()
+            // Aether publishes synchronously on MainActor. Subscribe before
+            // issuing the request and preserve ordering, including rejections.
+            self.seekObservation = core.seekEvents.sink { [weak self] event in
+                guard let self, self.seekRequest == request else { return }
+                self.receiveSeek(event)
+            }
             await core.seek(to: time)
-            completion(true)
         }
+    }
+
+    private func receiveSeek(_ event: SeekEvent) {
+        guard event.origin == .programmatic || event.origin == .deferred else { return }
+        let outcome: SeekTracker.Result
+        switch event.outcome {
+        case .began:
+            seekTracker.began(id: event.id, deferred: event.origin == .deferred)
+            return
+        case .stalled: outcome = .stalled
+        case .landed(let time): outcome = .landed(time)
+        case .superseded: outcome = .superseded
+        case .rejected(let reason): outcome = .rejected(noSession: reason == .noActiveSession)
+        @unknown default: return
+        }
+        guard let result = seekTracker.receive(id: event.id, result: outcome) else { return }
+        let report = seekReport
+        if result != .stalled {
+            seekReport = nil
+            seekObservation = nil
+        }
+        report?(result)
     }
 
     func select(audio track: EngineTrack) {
@@ -409,6 +448,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
         loadTask = nil
         firstFrameFallback?.cancel()
         firstFrameFallback = nil
+        seekRequest += 1
+        seekObservation = nil
+        seekReport = nil
         bag.removeAll()
         core?.stop(resetDisplayCriteria: resetDisplayCriteria)
         registeredSecrets.forEach { EngineLog.unregisterSecret($0) }

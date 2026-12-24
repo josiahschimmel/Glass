@@ -89,7 +89,9 @@ final class PlayerViewModel: ObservableObject {
     }
     /// When the audio-format badge is on screen (held while paused, 15 s after).
     @Published private(set) var audioBadge = AudioBadgeSchedule()
-    @Published private(set) var showRebuffer = false
+    @Published private var bufferingSpinner = false
+    @Published private var stalledSeek = false
+    var showRebuffer: Bool { bufferingSpinner || stalledSeek }
     @Published var loadingStatus = "Loading…"
     @Published private(set) var preparingProgress: Double?
     @Published var isSwitchingSource = false
@@ -328,6 +330,8 @@ final class PlayerViewModel: ObservableObject {
         restoreTask?.cancel()
         restoreTask = nil
         restore.cancel()
+        stalledSeek = false
+        bufferingSpinner = false
         displayResyncTask?.cancel()
         displayResyncTask = nil
         cancelTransition()
@@ -473,9 +477,11 @@ final class PlayerViewModel: ObservableObject {
         // clears the cue after None.
         if subtitleTimer == nil { subtitles.tick(time: t) }
         if firstFrameShown { subtitles.autoPickIfNeeded(settings: settings.value) }
-        checkIntroAndCredits(currentTime)
-        checkNextPrefetch(currentTime)
-        checkUpNextTrigger(currentTime)
+        if !playback.seeking && !e.isSeeking {
+            checkIntroAndCredits(currentTime)
+            checkNextPrefetch(currentTime)
+            checkUpNextTrigger(currentTime)
+        }
         checkStall()
         if let s = scrub, !s.wheel, Date().timeIntervalSince(s.lastInput) > 6 { cancelScrub() }
         if cacheRoute == .proxy, !cacheDurationNoted, duration > 0 {
@@ -568,7 +574,7 @@ final class PlayerViewModel: ObservableObject {
         watchdog?.cancel()
         watchdog = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 25_000_000_000)
-            guard let self, self.isActive, !Task.isCancelled, !self.firstFrameShown, !self.isPaused else { return }
+            guard let self, self.isActive, !Task.isCancelled, !self.firstFrameShown, !self.isPaused, !self.playback.seeking else { return }
             self.decisions.log("watchdog", "first frame", "none 25 s after open")
             self.handleFailure("No picture after the stream opened.")
         }
@@ -576,7 +582,7 @@ final class PlayerViewModel: ObservableObject {
 
     /// Stall 20 s (re-arms after pause/failover). A paused viewer is not a stall.
     private func checkStall() {
-        guard firstFrameShown, !isPaused, engineState == .buffering else { stallSince = nil; return }
+        guard !playback.seeking, firstFrameShown, !isPaused, engineState == .buffering else { stallSince = nil; return }
         // No network path: the clock waits with it (20 s once it is back).
         guard NetworkPathWatch.shared.isSatisfied else {
             if stallSince != nil { decisions.log("watchdog", "stall", "network path down — waiting, not failing over") }
@@ -783,6 +789,9 @@ final class PlayerViewModel: ObservableObject {
             returnedFromHome = false
             seekPlayWatch?.cancel()
             let position = playback.wanted
+            seekCount += 1
+            stalledSeek = false
+            playback.reopen(at: position)
             restoreTask = Task { [weak self, weak e] in
                 guard let e, !Task.isCancelled else { return }
                 do {
@@ -835,6 +844,8 @@ final class PlayerViewModel: ObservableObject {
         let target = max(0, duration > 0 ? min(time, duration - 1) : time)
         nudgeTask?.cancel()
         nudgeDelta = nil
+        stalledSeek = false
+        stallSince = nil
         playback.seek(to: target)
         if let r = introRange, target < r.lowerBound { introDismissed = false }
         seekPlayWatch?.cancel()
@@ -847,16 +858,37 @@ final class PlayerViewModel: ObservableObject {
         let route = cacheRoute == .proxy ? "proxy" : "direct"
         let seekStarted = CFAbsoluteTimeGetCurrent()
         if cacheRoute == .proxy { MediaCacheServer.shared.noteSeek(id: seekID) }
-        e.seek(to: target) { [weak self, weak e] success in
+        e.seek(to: target) { [weak self, weak e] result in
             let ms = Int((CFAbsoluteTimeGetCurrent() - seekStarted) * 1000)
-            PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route)")
+            PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route) result=\(result)")
             guard let self, self.isActive, let e, self.engine === e else { return }
             guard self.seekCount == seekID else { return }
-            guard success else { self.playback.rejected(); return }
-            self.playback.landed(at: target)
+            self.stalledSeek = result == .stalled
+            switch result {
+            case .stalled:
+                return
+            case .superseded:
+                // Teardown can supersede before the source failure arrives.
+                // Retain intent for the next open, without touching transport.
+                let wanted = self.playback.wanted
+                self.playback.reopen(at: wanted)
+                return
+            case .rejected(let noSession):
+                // A load dying under a deferred skip rejects the stash
+                // before the failure callback. Keep its target for failover.
+                if noSession {
+                    let wanted = self.playback.wanted
+                    self.playback.reopen(at: wanted)
+                } else {
+                    self.playback.rejected()
+                }
+                return
+            case .landed(let rendered):
+                self.playback.landed(at: rendered)
+            }
             let stayPaused = self.pauseRevision == revision ? (keepPaused ?? self.isPaused) : self.isPaused
             if stayPaused { e.pause() }
-            self.armSeekPlayWatch(for: e, expectPlaying: !stayPaused, from: target)
+            self.armSeekPlayWatch(for: e, expectPlaying: !stayPaused, from: self.playback.wanted)
         }
     }
 
@@ -1413,7 +1445,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         if state != .buffering {
             stallSince = nil
             rebufferTask?.cancel()
-            showRebuffer = false
+            bufferingSpinner = false
         }
         switch state {
         case .ready:
@@ -1431,7 +1463,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 // Debounced — seek blips must not flash the spinner.
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 guard let self, !Task.isCancelled, self.engineState == .buffering, self.firstFrameShown else { return }
-                self.showRebuffer = true
+                self.bufferingSpinner = true
             }
         case .playing, .paused:
             // The first frame comes from the engine's startup ladder

@@ -168,7 +168,7 @@ protocol PlaybackEngine: AnyObject {
     func start(url: URL, headers: [String: String], startAt: Double, autoplay: Bool)
     func play()
     func pause()
-    func seek(to time: Double, completion: @escaping (Bool) -> Void)
+    func seek(to time: Double, report: @escaping (SeekTracker.Result) -> Void)
     func select(audio: EngineTrack)
     /// Embedded subtitle selection (nil = none). Text cues are fetched with `subtitleParts(at:)`.
     func select(subtitle: EngineTrack?)
