@@ -46,6 +46,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
         self.live = isLive
         do {
             let core = try AetherEngine()
+            // Avoid a second continuous read of interleaved video. Aether
+            // still recovers bitmap cues spanning the landing after a seek.
+            core.maximumSubtitleAdvanceSeconds = 0
             self.core = core
             let surface = AetherPlayerView(frame: .zero)
             core.bind(view: surface)
