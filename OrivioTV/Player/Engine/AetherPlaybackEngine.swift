@@ -407,6 +407,24 @@ final class AetherPlaybackEngine: PlaybackEngine {
         @unknown default: return
         }
         guard let result = seekTracker.receive(id: event.id, result: outcome) else { return }
+        reportSeek(result)
+    }
+
+    func checkStalledSeek(paused: Bool, online: Bool) {
+        guard let core else { return }
+        // Read the live signals: the delegate maps .seeking and buffering
+        // to the same UI state and delivers those transitions asynchronously.
+        let working = core.isSeeking || core.seekTarget != nil || core.state == .seeking
+            || core.state == .loading || core.playbackPhase == .stalled(reconnecting: true)
+        if let result = seekTracker.checkStall(at: ProcessInfo.processInfo.systemUptime,
+                                                clock: core.currentTime, playing: core.state == .playing,
+                                                paused: paused, online: online,
+                                                buffering: core.isBuffering, working: working) {
+            reportSeek(result)
+        }
+    }
+
+    private func reportSeek(_ result: SeekTracker.Result) {
         let report = seekReport
         if result != .stalled {
             seekReport = nil

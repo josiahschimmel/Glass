@@ -462,6 +462,10 @@ final class PlayerViewModel: ObservableObject {
 
     private func tick() {
         guard isActive, let e = engine else { return }
+        if stalledSeek {
+            e.checkStalledSeek(paused: isPaused || scrub != nil || isSwitchingSource,
+                               online: NetworkPathWatch.shared.isSatisfied)
+        }
         let t = e.currentTime
         if firstFrameShown, !restore.loading, !e.needsForegroundVideoRestore, !e.isSeeking {
             playback.observe(t, playing: e.isPlaying && !isPaused)
@@ -866,6 +870,12 @@ final class PlayerViewModel: ObservableObject {
             self.stalledSeek = result == .stalled
             switch result {
             case .stalled:
+                return
+            case .timedOut:
+                // Preserve the requested target for the replacement source.
+                let wanted = self.playback.wanted
+                self.playback.reopen(at: wanted)
+                self.handleFailure("The picture did not move for 30 seconds after seeking.")
                 return
             case .superseded:
                 // Teardown can supersede before the source failure arrives.
