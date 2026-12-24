@@ -460,7 +460,7 @@ Update this file at the end of every step, including the new commit SHA.
 
 ### Step 3 — AetherEngine only
 
-- Local package `Packages/GlassPlayback` pins AetherEngine **exact `7.83.1`** with traits `.defaults`, `TrueHDObjectAudio`, and `DolbyVisionFelCurves`. It `@_exported import`s `AetherEngine`. The app does not link the `TrueHD` product.
+- Local package `Packages/GlassPlayback` pins AetherEngine **exact `7.85.0`** with traits `.defaults`, `TrueHDObjectAudio`, and `DolbyVisionFelCurves`. It `@_exported import`s `AetherEngine`. The app does not link the `TrueHD` product.
 - `OrivioTV/Player/Engine/AetherPlaybackEngine.swift` is the only `PlaybackEngine`. Movies and episodes use `PlayerScreen` with `isLive: false`.
 - Load options actually passed: `objectAudioRendering = .render(.l512)`, `foldsDolbyVisionFEL = true`, `dolbyVisionHandling = .automatic`, `panelPresentsDolbyVision = true`, `preferDualLayerDolbyVision = false`, `isLive`, `httpHeaders`.
 - Removed: `OrivioTV/ClassicPlayer/`, `OrivioTV/Player/Engine/KSEngine.swift`, `VLCEngine.swift`, `OrivioTV/Player/Engine/DV/`, `OrivioTV/Core/Services/ExternalPlayers.swift`, `Vendor/KSPlayer`, `Vendor/libdovi.xcframework`. Infuse / external-player settings and hold-menu actions are gone. `EnginePreference` cases stay so saved settings still decode; playback ignores them.
