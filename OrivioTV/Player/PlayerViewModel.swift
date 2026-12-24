@@ -577,10 +577,23 @@ final class PlayerViewModel: ObservableObject {
     private func armFirstFrameWatchdog() {
         watchdog?.cancel()
         watchdog = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 25_000_000_000)
-            guard let self, self.isActive, !Task.isCancelled, !self.firstFrameShown, !self.isPaused, !self.playback.seeking else { return }
-            self.decisions.log("watchdog", "first frame", "none 25 s after open")
-            self.handleFailure("No picture after the stream opened.")
+            var gaveSeekExtraTime = false
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                // The pause observer arms a fresh interval on resume.
+                guard let self, !Task.isCancelled, self.isActive,
+                      !self.firstFrameShown, !self.isPaused else { return }
+                // After .stalled the seek tracker owns the timeout, including
+                // its buffering and offline holds. Keep checking for a picture.
+                if self.stalledSeek { continue }
+                if self.playback.seeking && !gaveSeekExtraTime {
+                    gaveSeekExtraTime = true
+                    continue
+                }
+                self.decisions.log("watchdog", "first frame", "no picture after the ready deadline")
+                self.handleFailure("No picture after the stream opened.")
+                return
+            }
         }
     }
 
