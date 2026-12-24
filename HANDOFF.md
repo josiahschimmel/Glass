@@ -10,6 +10,7 @@
 - **Shared storage**: nothing collides. The Top Shelf file is the only thing in the app group and is named after the app id (`topshelf-<id>.json`). Settings, sign-ins and caches are in each app's own container, so Glass 2.0 starts empty. An unsigned IPA carries no entitlements; whether there is a group at all is up to the sideloader.
 - **Ports are per device**: with the current Glass playing in the background, the disk cache (8097) or log server (8123) of one app could be answered by the other. Close the current Glass before testing.
 - Icon and Top Shelf art: the glass mark with a "2.0" badge (`scripts/badge-icons.py`).
+- **Trakt is optional at first launch**: step 2 always shows "Continue to Glass", focused by default. It cancels the waiting code and completes onboarding (`OrivioTV/Screens/Onboarding/WelcomeFlow.swift`). Not yet compiled or run on an Apple TV.
 
 ## Rear speaker test (Stage 2, experimental, off by default)
 
