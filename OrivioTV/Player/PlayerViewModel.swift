@@ -427,8 +427,8 @@ final class PlayerViewModel: ObservableObject {
                                                        remembered: PlaybackMemory.get(titleKey).audioLanguage)
         e.preferredAudioLanguages = languages
         if !languages.isEmpty { decisions.log("audio", languages.joined(separator: ", "), "languages handed to the open") }
-        e.start(url: playbackURL, headers: headers, startAt: startAt, autoplay: !isPaused)
         e.audioDelay = audioSync
+        e.start(url: playbackURL, headers: headers, startAt: startAt, autoplay: !isPaused)
         armWatchdog()
         objectWillChange.send()
     }

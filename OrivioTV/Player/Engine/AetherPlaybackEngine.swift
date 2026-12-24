@@ -154,10 +154,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
     var subtitleTracks: [EngineTrack] { subtitles }
     var supportsAudioDelay: Bool { true }
     var audioDelay: Double {
-        get { core?.audioDelaySeconds ?? delayValue }
+        get { loadTask == nil ? delayValue : (core?.audioDelaySeconds ?? delayValue) }
         set {
             delayValue = newValue
-            core?.setAudioDelay(newValue)
+            if loadTask != nil { core?.setAudioDelay(newValue) }
         }
     }
     var downloadedBytes: Int64 { 0 }
@@ -319,6 +319,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         wantsPlayback = autoplay
         var options = LoadOptions()
         options.autoplay = autoplay
+        options.audioDelaySeconds = delayValue
         options.objectAudioRendering = .render(.l512)
         options.foldsDolbyVisionFEL = true
         options.dolbyVisionHandling = .automatic
@@ -348,7 +349,6 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 if self.wantsPlayback && !core.needsForegroundVideoRestore { core.play() }
                 else { core.pause() }
                 if self.rateValue != 1 { core.setRate(self.rateValue) }
-                if self.delayValue != 0 { core.setAudioDelay(self.delayValue) }
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.trace?.mark("engine load failed")
