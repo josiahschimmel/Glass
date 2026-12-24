@@ -288,8 +288,9 @@ final class PlayerViewModel: ObservableObject {
         refreshAudioRoute()
         NotificationCenter.default.addObserver(self, selector: #selector(didBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: UIApplication.willResignActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.willEnterForegroundNotification, object: nil)
+        for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(appReturning(_:)), name: name, object: nil)
+        }
     }
 
     func chooseEngine() -> EngineKind {
@@ -1436,11 +1437,12 @@ final class PlayerViewModel: ObservableObject {
         saveProgress(transient: false)
     }
 
-    @objc private func appDidBecomeActive() {
+    @objc private func appReturning(_ notification: Notification) {
         guard isActive else { return }
         // The cache's stall clocks are wall-clock: restamp after a suspension.
         MediaCacheServer.shared.noteAppResumed()
-        guard !pipActive else { return }
+        // Aether can still tear down a reload started at willEnterForeground.
+        guard notification.name == UIApplication.didBecomeActiveNotification, !pipActive else { return }
         if let engine, !isSwitchingSource { _ = restoringVideo(engine, play: false) }
         guard suspendedAt != nil || restore.loading else { return }
         // Black cover while re-syncing after background (hides garbage frames).
