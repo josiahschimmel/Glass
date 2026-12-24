@@ -326,6 +326,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         options.panelPresentsDolbyVision = true
         options.preferDualLayerDolbyVision = false
         options.generatesBackgroundScrubPreviews = false
+        options.skipsContainerAttachments = true
         options.isLive = live
         options.httpHeaders = headers
         options.preferredAudioLanguages = preferredAudioLanguages
