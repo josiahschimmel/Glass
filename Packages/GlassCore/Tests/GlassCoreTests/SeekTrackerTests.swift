@@ -29,13 +29,68 @@ final class SeekTrackerTests: XCTestCase {
         XCTAssertNil(seek.tick(61))
     }
 
-    func testBufferingAndActiveRecoveryRestartLimit() {
+    func testBufferingAndActiveRecoveryRestartOnlyIdleLimit() {
         var seek = stalledSeek()
         XCTAssertNil(seek.tick(0))
         XCTAssertNil(seek.tick(30, buffering: true))
-        XCTAssertNil(seek.tick(60, working: true))
-        XCTAssertNil(seek.tick(89))
-        XCTAssertEqual(seek.tick(90), .timedOut)
+        XCTAssertNil(seek.tick(59, working: true))
+        XCTAssertEqual(seek.tick(60), .timedOut)
+    }
+
+    func testContinuousBufferingTimesOutAtCap() {
+        var seek = stalledSeek()
+        for second in 0..<60 {
+            XCTAssertNil(seek.tick(Double(second), buffering: true))
+        }
+        XCTAssertEqual(seek.tick(60, buffering: true), .timedOut)
+        XCTAssertNil(seek.tick(61, buffering: true))
+    }
+
+    func testContinuousRecoveryIncludingReconnectTimesOutAtCap() {
+        var seek = stalledSeek()
+        // The first sample can have any system uptime.
+        XCTAssertNil(seek.tick(100, working: true))
+        XCTAssertNil(seek.tick(130, working: true))
+        XCTAssertNil(seek.tick(159.99, working: true))
+        XCTAssertEqual(seek.tick(160, working: true), .timedOut)
+    }
+
+    func testSlowSourceResumesBeforeCapAndLandsAfterIt() {
+        var seek = stalledSeek()
+        XCTAssertNil(seek.tick(0, buffering: true))
+        XCTAssertNil(seek.tick(58, buffering: true))
+        XCTAssertNil(seek.tick(59, clock: 501))
+        XCTAssertNil(seek.tick(60, clock: 502))
+        XCTAssertEqual(seek.tick(61, clock: 503), .landed(503))
+    }
+
+    func testMovementRestartsBothDeadlines() {
+        var seek = stalledSeek()
+        XCTAssertNil(seek.tick(0))
+        XCTAssertNil(seek.tick(29, clock: 501))
+        XCTAssertNil(seek.tick(58, clock: 501))
+        XCTAssertNil(seek.tick(60, clock: 501, buffering: true))
+        XCTAssertNil(seek.tick(88.99, clock: 501, working: true))
+        XCTAssertEqual(seek.tick(89, clock: 501, working: true), .timedOut)
+    }
+
+    func testPauseAndOfflineRestartCapDuringBuffering() {
+        var seek = stalledSeek()
+        XCTAssertNil(seek.tick(0, buffering: true))
+        XCTAssertNil(seek.tick(59, paused: true))
+        XCTAssertNil(seek.tick(100, buffering: true))
+        XCTAssertNil(seek.tick(159, online: false))
+        XCTAssertNil(seek.tick(200, buffering: true))
+        XCTAssertNil(seek.tick(259.99, buffering: true))
+        XCTAssertEqual(seek.tick(260, buffering: true), .timedOut)
+    }
+
+    func testRepeatedStallForSameTicketDoesNotExtendCap() {
+        var seek = stalledSeek()
+        XCTAssertNil(seek.tick(0, buffering: true))
+        XCTAssertNil(seek.tick(50, working: true))
+        XCTAssertEqual(seek.receive(id: 7, result: .stalled), .stalled)
+        XCTAssertEqual(seek.tick(60, working: true), .timedOut)
     }
 
     func testLateLandingAndReplacementCancelFallback() {

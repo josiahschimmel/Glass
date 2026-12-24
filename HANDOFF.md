@@ -21,12 +21,14 @@ Player files are under `OrivioTV/Player`. Each GlassCore type below has a matchi
 | `36df4d7` | `PlayerViewModel.swift` | Give an early seek another 25 seconds for the first frame. The stalled seek has its own deadline. |
 | `b58c1b7` | `PlayerViewModel.swift` | Restamp cache clocks on both notifications and start foreground restore on didBecomeActive. |
 | `0372790` | `PlayerViewModel.swift` | Show the spinner while restoring, including when Play is pending. |
+| `3642a4b` | `HANDOFF.md` | Record the 0.22 changes and outstanding checks. |
+| [Cap stalled seek recovery at 60 seconds without clock movement](https://github.com/josiahschimmel/Glass/pull/47/commits) | `SeekTracker.swift`, `SeekTrackerTests.swift`, `PlayerViewModel.swift`, `HANDOFF.md` | Fail over at the requested position after 30 idle seconds or 60 seconds without motion even while buffering or reconnecting. Clock movement, pause and network loss restart both limits. |
 
 ### Open checks
 
 - [ ] Builds and GlassCore tests are pending Josiah. Run Codemagic `glass-ipa` and `glass-tests` at the engine checkpoint `4cbbfcb` and at the updated PR head. Only the IPA build compiles the app.
 - [ ] The `Package.resolved` commit is pending. Check AetherEngine and FFmpegBuild revisions in the Xcode-generated `$GLASS_BUILD_RESULTS/Package.resolved` before committing it at `Glass.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. The checked-in file is stale.
-- [ ] On Apple TV, test an early skip spanning the first-frame deadline. Check a late landing, playback resuming elsewhere, an idle dead source reopening at the skip target, and holds during pause, network loss and buffering.
+- [ ] On Apple TV, test an early skip spanning the first-frame deadline. Check a late landing, playback resuming elsewhere, failover at the skip target after 30 idle seconds or 60 seconds of continuous buffering or reconnecting, and fresh deadlines after motion, pause or network loss.
 - [ ] With hybrid cache on and off, try a Dolby Vision Atmos film, resume, long pause, repeated skips both ways, audio switching, Home and sleep while playing and paused, Play during restore and PiP through a source change.
 - [ ] Check forced English PGS, a skip into an active line and −5 s subtitle timing. Start a film at 0:00 with negative Audio Sync and listen for the known missing first sound.
 

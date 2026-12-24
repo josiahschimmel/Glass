@@ -889,7 +889,7 @@ final class PlayerViewModel: ObservableObject {
                 // Preserve the requested target for the replacement source.
                 let wanted = self.playback.wanted
                 self.playback.reopen(at: wanted)
-                self.handleFailure("The picture did not move for 30 seconds after seeking.")
+                self.handleFailure("Playback did not resume after seeking.")
                 return
             case .superseded:
                 // Teardown can supersede before the source failure arrives.

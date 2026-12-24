@@ -41,7 +41,11 @@ public struct SeekTracker {
         // Retain the ticket for a late landing. Any terminal event retires
         // its fallback too, even if the next clock tick is already due.
         finished = result != .stalled
-        stall = finished ? nil : StallWindow()
+        if finished {
+            stall = nil
+        } else if stall == nil {
+            stall = StallWindow()
+        }
         return result
     }
 
@@ -60,24 +64,29 @@ public struct SeekTracker {
     }
 
     private struct StallWindow {
+        var stationarySince: Double?
         var idleSince: Double?
         var advancingSince: Double?
         var lastChange: (time: Double, clock: Double)?
 
         mutating func sample(at now: Double, clock: Double, playing: Bool,
                              buffering: Bool, working: Bool) -> Result? {
-            // A stopped clock is expected while the source is making progress.
+            // A dead source can keep AVPlayer waiting or the reader retrying
+            // indefinitely. Those signals only extend the shorter idle limit.
+            if stationarySince == nil { stationarySince = now }
             if idleSince == nil || buffering || working { idleSince = now }
             if !playing || working { advancingSince = nil }
 
             if clock.isFinite, clock >= 0, lastChange == nil { lastChange = (now, clock) }
             guard let previous = lastChange, clock.isFinite, clock >= 0,
                   abs(clock - previous.clock) >= 0.02 else {
+                if let stationarySince, now - stationarySince >= 60 { return .timedOut }
                 if let idleSince, now - idleSince >= 30 { return .timedOut }
                 return nil
             }
 
             lastChange = (now, clock)
+            stationarySince = now
             idleSince = now
             let delta = clock - previous.clock
             let elapsed = now - previous.time
