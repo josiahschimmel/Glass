@@ -288,7 +288,19 @@ final class AetherPlaybackEngine: PlaybackEngine {
             .store(in: &bag)
     }
 
-    func start(url: URL, headers: [String: String], startAt: Double) {
+    var needsForegroundVideoRestore: Bool { core?.needsForegroundVideoRestore == true }
+    var pictureInPictureActive: Bool {
+        get { core?.pictureInPictureActive == true }
+        set { core?.pictureInPictureActive = newValue }
+    }
+
+    func restoreVideo() async throws {
+        try await core?.reloadAtCurrentPosition { $0.autoplay = false }
+    }
+
+    private var wantsPlayback = false
+
+    func start(url: URL, headers: [String: String], startAt: Double, autoplay: Bool) {
         guard let core else {
             delegate?.engine(self, state: .failed(bootError ?? "AetherEngine failed to start."))
             return
@@ -300,7 +312,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
         sourceBytes = .unknown
         openStartedAt = CFAbsoluteTimeGetCurrent()
         delegate?.engine(self, state: .preparing)
+        wantsPlayback = autoplay
         var options = LoadOptions()
+        options.autoplay = autoplay
         options.objectAudioRendering = .render(.l512)
         options.foldsDolbyVisionFEL = true
         options.dolbyVisionHandling = .automatic
@@ -327,7 +341,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 _ = try await core.load(url: url, startPosition: resume, options: options)
                 guard let self, !Task.isCancelled else { return }
                 self.trace?.mark("engine load returned")
-                core.play()
+                if self.wantsPlayback && !core.needsForegroundVideoRestore { core.play() }
+                else { core.pause() }
                 if self.rateValue != 1 { core.setRate(self.rateValue) }
                 if self.delayValue != 0 { core.setAudioDelay(self.delayValue) }
             } catch {
@@ -338,8 +353,15 @@ final class AetherPlaybackEngine: PlaybackEngine {
         }
     }
 
-    func play() { core?.play() }
-    func pause() { core?.pause() }
+    func play() {
+        guard !needsForegroundVideoRestore else { return }
+        wantsPlayback = true
+        core?.play()
+    }
+    func pause() {
+        wantsPlayback = false
+        core?.pause()
+    }
 
     func seek(to time: Double, completion: @escaping (Bool) -> Void) {
         guard let core else { completion(false); return }

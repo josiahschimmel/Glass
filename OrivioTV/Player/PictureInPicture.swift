@@ -144,7 +144,8 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
         // The window is about to take the picture: on the generic route, hand it the view.
         Task { @MainActor in
-            guard controller === c, sourcePlayer != nil else { return }
+            guard controller === c, let sourcePlayer else { return }
+            sourcePlayer.setPiPActive(true)
             routeViewIntoPiP()
         }
     }
@@ -153,7 +154,6 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
         Task { @MainActor in
             guard controller === c, let vm = sourcePlayer,
                   PlayerPresenter.shared.request?.id == vm.currentRequest.id else { return }
-            vm.setPiPActive(true)
             PlayerPresenter.shared.parkedModel = vm
             PlayerPresenter.shared.request = nil
         }
@@ -191,7 +191,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
 
     nonisolated func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         Task { @MainActor in
-            guard controller === c, sourcePlayer != nil else { return }
+            guard controller === c, vm?.isActive == true else { return }
             // AVKit sends willStart before this: the view must come home, and a
             // session that was parked (didStart never fired, so normally not) is unparked.
             routeViewHome()

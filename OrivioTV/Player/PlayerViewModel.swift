@@ -185,6 +185,9 @@ final class PlayerViewModel: ObservableObject {
     var playPauseStamps: [Date] = []
     private var pausedAt: Date?
     private var suspendedAt: Date?
+    private var returnedFromHome = false
+    private var restore = ForegroundRestore()
+    private var restoreTask: Task<Void, Never>?
     var upNextCancelled = false
     let transitions = PlaybackTransitions()
     var isTornDown: Bool { transitions.isTornDown }
@@ -283,6 +286,7 @@ final class PlayerViewModel: ObservableObject {
             NotificationCenter.default.addObserver(self, selector: #selector(audioRouteChanged), name: name, object: session)
         }
         refreshAudioRoute()
+        NotificationCenter.default.addObserver(self, selector: #selector(didBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -323,6 +327,9 @@ final class PlayerViewModel: ObservableObject {
 
     /// Called for a replacement engine or actual exit, never for PiP parking.
     private func cancelPlaybackWork() {
+        restoreTask?.cancel()
+        restoreTask = nil
+        restore.cancel()
         displayResyncTask?.cancel()
         displayResyncTask = nil
         cancelTransition()
@@ -359,6 +366,9 @@ final class PlayerViewModel: ObservableObject {
         // still releases the display (`exit()` -> `releaseForExit()`).
         engine?.stop(resetDisplayCriteria: false)
         let e = AetherPlaybackEngine(isLive: false)
+        e.pictureInPictureActive = pipActive
+        returnedFromHome = false
+        suspendedAt = nil
         e.delegate = self
         engine = e
         engineKind = e.kind
@@ -414,7 +424,7 @@ final class PlayerViewModel: ObservableObject {
                                                        remembered: PlaybackMemory.get(titleKey).audioLanguage)
         e.preferredAudioLanguages = languages
         if !languages.isEmpty { decisions.log("audio", languages.joined(separator: ", "), "languages handed to the open") }
-        e.start(url: playbackURL, headers: headers, startAt: startAt)
+        e.start(url: playbackURL, headers: headers, startAt: startAt, autoplay: !isPaused)
         e.audioDelay = audioSync
         armWatchdog()
         objectWillChange.send()
@@ -450,14 +460,14 @@ final class PlayerViewModel: ObservableObject {
     private func tick() {
         guard isActive, let e = engine else { return }
         let t = e.currentTime
-        if abs(t - currentTime) > 0.05 { currentTime = t }
+        if !restore.loading, !e.needsForegroundVideoRestore, abs(t - currentTime) > 0.05 { currentTime = t }
         let d = e.duration
         if d > 0, abs(d - duration) > 0.5 { duration = d }
         // P7: only a visible change. Publishing every 0.25 s re-ran the whole
         // PlayerScreen body and VideoHost all session, paused included.
         let buffered = e.bufferedTime
         if abs(buffered - bufferedTime) >= 1 { bufferedTime = buffered }
-        if t > sessionFloor, firstFrameShown { sessionFloor = max(sessionFloor, min(t, duration)) }
+        if !restore.loading, !e.needsForegroundVideoRestore, t > sessionFloor, firstFrameShown { sessionFloor = max(sessionFloor, min(t, duration)) }
         syncSubtitleTimer()
         // With a subtitle selected the 0.1 s clock ticks it; this one still
         // clears the cue after None.
@@ -584,7 +594,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Failure / failover
 
     private func handleFailure(_ message: String) {
-        guard isActive, !isSwitchingSource else { return }
+        guard isActive, !isSwitchingSource, !restore.loading else { return }
         saveProgress(transient: false)
         let resumeAt = max(currentTime, sessionFloor, pendingResume ?? 0)
         decisions.log("engine", "AetherEngine", "failed: \(message)")
@@ -763,20 +773,57 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// The engine consumes its restore flag as soon as the reload starts.
+    /// Keep a later Play even when the flag has already fallen.
+    private func restoringVideo(_ e: PlaybackEngine, play: Bool) -> Bool {
+        switch restore.request(needsRestore: e.needsForegroundVideoRestore, play: play) {
+        case .proceed: return false
+        case .wait: return true
+        case .reload(let token):
+            isPaused = true
+            pausedAt = nil
+            suspendedAt = nil
+            returnedFromHome = false
+            seekPlayWatch?.cancel()
+            let position = max(currentTime, sessionFloor, pendingResume ?? 0)
+            restoreTask = Task { [weak self, weak e] in
+                guard let e, !Task.isCancelled else { return }
+                do {
+                    try await e.restoreVideo()
+                } catch {
+                    guard let self, self.isActive, !Task.isCancelled, self.engine === e,
+                          let play = self.restore.finish(token) else { return }
+                    // Recreate once through the normal direct/proxy open. Any
+                    // failure of this fresh engine follows ordinary failover.
+                    self.decisions.log("resume", "reopen", error.localizedDescription)
+                    self.isPaused = !play
+                    if play && self.overlay == .pauseInfo { self.overlay = .controls }
+                    self.reopen(startAt: position)
+                    return
+                }
+                guard let self, self.isActive, !Task.isCancelled, self.engine === e,
+                      let play = self.restore.finish(token) else { return }
+                if play { self.resume() }
+            }
+            return true
+        }
+    }
+
     func resume() {
-        guard isActive, let e = engine else { return }
+        guard isActive, let e = engine, !restoringVideo(e, play: true) else { return }
         let longIdle = pausedAt.map { Date().timeIntervalSince($0) > 300 } ?? false
         let suspended = suspendedAt != nil
         isPaused = false
         pausedAt = nil
-        if (longIdle || suspended), e.isReady {
+        suspendedAt = nil
+        let reconnect = !returnedFromHome && (longIdle || suspended)
+        returnedFromHome = false
+        if reconnect, e.isReady {
             // Stale socket: reconnect-rewind (seek back 1 s with autoplay).
-            suspendedAt = nil
             decisions.log("resume", "reconnect-rewind", suspended ? "after suspension" : "after long idle")
             seek(to: max(0, currentTime - 1), keepPaused: false)
-        } else {
-            e.play()
         }
+        e.play()
         scrobble("start")
         // The paused-info card belongs to the pause: back to the plain transport,
         // which then auto-hides (auto-hide only ever clears `.controls`).
@@ -1269,7 +1316,10 @@ final class PlayerViewModel: ObservableObject {
 
     func stopPiP() { pip.stop() }
 
-    func setPiPActive(_ on: Bool) { pipActive = on }
+    func setPiPActive(_ on: Bool) {
+        pipActive = on
+        engine?.pictureInPictureActive = on
+    }
 
     func teardown() {
         guard !isTornDown else { return }
@@ -1312,8 +1362,13 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
+    @objc private func didBackground() {
+        if isActive && !pipActive { returnedFromHome = true }
+    }
+
     @objc private func appWillResign() {
         guard isActive, !pipActive else { return }
+        restore.suspend()
         suspendedAt = Date()
         if !isPaused {
             engine?.pause()
@@ -1334,7 +1389,9 @@ final class PlayerViewModel: ObservableObject {
         guard isActive else { return }
         // The cache's stall clocks are wall-clock: restamp after a suspension.
         MediaCacheServer.shared.noteAppResumed()
-        guard !pipActive, suspendedAt != nil else { return }
+        guard !pipActive else { return }
+        if let engine, !isSwitchingSource { _ = restoringVideo(engine, play: false) }
+        guard suspendedAt != nil || restore.loading else { return }
         // Black cover while re-syncing after background (hides garbage frames).
         resyncCover = true
         Task {
@@ -1354,6 +1411,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
 
     func engine(_ e: PlaybackEngine, state: EngineState) {
         guard isActive, e === engine else { return }
+        // A failed reload also throws. Let the restore task own its one retry.
+        if restore.loading, case .failed = state { return }
         engineState = state
         if state != .buffering {
             stallSince = nil

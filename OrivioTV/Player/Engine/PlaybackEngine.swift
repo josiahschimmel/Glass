@@ -161,7 +161,10 @@ protocol PlaybackEngine: AnyObject {
     /// Bridge for Picture in Picture on the native engine.
     var avPlayerLayer: AVPlayerLayer? { get }
 
-    func start(url: URL, headers: [String: String], startAt: Double)
+    var needsForegroundVideoRestore: Bool { get }
+    var pictureInPictureActive: Bool { get set }
+    func restoreVideo() async throws
+    func start(url: URL, headers: [String: String], startAt: Double, autoplay: Bool)
     func play()
     func pause()
     func seek(to time: Double, completion: @escaping (Bool) -> Void)
