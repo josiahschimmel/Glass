@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Glass</string>
+	<string>Glass 2.0</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -22,17 +22,15 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.josiahschimmel.glass</string>
+			<string>com.josiahschimmel.glass2</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>glass</string>
-				<string>stremio</string>
-				<string>orivio</string>
+				<string>glass2</string>
 			</array>
 		</dict>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.josiahschimmel.glass.callback</string>
+			<string>com.josiahschimmel.glass2.callback</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
@@ -49,7 +47,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Glass runs a small page on your network so you can add add-ons and keys from your phone.</string>
+	<string>Glass 2.0 runs a small page on your network so you can add add-ons and keys from your phone, and sends the rear speaker test to your laptop when you turn it on.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

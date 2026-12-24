@@ -91,3 +91,21 @@ workflows:
             CODE_SIGNING_REQUIRED=NO
     artifacts:
       - $CM_BUILD_DIR/artifacts/GlassTests
+
+  # The patched engine's audio tap, on the Mac itself: the mono taps as before, the
+  # rears, and a bed through the real fMP4 muxer and back. Start it by hand.
+  glass-engine-tap-tests:
+    name: Patched engine audio tap tests
+    instance_type: mac_mini_m2
+    environment:
+      xcode: "27.2"
+    scripts:
+      - name: Run the audio tap tests
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_BUILD_DIR/artifacts/EngineTests"
+          ./scripts/fetch-patched-engine.sh
+          cd Vendor/AetherEngine
+          swift test --filter 'AudioTap|LoopbackAudioReader' 2>&1 | tee "$CM_BUILD_DIR/artifacts/EngineTests/tests.log"
+    artifacts:
+      - $CM_BUILD_DIR/artifacts/EngineTests

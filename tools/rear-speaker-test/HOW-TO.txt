@@ -1,0 +1,85 @@
+GLASS REAR SPEAKER TEST (STAGE 2)
+
+Opening the laptop program
+1. Right-click the zip, choose Extract All, and open the folder.
+2. Double-click "Glass Rear Speaker Test".
+3. Windows shows a blue box, "Windows protected your PC", because the program
+   isn't signed. Click "More info", then "Run anyway". Do this for this file only.
+   If there is no "Run anyway", Smart App Control is on and blocks it. Stop
+   there and say so.
+4. A black window and a web page open. Keep both open. If Windows asks about
+   the microphone, allow it.
+
+Setting up
+1. Put the laptop at the main seat, plugged in, with nothing over its mic, on
+   the same network as the Apple TV. Tilt the screen well back, so that it
+   doesn't stand between the mic and the TV. It listens where it sits, so
+   don't move it once you start. A VPN can stay on unless it blocks devices at
+   home: if the page says "No answer", turn the VPN off and connect again.
+2. You don't need rear speakers. The laptop's own built-in speakers are fine
+   for this test. If you do have some to try, use a cable, not Bluetooth.
+3. On the Apple TV, close the normal Glass: double-press the TV button and
+   swipe it up. Open Glass 2.0, the icon with the 2.0 badge. It starts empty,
+   so give it your AIOStreams link the first time.
+4. In Glass 2.0: Settings, Subtitles & Audio, Rear speaker test: On. Leave
+   Atmos layout on 5.1.2.
+5. Type the address and code from the TV into the page and press Connect.
+6. Press "Play the test chirps" and stay quiet until the page says "Speaker
+   check done", five seconds or a little more. If it says something else, do
+   what it says and press it again. Don't go on until it has worked: nothing
+   counts before that.
+   If it never works, skip Listening and Phone check, do Measuring all the
+   same, and send the report. Its lines say Not counted, but they still tell
+   how late the Arc is.
+
+Measuring
+1. Play a film whose badge says TrueHD Atmos, at normal volume.
+2. Press "Start measuring" and wait for a number.
+3. Now do these, one at a time: pause and play (3 times), skip (3 times), open
+   another film (2 times). After each one, wait for a new line in the table with
+   a number that counts before you do the next.
+   Failed: the line says why. Mostly the Arc was too quiet: wait, turn it up or
+   skip to a louder scene, until a line with a number comes.
+   Not counted: pause the film, play the chirps again, press play and wait for
+   a new line. The page says so too.
+4. Leave it playing for five minutes without touching it.
+This part shows whether the Arc's delay holds still. Whether the rears are in
+time with it is what the phone check is for.
+
+Listening
+1. Press "Turn the rears on" and listen for a few minutes.
+   They come on once the Arc has been measured, and go off while it is measured
+   again. If it can't be heard, they stay off.
+2. Set the rears about as loud as the Arc, with the laptop's own volume or the
+   rear volume slider.
+3. Leave "Follow each new measurement" ticked and "Move the rears" at 0 for now.
+
+Phone check
+This is a second opinion: your phone hears the Arc and the rears together and
+knows nothing of what the laptop measured. Do the first one with "Move the
+rears" at 0.
+1. If the page says the laptop's sound skipped since the chirps, pause the film,
+   play the chirps again, press play and wait for a new number.
+   Then play a busy scene with talk or music, with the rears on and playing.
+2. Put your phone next to the laptop at the main seat, with nothing between it
+   and the TV. Open a voice recorder (Voice Memos on an iPhone, with "Enhance
+   Recording" off) and start it.
+3. Wait five seconds, then press "Start the phone check" and leave everything
+   alone. The rears play the front's sound at a gap that changes every second,
+   so it echoes and jumps about. That's meant to happen.
+4. Keep recording until the page says "Phone check finished", a little over a
+   minute. The last seconds are for checking the end of it.
+5. Record five more seconds, then stop.
+6. Press "Save report" straight away, so the report goes with this recording.
+7. If the page says it STOPPED EARLY, that recording can't be used. Start a
+   new recording and press the button again. It has to run through without a
+   pause, a skip or a break in the sound.
+
+After that, if you still hear an echo, move "Move the rears" until it goes and
+note the number.
+
+Sending it back
+Send the text file and the phone recording: it takes both. The report has no
+film names, links or recordings; the phone file holds a minute of whatever was
+playing and anything said in the room. When you're done, turn the test off in
+Glass 2.0.

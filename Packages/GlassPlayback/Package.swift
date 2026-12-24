@@ -14,9 +14,12 @@ let package = Package(
         .library(name: "GlassPlayback", targets: ["GlassPlayback"]),
     ],
     dependencies: [
+        // Rear-speaker test branch only: AetherEngine 7.83.1 (83ca751) plus the `.rearsAndFront`
+        // tap, put there by scripts/fetch-patched-engine.sh. main keeps
+        // url: "https://github.com/superuser404notfound/AetherEngine", exact: "7.83.1".
         .package(
-            url: "https://github.com/superuser404notfound/AetherEngine",
-            exact: "7.83.1",
+            name: "AetherEngine",
+            path: "../../Vendor/AetherEngine",
             traits: [.defaults, "TrueHDObjectAudio", "DolbyVisionFelCurves"]
         ),
     ],

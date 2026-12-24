@@ -44,8 +44,9 @@ public enum PlaybackBadges {
         let name: String
         switch codec.lowercased() {
         case "truehd":
-            if delivery == "bridged", objectLayout == "5.1.2" {
-                return Audio(codec: "TrueHD", layout: "5.1.2", isTrueHDAtmos: true, isAtmos: true)
+            // The two beds Glass asks for (`AtmosLayout`); any other layout isn't ours.
+            if delivery == "bridged", let bed = objectLayout.flatMap(AtmosLayout.init(rawValue:)) {
+                return Audio(codec: "TrueHD", layout: bed.rawValue, isTrueHDAtmos: true, isAtmos: true)
             }
             name = "TrueHD"
         case "eac3", "e-ac-3", "ec-3", "ddp":

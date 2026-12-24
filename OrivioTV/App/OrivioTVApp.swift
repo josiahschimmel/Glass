@@ -51,6 +51,7 @@ struct OrivioTVApp: App {
                         ProbeGate.setActive(true)
                         AudioSetup.shared.refreshDisplay()
                         AudioSetup.shared.readRoute()
+                        RearSpeakerTest.shared.startIfOn()
                     }
                     if phase == .background { ProbeGate.setActive(false) }
                 }

@@ -35,7 +35,7 @@ targets:
     info:
       path: Config/Info.plist
       properties:
-        CFBundleDisplayName: "Glass"
+        CFBundleDisplayName: "Glass 2.0"
         # tvOS ignores it; Sideloadly's validator rejects the IPA without it.
         LSRequiresIPhoneOS: true
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
@@ -45,21 +45,21 @@ targets:
         UIBackgroundModes:
           - audio
         CFBundleURLTypes:
-          - CFBundleURLName: com.josiahschimmel.glass
+          # Not glass, stremio or orivio: those stay with the current Glass, whose
+          # Top Shelf links would otherwise open whichever app tvOS picked.
+          - CFBundleURLName: com.josiahschimmel.glass2
             CFBundleURLSchemes:
-              - glass
-              - stremio
-              - orivio
+              - glass2
           # Install-unique callback scheme so Top Shelf links land in this install.
-          - CFBundleURLName: com.josiahschimmel.glass.callback
+          - CFBundleURLName: com.josiahschimmel.glass2.callback
             CFBundleURLSchemes:
               - "$(PRODUCT_BUNDLE_IDENTIFIER)"
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSLocalNetworkUsageDescription: "Glass runs a small page on your network so you can add add-ons and keys from your phone."
+        NSLocalNetworkUsageDescription: "Glass 2.0 runs a small page on your network so you can add add-ons and keys from your phone, and sends the rear speaker test to your laptop when you turn it on."
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass
+        PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass2
         DEVELOPMENT_TEAM: CYCSPZ5MTR
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.9"
@@ -71,10 +71,10 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Config/OrivioTV.entitlements
       configs:
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass
+          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass2
           CODE_SIGN_ENTITLEMENTS: Config/OrivioTV-Debug.entitlements
         Profile:
-          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass
+          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass2
           CODE_SIGN_ENTITLEMENTS: Config/OrivioTV-Debug.entitlements
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
     preBuildScripts:
@@ -129,7 +129,7 @@ targets:
     info:
       path: OrivioTopShelf/Info.plist
       properties:
-        CFBundleDisplayName: Glass
+        CFBundleDisplayName: "Glass 2.0"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
@@ -138,7 +138,7 @@ targets:
     settings:
       base:
         # Must stay prefixed by the app's id; moves with it.
-        PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass.topshelf
+        PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass2.topshelf
         DEVELOPMENT_TEAM: CYCSPZ5MTR
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.9"
@@ -148,10 +148,10 @@ targets:
         CODE_SIGN_ENTITLEMENTS: OrivioTopShelf/OrivioTopShelf.entitlements
       configs:
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass.topshelf
+          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass2.topshelf
           CODE_SIGN_ENTITLEMENTS: OrivioTopShelf/OrivioTopShelf-Debug.entitlements
         Profile:
-          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass.topshelf
+          PRODUCT_BUNDLE_IDENTIFIER: com.josiahschimmel.glass2.topshelf
           CODE_SIGN_ENTITLEMENTS: OrivioTopShelf/OrivioTopShelf-Debug.entitlements
   GlassUITests:
     type: bundle.ui-testing

@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// First launch, two steps, neither skippable:
+/// First launch, two steps. The manifest is required; Trakt is optional:
 /// 1. the one AIOStreams manifest URL, then
-/// 2. Connect Trakt by QR code (device code), started on appear.
+/// 2. Connect Trakt by QR code (device code), started on appear. "Continue to
+///    Glass" is always there and finishes without Trakt.
 /// Menu/Back does nothing here: it can't dismiss the flow or skip a step. It
 /// still closes the "Paste from Phone" sheet back to step 1. A relaunch with a
-/// manifest saved but Trakt not yet connected resumes at step 2. Installs that
+/// manifest saved but step 2 not finished resumes at step 2. Installs that
 /// finished onboarding never see this again (`onboarding.completed.v1`, RootView).
 struct WelcomeFlow: View {
     enum Step { case manifest, trakt }
@@ -130,28 +131,26 @@ struct WelcomeFlow: View {
                     Text(traktFlow.status).textStyle(.meta)
                 }
                 .padding(.top, 6)
-                if traktFlow.failed {
-                    if TraktService.isConfigured {
+                HStack(spacing: 24) {
+                    if traktFlow.failed, TraktService.isConfigured {
                         Button("Get New Code") { startTrakt() }
                             .buttonStyle(PrimaryCapsuleStyle(minWidth: 320))
-                            .focused($focus, equals: "newCode")
-                    } else {
-                        // Nothing can connect without a client ID; don't strand the viewer.
-                        Button("Continue to Glass") { finish() }
-                            .buttonStyle(PrimaryCapsuleStyle(minWidth: 320))
-                            .focused($focus, equals: "newCode")
                     }
+                    // Outside any condition, so it keeps focus as the code arrives or fails.
+                    Button("Continue to Glass") { finish() }
+                        .buttonStyle(PrimaryCapsuleStyle(minWidth: 320))
+                        .focused($focus, equals: "skip")
                 }
+                .padding(.top, 12)
             }
             .frame(maxWidth: 780, alignment: .leading)
         }
         .padding(60)
         .background { GlassSurface(shape: RoundedRectangle(cornerRadius: 40, style: .continuous), dark: true) }
-        // Something has to hold focus while the code waits, so Menu reaches
+        // The button holds focus while the code waits, so Menu reaches
         // `onExitCommand` above instead of sending the app to the Home screen.
-        .focusable(!traktFlow.failed)
-        .focused($focus, equals: "trakt")
-        .defaultFocus($focus, traktFlow.failed ? "newCode" : "trakt")
+        // The step itself must not be focusable: it would take the button's focus.
+        .defaultFocus($focus, "skip")
         .onAppear {
             if trakt.isSignedIn { finish() } else { startTrakt() }
         }
@@ -160,16 +159,16 @@ struct WelcomeFlow: View {
 
     private func startTrakt() {
         traktFlow.cancel()
+        // Before "Get New Code" goes away, so focus is never lost.
+        focus = "skip"
         let flow = traktFlow
         guard TraktService.isConfigured else {
             flow.url = nil
             flow.code = nil
             flow.status = TraktConnect.notConfiguredMessage
             flow.failed = true
-            focus = "newCode"
             return
         }
-        focus = "trakt"
         flow.task = Task { @MainActor in
             do {
                 try await TraktConnect.run(flow, trakt: trakt)
@@ -180,7 +179,6 @@ struct WelcomeFlow: View {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 flow.status = error.localizedDescription
                 flow.failed = true
-                focus = "newCode"
             }
         }
     }

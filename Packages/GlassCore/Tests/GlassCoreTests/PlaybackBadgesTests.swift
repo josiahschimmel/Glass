@@ -2,11 +2,13 @@ import XCTest
 @testable import GlassCore
 
 final class PlaybackBadgesTests: XCTestCase {
-    func testOnlyTrueHDWithLive512RendererGetsDolbySymbol() {
+    func testOnlyTrueHDWithALiveRendererGetsDolbySymbol() {
         let bed = PlaybackBadges.audio(codec: "truehd", layout: "7.1", delivery: "bridged", objectLayout: "5.1.2")
         XCTAssertEqual(bed?.text, "TrueHD Atmos · 5.1.2")
         XCTAssertEqual(bed?.isTrueHDAtmos, true)
-        for layout in [nil, "7.1.4"] as [String?] {
+        XCTAssertEqual(PlaybackBadges.audio(codec: "truehd", layout: "7.1", delivery: "bridged", objectLayout: "7.1.4")?.text,
+                       "TrueHD Atmos · 7.1.4", "the experimental Atmos layout")
+        for layout in [nil, "9.1.6"] as [String?] {
             let plain = PlaybackBadges.audio(codec: "TrueHD", layout: "7.1", delivery: "bridged",
                                              joc: true, objectLayout: layout)
             XCTAssertEqual(plain?.text, "TrueHD · 7.1")

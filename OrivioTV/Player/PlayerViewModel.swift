@@ -289,7 +289,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func chooseEngine() -> EngineKind {
-        decisions.log("engine", "AetherEngine", "VOD: TrueHD 5.1.2 (.render(.l512)) and Dolby Vision Profile 7 → 8.1")
+        decisions.log("engine", "AetherEngine", "VOD: TrueHD \(RearSpeakerTest.atmosLayout.rawValue) (object render) and Dolby Vision Profile 7 → 8.1")
         return .aether
     }
 

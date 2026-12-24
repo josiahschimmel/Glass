@@ -1,5 +1,86 @@
 # Glass v1 handoff
 
+## Glass 2.0 (this branch only)
+
+`claude/rear-speaker-test` builds a separate app, **Glass 2.0**, installed beside the current Glass. `main` and every other branch still build `com.josiahschimmel.glass`.
+
+- App `com.josiahschimmel.glass2`, Top Shelf `com.josiahschimmel.glass2.topshelf`, both named "Glass 2.0", in `project.yml`, every configuration of `Glass.xcodeproj` and the two Info.plists. Version stays 0.21 (21).
+- `scripts/make-ipa.sh`: `DIST_ID` is the new id, and packaging stops with an error if an app or extension in either IPA carries anything else. It prints the ids and names read back from the IPA. Codemagic and GitHub only call this script.
+- **Links**: Glass 2.0 registers `glass2://` and its own id, not `glass`, `stremio` or `orivio`. With two apps claiming `glass://`, the current Glass's Top Shelf links could have opened the wrong one.
+- **Shared storage**: nothing collides. The Top Shelf file is the only thing in the app group and is named after the app id (`topshelf-<id>.json`). Settings, sign-ins and caches are in each app's own container, so Glass 2.0 starts empty. An unsigned IPA carries no entitlements; whether there is a group at all is up to the sideloader.
+- **Ports are per device**: with the current Glass playing in the background, the disk cache (8097) or log server (8123) of one app could be answered by the other. Close the current Glass before testing.
+- Icon and Top Shelf art: the glass mark with a "2.0" badge (`scripts/badge-icons.py`).
+- **Trakt is optional at first launch**: step 2 always shows "Continue to Glass", focused by default. It cancels the waiting code and completes onboarding (`OrivioTV/Screens/Onboarding/WelcomeFlow.swift`). Not yet compiled or run on an Apple TV.
+
+## Rear speaker test (Stage 2, experimental, off by default)
+
+`claude/rear-speaker-test` from `codex/v0.21-p0-p1-fixes` at `9c08145`, draft PR #46. Owner-approved on this branch only, though it touches the Atmos path and the engine pin. Not stacked on #44 or #45. Do not merge. Codemagic built `2fedc81` and passed its 81 tap tests; all 277 GlassCore tests passed on `8dfd009`, one test line later. No Swift has changed since. Nothing has run on an Apple TV, an Arc or Windows yet.
+
+Question it answers: how late is the Sonos Arc, and does that stay the same after pauses, skips and film changes? Target: other rear speakers within about 10 ms of it.
+
+- **Engine**: `scripts/fetch-patched-engine.sh` clones AetherEngine 7.83.1, checks `83ca751` and applies `Packages/GlassPlayback/Patches/aetherengine-7.83.1-rears-tap.patch` in the git-ignored `Vendor/AetherEngine`; `GlassPlayback` points there with the same traits, and `make-ipa.sh` runs the script. Run it before opening a fresh checkout in Xcode. The patch adds `installAudioTap(channels: .rearsAndFront)`: the rear pair (surrounds of 5.1.2, backs of 7.1.4, by label) and a third of L+R+C, stamped with true source time. Mono taps are unchanged. Tests: Codemagic workflow `glass-engine-tap-tests`.
+- **Glass**: Settings → Subtitles & Audio → Rear speaker test. On: a LAN server on 8777 (8778, 8779), a six-digit code, one laptop at a time. `OrivioTV/Player/Engine/RearSpeakerTest.swift` sends the sound, ten clock readings a second and events; no titles or links. Off: no listener, tap or timer, and the bed is 5.1.2. Messages and rules are in GlassCore (`RearSpeakerWire`, `RearSpeakerPolicy`).
+- **Atmos layout** (7.1.4, `.l714`) exists only while the test is on; turning the test off clears it.
+- **Laptop**: `tools/rear-speaker-test` (README there, steps in `HOW-TO.txt`). Built for Windows with `build.sh`; the .exe is not committed.
+- **Why the clock message carries `axisShift`**: after a skip AVPlayer can place a segment a frame or more off its advertised start, and the engine corrects its axis map when it measures that. Such a correction would look like the Arc moving, so the report shows both and marks a change that matches.
+- **Phone check**: a phone beside the laptop at the main seat records a minute while the rears play the front's sound too, 85 to 135 ms after the Arc for 30 seconds and as much ahead of it for 30, at a gap that changes every second (`phoneGap` in `engine.h`). `phone_check.py` knows the gaps and reads the error off them, one answer per half, without the laptop's clocks or measurements.
+
+Fixed after Codex's review of `818b4a6`:
+
+1. **Stop** clears the timeline and the buffered sound at once, with a 5 ms fade. Nothing plays until a new film.
+2. **Track change**: every film and every audio track has its own number, only going up. The laptop drops sound, readings and events from an older one, drops what is buffered when Glass reports no TrueHD Atmos, and plays only after Glass reports it again. Glass forgets the old bed at once on a track change and ignores reports for 1.5 s. The discontinuity flag now replaces what was held from that point on.
+3. **Clock reset**: the sync is not ready again until it has 20 fresh readings, and the delay is measured again.
+4. **Unknown segment time**: the segment is skipped and counted in the report, never stamped with `playlistShiftSeconds`.
+5. **Unlabelled channels** are refused, and the page says so. `AudioTapRearsRoundTripTests` sends 5.1.2 and 7.1.4 beds with a different level per channel through the real muxer, demuxer and tap.
+6. **Off restores 5.1.2.**
+
+Fixed after Codex's review of the laptop half at `8dfd009` (laptop program version 3; no Swift changed, so the Glass 2.0 build from `2fedc81` still fits):
+
+1. **No rears on a stale delay.** Whatever asks for a new measurement (`pending_` in `engine.h`) stays asked for until one works, in every mode, and the rears are silent till then. A failure goes in the table once and it keeps trying. Listen measures first if one is owed. A lost connection, a replaced Apple TV clock or another mic voids the delay. If the laptop's own path moves over 5 ms, the rears stop until new chirps and a new Arc measurement. The new tests fail on the old engine with the 40 ms error Codex found.
+2. **Phone check** counts seconds that really played and needs 60 without a break. Anything else cancels it, with the reason on the page and in the report.
+3. **`phone_check.py`** never averages the halves. Each has its middle value, spread and number of agreeing windows (8 of 11 needed); halves over 2 ms apart, or an error near -20 ms, get a warning; weak evidence is INCONCLUSIVE. Each half is now judged by what the other doesn't have. The old way of removing echoes could answer 43 ms early when the truth was 20. Tests: `test_phone_check.py`.
+4. **Verdict**: steady means lowest to highest within 10 ms, and range and largest deviation are always given. Failed rows, and rows made after the laptop's own path moved, don't count. The report keeps "does it hold still" apart from "are the rears in time".
+5. **Clock match** is called an estimate wherever it is shown.
+6. **Steps**: the laptop's built-in speakers are enough; a VPN matters only if it blocks devices at home.
+
+Fixed after Codex's full audit of `0e3ed44` (laptop program version 4; still no Swift changes):
+
+1. **Old mic sound is never a measurement.** The engine keeps the time of the last mic callback, silent or not. A measurement needs seven unbroken seconds recorded after the last event and up to now, and new frames since the last try.
+2. **One decision on validity**, `invalid()` in `engine.h`, for the rears and the table. A rejected measurement is shown once and changes nothing else. Sound card stamps go out of date after half a second, and not knowing isn't the same as not having moved. Stamps lost for good, or a mic skip without stamps, want new chirps. New chirps always want a new Arc measurement.
+3. **Phone check** compares elapsed time with frames played, watches for gaps, and keeps going 3 s past the 60 before it says finished, because the clock needs about 2 s to be sure of a skip.
+4. **`phone_check.py`** also looks at each half in six separate 5 s pieces, and takes the program's report as its second argument. It passes only when both agree. An inconclusive result gives no numbers.
+5. **A moved sound path** mutes the rears and cancels a phone check at once. Back within 3 s, they return by themselves; otherwise new chirps.
+6. **Answers worked out with the lock down** are thrown away if anything relevant changed (`work_`, `calibration_`).
+7. **A lost connection** reaches the engine at once (3 s before, with the clock connection hanging), and messages carry a connection number so a late one can't touch the next session. Test: `test_connection.py`.
+8. **Following switched off** is labelled, with the delay in use beside the latest one, on the page and in the report.
+
+Fixed in Claude's own audit of `ade8789` (laptop program version 5; still no Swift changes):
+
+1. **Phone check redesigned.** With real speech and music in two simulated living rooms the old one was clear in 10 of 84 tries (never wrong): a gap that stays the same hides among the room's echoes. The gap now changes every second. In the same rooms: 143 of 144 clear, worst error 0.75 ms; driven by the engine itself, 64 of 64, within 0.1 ms in 54 of them; no answer in 200 recordings without a check in them.
+2. **`phone_check.py`** took an echo as loud as the straight sound for it, and was 41 ms off. It now looks for the straight sound over the whole range, believes nothing over 45 ms, and no longer ends with PASSED whatever the answer was: it says whether the check counts, and whether the rears were within 10 ms.
+3. **Chirps the mic can't hear** no longer block the whole evening. The Arc's delay is still written down, marked not counted; the rears stay off. Chirps that were heard but came out unsteady are played again by themselves, and how they went isn't hidden behind "Paused" any more.
+4. **Find new devices** opens a mic or speakers again that are open but dead. The page already told people to press it for that, and it did nothing.
+5. **Reasons.** A failed line says what was wrong (mic, player clock, film sound, or too quiet) instead of always blaming the volume, the page says how many more seconds of film it needs, and the report ends with the figures behind it.
+6. **Clock match**: the quickest message there and the quickest back are taken separately. On simulated Wi-Fi it varies by 0.02 to 0.06 ms (was 0.08 to 0.26), 0.41 at worst (was 1.44).
+7. **1 to 2 ms of wobble** in Glass's clock readings stopped every measurement without a word. One limit, 2 ms, now decides it everywhere.
+8. **Windows**: waiting for data with `select` instead of a receive timeout, which Windows doesn't promise a connection survives; a mic that refuses raw sound is opened the normal way; a speaker clock from before the speakers were opened again isn't used, nor released on another thread.
+9. `build.sh` patches miniaudio again when the patch script changed.
+
+The room simulations used pyroomacoustics and downloaded speech and scores, and aren't in the repo. `test_phone_check.py` covers the same ground with made-up sound.
+
+Known limits: without sound card stamps, a delay change with no skip can't be seen until the next chirps. Under Wine stamps aren't real: in the three phone checks that ran to the end the rears were 10 to 17 ms off, the recording said so clearly each time, and the program saw nothing wrong. Whether real Windows does better is for the home test. In the recording, rears off by 6 ms or more for 10 s always showed; silent for 10 s showed in 45 of 48 tries, for 5 s in 32. Shorter breaks are the program's half of the check. Up to 5 ms for a few seconds isn't warned of: a voice moving along the Arc does 3 or 4. In a scene that comes mostly off the side walls the Arc measures about 1.5 ms later. An echo clearly louder than the Arc's straight sound would be taken for it.
+
+Codex's points not acted on yet: a consistent snapshot of player time, axis and rate (4C); the up-to-9 s mute while re-measuring, fine for a test but not for a final player; a two-hour run. On a file whose cues don't match its keyframes, a resume or skip can still leave the first seconds of rears unsent.
+
+### Stage 3 (not started; only after the home test)
+
+Four outside channels from a 7.1.4 render: `rearLeft`, `rearRight`, `topRearLeft`, `topRearRight`. HDMI keeps the other eight.
+
+- **Copy first, then mute.** The Stage 2 tap reads finished HLS segments. If the four channels are zeroed before those are written, the tap hears silence. So split in the renderer, around `SpatialAudioBridge.encodePending()`, after the gain stages and before `sink.submit()`: copy the four planes into buffers of our own on a bounded queue, then zero them in the buffer bound for HDMI. Keep no pointer into the engine's planes.
+- Work out the time stamps again at that point; the segment tap's don't carry over.
+- Mute nothing unless the receiver is connected, in sync and ready. About 10 s of sound is already encoded ahead when a receiver drops, so plan for getting those channels back. A lost receiver must never leave the film without them.
+- Try both: 7.1.4 with four silent channels, and the eight remapped into a smaller layout. Listen to what the Arc plays; the Atmos badge proves nothing.
+
 ## 0.21 (21) on codex/v0.21-p0-p1-fixes — `09712b4`
 
 - `.github/workflows/build-tvos-ipa.yml`, `project.yml`, `Glass.xcodeproj/project.pbxproj` — Trakt injection and release versions.
