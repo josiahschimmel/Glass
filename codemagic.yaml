@@ -38,6 +38,7 @@ workflows:
           export GLASS_BUILD_RESULTS="$CM_BUILD_DIR/artifacts/GlassBuild"
           mkdir -p "$GLASS_BUILD_RESULTS"
           UNSIGNED=1 ./scripts/make-ipa.sh 2>&1 | tee "$GLASS_BUILD_RESULTS/make-ipa.log"
+          cp Glass.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved "$GLASS_BUILD_RESULTS/"
     artifacts:
       - ipa_out/Glass-tvOS-unsigned.ipa
       - $CM_BUILD_DIR/artifacts/GlassBuild

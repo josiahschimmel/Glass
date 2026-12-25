@@ -143,6 +143,7 @@ protocol PlaybackEngine: AnyObject {
     /// Seconds buffered ahead of the playhead (absolute time).
     var bufferedTime: Double { get }
     var isPlaying: Bool { get }
+    var isSeeking: Bool { get }
     var isReady: Bool { get }
     var naturalSize: CGSize { get }
     var chapters: [Chapter] { get }
@@ -161,10 +162,14 @@ protocol PlaybackEngine: AnyObject {
     /// Bridge for Picture in Picture on the native engine.
     var avPlayerLayer: AVPlayerLayer? { get }
 
-    func start(url: URL, headers: [String: String], startAt: Double)
+    var needsForegroundVideoRestore: Bool { get }
+    var pictureInPictureActive: Bool { get set }
+    func restoreVideo() async throws
+    func start(url: URL, headers: [String: String], startAt: Double, autoplay: Bool)
     func play()
     func pause()
-    func seek(to time: Double, completion: @escaping (Bool) -> Void)
+    func seek(to time: Double, report: @escaping (SeekTracker.Result) -> Void)
+    func checkStalledSeek(paused: Bool, online: Bool)
     func select(audio: EngineTrack)
     /// Embedded subtitle selection (nil = none). Text cues are fetched with `subtitleParts(at:)`.
     func select(subtitle: EngineTrack?)

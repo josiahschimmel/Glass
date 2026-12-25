@@ -11,7 +11,7 @@ options:
     tvOS: "17.4"
   createIntermediateGroups: true
 packages:
-  # Pins AetherEngine 7.83.1 with TrueHDObjectAudio and DolbyVisionFelCurves.
+  # Pins AetherEngine 7.85.0 with TrueHDObjectAudio and DolbyVisionFelCurves.
   GlassPlayback:
     path: Packages/GlassPlayback
   # Manifest URL, English subtitles, search session, sync decisions. No engine.
@@ -64,8 +64,8 @@ targets:
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "3"
-        MARKETING_VERSION: "0.21"
-        CURRENT_PROJECT_VERSION: "21"
+        MARKETING_VERSION: "0.22"
+        CURRENT_PROJECT_VERSION: "22"
         ENABLE_USER_SCRIPT_SANDBOXING: false
         ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
         CODE_SIGN_ENTITLEMENTS: Config/OrivioTV.entitlements
@@ -143,8 +143,8 @@ targets:
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "3"
-        MARKETING_VERSION: "0.21"
-        CURRENT_PROJECT_VERSION: "21"
+        MARKETING_VERSION: "0.22"
+        CURRENT_PROJECT_VERSION: "22"
         CODE_SIGN_ENTITLEMENTS: OrivioTopShelf/OrivioTopShelf.entitlements
       configs:
         Debug:

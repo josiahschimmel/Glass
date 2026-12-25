@@ -46,6 +46,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
         self.live = isLive
         do {
             let core = try AetherEngine()
+            // Avoid a second continuous read of interleaved video. Aether
+            // still recovers bitmap cues spanning the landing after a seek.
+            core.maximumSubtitleAdvanceSeconds = 0
             self.core = core
             let surface = AetherPlayerView(frame: .zero)
             core.bind(view: surface)
@@ -122,6 +125,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
     var currentTime: Double { core?.currentTime ?? 0 }
     var duration: Double { core?.duration ?? 0 }
     var bufferedTime: Double { core?.bufferedPosition ?? 0 }
+    var isSeeking: Bool { core?.isSeeking == true }
     var isPlaying: Bool { core?.state == .playing }
     var isReady: Bool { ready }
     var naturalSize: CGSize {
@@ -150,10 +154,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
     var subtitleTracks: [EngineTrack] { subtitles }
     var supportsAudioDelay: Bool { true }
     var audioDelay: Double {
-        get { core?.audioDelaySeconds ?? delayValue }
+        get { loadTask == nil ? delayValue : (core?.audioDelaySeconds ?? delayValue) }
         set {
             delayValue = newValue
-            core?.setAudioDelay(newValue)
+            if loadTask != nil { core?.setAudioDelay(newValue) }
         }
     }
     var downloadedBytes: Int64 { 0 }
@@ -288,7 +292,19 @@ final class AetherPlaybackEngine: PlaybackEngine {
             .store(in: &bag)
     }
 
-    func start(url: URL, headers: [String: String], startAt: Double) {
+    var needsForegroundVideoRestore: Bool { core?.needsForegroundVideoRestore == true }
+    var pictureInPictureActive: Bool {
+        get { core?.pictureInPictureActive == true }
+        set { core?.pictureInPictureActive = newValue }
+    }
+
+    func restoreVideo() async throws {
+        try await core?.reloadAtCurrentPosition { $0.autoplay = false }
+    }
+
+    private var wantsPlayback = false
+
+    func start(url: URL, headers: [String: String], startAt: Double, autoplay: Bool) {
         guard let core else {
             delegate?.engine(self, state: .failed(bootError ?? "AetherEngine failed to start."))
             return
@@ -300,13 +316,17 @@ final class AetherPlaybackEngine: PlaybackEngine {
         sourceBytes = .unknown
         openStartedAt = CFAbsoluteTimeGetCurrent()
         delegate?.engine(self, state: .preparing)
+        wantsPlayback = autoplay
         var options = LoadOptions()
+        options.autoplay = autoplay
+        options.audioDelaySeconds = delayValue
         options.objectAudioRendering = .render(.l512)
         options.foldsDolbyVisionFEL = true
         options.dolbyVisionHandling = .automatic
         options.panelPresentsDolbyVision = true
         options.preferDualLayerDolbyVision = false
         options.generatesBackgroundScrubPreviews = false
+        options.skipsContainerAttachments = true
         options.isLive = live
         options.httpHeaders = headers
         options.preferredAudioLanguages = preferredAudioLanguages
@@ -327,9 +347,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 _ = try await core.load(url: url, startPosition: resume, options: options)
                 guard let self, !Task.isCancelled else { return }
                 self.trace?.mark("engine load returned")
-                core.play()
+                if self.wantsPlayback && !core.needsForegroundVideoRestore { core.play() }
+                else { core.pause() }
                 if self.rateValue != 1 { core.setRate(self.rateValue) }
-                if self.delayValue != 0 { core.setAudioDelay(self.delayValue) }
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.trace?.mark("engine load failed")
@@ -338,15 +358,79 @@ final class AetherPlaybackEngine: PlaybackEngine {
         }
     }
 
-    func play() { core?.play() }
-    func pause() { core?.pause() }
+    func play() {
+        guard !needsForegroundVideoRestore else { return }
+        wantsPlayback = true
+        core?.play()
+    }
+    func pause() {
+        wantsPlayback = false
+        core?.pause()
+    }
 
-    func seek(to time: Double, completion: @escaping (Bool) -> Void) {
-        guard let core else { completion(false); return }
-        Task {
+    private var seekObservation: AnyCancellable?
+    private var seekReport: ((SeekTracker.Result) -> Void)?
+    private var seekRequest = 0
+    private var seekTracker = SeekTracker()
+
+    func seek(to time: Double, report: @escaping (SeekTracker.Result) -> Void) {
+        guard let core else { report(.rejected(noSession: true)); return }
+        seekObservation = nil
+        seekReport?(.superseded)
+        seekReport = report
+        seekRequest += 1
+        let request = seekRequest
+        Task { [weak self] in
+            guard let self, self.seekRequest == request else { return }
+            self.seekTracker = SeekTracker()
+            // Aether publishes synchronously on MainActor. Subscribe before
+            // issuing the request and preserve ordering, including rejections.
+            self.seekObservation = core.seekEvents.sink { [weak self] event in
+                guard let self, self.seekRequest == request else { return }
+                self.receiveSeek(event)
+            }
             await core.seek(to: time)
-            completion(true)
         }
+    }
+
+    private func receiveSeek(_ event: SeekEvent) {
+        guard event.origin == .programmatic || event.origin == .deferred else { return }
+        let outcome: SeekTracker.Result
+        switch event.outcome {
+        case .began:
+            seekTracker.began(id: event.id, deferred: event.origin == .deferred)
+            return
+        case .stalled: outcome = .stalled
+        case .landed(let time): outcome = .landed(time)
+        case .superseded: outcome = .superseded
+        case .rejected(let reason): outcome = .rejected(noSession: reason == .noActiveSession)
+        @unknown default: return
+        }
+        guard let result = seekTracker.receive(id: event.id, result: outcome) else { return }
+        reportSeek(result)
+    }
+
+    func checkStalledSeek(paused: Bool, online: Bool) {
+        guard let core else { return }
+        // Read the live signals: the delegate maps .seeking and buffering
+        // to the same UI state and delivers those transitions asynchronously.
+        let working = core.isSeeking || core.seekTarget != nil || core.state == .seeking
+            || core.state == .loading || core.playbackPhase == .stalled(reconnecting: true)
+        if let result = seekTracker.checkStall(at: ProcessInfo.processInfo.systemUptime,
+                                                clock: core.currentTime, playing: core.state == .playing,
+                                                paused: paused, online: online,
+                                                buffering: core.isBuffering, working: working) {
+            reportSeek(result)
+        }
+    }
+
+    private func reportSeek(_ result: SeekTracker.Result) {
+        let report = seekReport
+        if result != .stalled {
+            seekReport = nil
+            seekObservation = nil
+        }
+        report?(result)
     }
 
     func select(audio track: EngineTrack) {
@@ -386,6 +470,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
         loadTask = nil
         firstFrameFallback?.cancel()
         firstFrameFallback = nil
+        seekRequest += 1
+        seekObservation = nil
+        seekReport = nil
         bag.removeAll()
         core?.stop(resetDisplayCriteria: resetDisplayCriteria)
         registeredSecrets.forEach { EngineLog.unregisterSecret($0) }
