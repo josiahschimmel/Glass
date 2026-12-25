@@ -76,7 +76,13 @@ final class PlayerViewModel: ObservableObject {
         // Item 10: every real pause/resume after the first frame (remote,
         // touch surface, PiP, the Atmos pause grace) drives the audio badge.
         didSet {
-            guard firstFrameShown, oldValue != isPaused else { return }
+            guard oldValue != isPaused else { return }
+            pauseRevision &+= 1
+            guard firstFrameShown else {
+                // Before ready, the same task slot still owns the load timeout.
+                if !isPaused, isActive, openedAt != nil { armFirstFrameWatchdog() }
+                return
+            }
             if isPaused { audioBadge.paused() } else { audioBadge.resumed() }
         }
     }
@@ -162,6 +168,7 @@ final class PlayerViewModel: ObservableObject {
     private let cacheOwner = UUID()
     /// Numbers the seeks in the diagnostics capture.
     private var seekCount = 0
+    private var pauseRevision = 0
     private var audioSelection = AudioTrackSelection()
     /// The engine opened on an acceptable track and the policy left it (logged once).
     private var keptEngineAudio = false
@@ -551,7 +558,7 @@ final class PlayerViewModel: ObservableObject {
         watchdog?.cancel()
         watchdog = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 25_000_000_000)
-            guard let self, !Task.isCancelled, !self.firstFrameShown, !self.isPaused else { return }
+            guard let self, self.isActive, !Task.isCancelled, !self.firstFrameShown, !self.isPaused else { return }
             self.decisions.log("watchdog", "first frame", "none 25 s after open")
             self.handleFailure("No picture after the stream opened.")
         }
@@ -786,7 +793,8 @@ final class PlayerViewModel: ObservableObject {
         nudgeDelta = nil
         if target < currentTime { sessionFloor = min(sessionFloor, target) }
         if let r = introRange, target < r.lowerBound { introDismissed = false }
-        let stayPaused = keepPaused ?? isPaused
+        seekPlayWatch?.cancel()
+        let revision = pauseRevision
         // `[seek] #n from=… target=… ms=… route=…` in the diagnostics capture
         // (release builds too); the cache tags its serve lines with the same #n.
         seekCount += 1
@@ -799,6 +807,8 @@ final class PlayerViewModel: ObservableObject {
             let ms = Int((CFAbsoluteTimeGetCurrent() - seekStarted) * 1000)
             PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route)")
             guard let self, self.isActive, let e, self.engine === e else { return }
+            guard self.seekCount == seekID else { return }
+            let stayPaused = self.pauseRevision == revision ? (keepPaused ?? self.isPaused) : self.isPaused
             if stayPaused { e.pause() }
             self.armSeekPlayWatch(for: e, expectPlaying: !stayPaused, from: target)
         }

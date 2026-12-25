@@ -10,23 +10,22 @@ final class LinkFiltersTests: XCTestCase {
                                hdrOnly: false, dolbyVisionOnly: false, cachedOnly: false, minimumSizeBytes: floor)
     }
 
-    // S1
-    func testAShortEpisodeIsNoLongerHiddenBySize() {
-        let floor = LinkSizeFloor.minimumBytes(runtimeMinutes: 22, isEpisode: true)
-        XCTAssertEqual(floor, 44 * mb)
-        XCTAssertTrue(passes(180 * mb, floor: floor))
-        // A sample file is still hidden.
-        XCTAssertFalse(passes(20 * mb, floor: floor))
-        // The old flat floor hid it.
-        XCTAssertFalse(passes(180 * mb, floor: LinkSizeFloor.defaultBytes))
+    func testFlatFloorForMoviesAndEpisodes() {
+        for episode in [true, false] {
+            for runtime in [nil, 0, 22, 148, Int.max] {
+                let floor = LinkSizeFloor.minimumBytes(runtimeMinutes: runtime, isEpisode: episode)
+                XCTAssertEqual(floor, 250 * mb)
+                XCTAssertFalse(passes(250 * mb - 1, floor: floor))
+                XCTAssertTrue(passes(250 * mb, floor: floor))
+            }
+        }
     }
 
-    func testTheFloorScalesWithRuntimeAndKeepsTheOldCap() {
-        XCTAssertEqual(LinkSizeFloor.minimumBytes(runtimeMinutes: 45, isEpisode: true), 90 * mb)
-        XCTAssertEqual(LinkSizeFloor.minimumBytes(runtimeMinutes: 10, isEpisode: true), 40 * mb)
-        XCTAssertEqual(LinkSizeFloor.minimumBytes(runtimeMinutes: 148, isEpisode: false), LinkSizeFloor.defaultBytes)
-        XCTAssertEqual(LinkSizeFloor.minimumBytes(runtimeMinutes: nil, isEpisode: false), LinkSizeFloor.defaultBytes)
-        XCTAssertEqual(LinkSizeFloor.minimumBytes(runtimeMinutes: nil, isEpisode: true), 50 * mb)
+    func testRuntimeOverflow() {
+        XCTAssertNil(LinkSizeFloor.runtimeMinutes("\(Int.max)h"))
+        XCTAssertNil(LinkSizeFloor.runtimeMinutes("1h \(Int.max)m"))
+        XCTAssertNil(LinkSizeFloor.runtimeMinutes("\(Int.max)0 min"))
+        XCTAssertNil(LinkSizeFloor.runtimeMinutes("-5 min"))
     }
 
     func testTheDefaultFloorIsUnchangedForCallersThatPassNone() {

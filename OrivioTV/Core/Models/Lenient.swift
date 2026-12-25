@@ -12,14 +12,14 @@ extension KeyedDecodingContainer {
 
     func int(_ key: Key) -> Int? {
         if let i = try? decodeIfPresent(Int.self, forKey: key) { return i }
-        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(d) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(exactly: d.rounded(.towardZero)) }
         if let s = try? decodeIfPresent(String.self, forKey: key) { return Int(s.trimmingCharacters(in: .whitespaces)) }
         return nil
     }
 
     func double(_ key: Key) -> Double? {
-        if let d = try? decodeIfPresent(Double.self, forKey: key) { return d }
-        if let s = try? decodeIfPresent(String.self, forKey: key) { return Double(s.trimmingCharacters(in: .whitespaces)) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return d.isFinite ? d : nil }
+        if let s = try? decodeIfPresent(String.self, forKey: key) { return Double(s.trimmingCharacters(in: .whitespaces)).flatMap { $0.isFinite ? $0 : nil } }
         return nil
     }
 
