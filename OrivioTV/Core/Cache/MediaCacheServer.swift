@@ -122,6 +122,9 @@ final class MediaCacheServer {
     /// One past the furthest byte written to the cache file. A write beyond it
     /// makes the filesystem extend the file across the gap.
     private var fileEnd: Int64 = 0
+    /// Index reads from beyond `fileEnd`, never part of `ranges`: a disk read
+    /// there would return the hole.
+    private var farReads = FarReadMemory()
     /// The descriptor hole punches run on, OFF `q` (see `schedulePunch`). Its
     /// own handle, never closed explicitly: every queued punch holds it, so the
     /// descriptor lives until the last punch lands — a session teardown that
@@ -1124,6 +1127,7 @@ final class MediaCacheServer {
         rangeCapable = true
         totalLength = -1
         ranges = []
+        farReads.removeAll()
         loggedRequests = 0
         sideFetchers = [:]
         sideFetchSpans = [:]
@@ -1264,6 +1268,8 @@ final class MediaCacheServer {
         sessionHeaders = nil
         token = ""
         ranges = []
+        farReads.removeAll()
+        fileEnd = 0
         totalLength = -1
         failureReason = nil
         budget = 0
@@ -1337,7 +1343,7 @@ final class MediaCacheServer {
             self.sideFetchers[start] = nil
             self.sideFetchSpans[start] = nil
             if let data, self.writeHandle != nil {
-                self.downloaderWrote(data, at: start, isSideFetch: true)
+                self.sideFetchLanded(data, at: start)
             } else if let status, status == 429 || status == 503, attempt < 3, self.writeHandle != nil {
                 // THE POOL'S THROTTLE, not a back-off of its own: the provider
                 // counts this connection against the same ceiling, so the
@@ -1870,10 +1876,10 @@ final class MediaCacheServer {
         guard start < endExclusive else { sendSimple(connection, "416 Range Not Satisfiable"); return }
 
         requestTrail("\(cacheOnly ? "/t" : "/m") \(method) start=\(start) end=\(endExclusive)"
-            + " covEnd=\(coverageEnd(from: start)) head=\(downloadHead) ranges=\(ranges.count)")
+            + " covEnd=\(servableEnd(from: start)) head=\(downloadHead) ranges=\(ranges.count)")
         // The cache is down for a moment. What is already on disk is still
         // good; anything else comes from the origin, through here.
-        if redirectAll, coverageEnd(from: start) < endExclusive {
+        if redirectAll, servableEnd(from: start) < endExclusive {
             startRelay(connection, method: method, ranged: range != nil, start: start, endExclusive: endExclusive)
             return
         }
@@ -1885,7 +1891,7 @@ final class MediaCacheServer {
         // Cache-only lane: what's on disk or a fast refusal — no jump, no
         // redirect, no waiting on the network.
         if cacheOnly {
-            if coverageEnd(from: start) == start, start < total, method != "HEAD" {
+            if servableEnd(from: start) == start, start < total, method != "HEAD" {
                 sendSimple(connection, "416 Range Not Satisfiable")
                 return
             }
@@ -1899,7 +1905,7 @@ final class MediaCacheServer {
         else {
             let read = CacheReadRoute.Read(
                 start: start, endExclusive: endExclusive, total: total,
-                covered: coverageEnd(from: start) > start, cacheOnly: false,
+                covered: servableEnd(from: start) > start, cacheOnly: false,
                 rangeCapable: rangeCapable)
             switch CacheReadRoute.decide(read, sideFetchMaxBytes: Self.sideFetchMaxBytes) {
             case .sideFetch:
@@ -1991,6 +1997,14 @@ final class MediaCacheServer {
             return
         }
         let available = min(coverageEnd(from: offset), endExclusive)
+        // Not on disk, but held in memory: straight onto the wire. Disk first,
+        // so a read-ahead already under way is never left behind.
+        if available <= offset,
+           let held = farReads.read(at: offset, upTo: Int(min(Int64(Self.chunk), endExclusive - offset))) {
+            sendChunk(connection, reader: reader, offset: offset, data: held,
+                      endExclusive: endExclusive, cacheOnly: cacheOnly, mediaRead: mediaRead)
+            return
+        }
         guard available > offset else {
             // Cache-only lane: the coverage edge is the end of the story —
             // close rather than wait for the network to catch up.
@@ -2395,6 +2409,18 @@ final class MediaCacheServer {
         return offset
     }
 
+    /// How far a reader can be fed from `offset` without the network: disk and
+    /// `farReads` together. Only for answering reads. What to DOWNLOAD goes by
+    /// `coverageEnd`, so the held bytes still reach the disk in their turn.
+    private func servableEnd(from offset: Int64) -> Int64 {
+        var at = offset
+        while true {
+            let next = max(coverageEnd(from: at), farReads.end(from: at))
+            guard next > at else { return at }
+            at = next
+        }
+    }
+
     /// One cached run, and when it first appeared.
     ///
     /// The age is the whole point. Evicting by POSITION throws away the wrong
@@ -2690,6 +2716,41 @@ final class MediaCacheServer {
         PlayerProbe.event("cache", "resolved \(origin.host ?? "?") → \(final.host ?? "?")")
     }
 
+    /// An index read beyond the end of the cache file stays in memory; every
+    /// other side fetch goes to disk as before.
+    private func sideFetchLanded(_ data: Data, at start: Int64) {
+        guard FarReadMemory.belongs(start: start, fileEnd: fileEnd), farReads.hold(data, at: start) else {
+            downloaderWrote(data, at: start, isSideFetch: true)
+            return
+        }
+        PlayerProbe.event("cache", "holding \(data.count >> 10)KB at \(start) in memory,"
+            + " file ends at \(fileEnd)")
+        bytesLanded(data.count)
+        publishSnapshot()
+    }
+
+    /// Bytes arrived from the origin: reset the clocks that call it dead.
+    private func bytesLanded(_ count: Int) {
+        lastWriteAt = Date()
+        demand.bytesArrived()
+        wrongBytesCount = 0
+        // Back and running for a while: the next failure is a new one.
+        if let at = recoveredAt, Date().timeIntervalSince(at) > CacheRecovery.healthyAfter {
+            recoveredAt = nil
+            recoveryAttempts = 0
+        }
+        writtenTotal += Int64(count)
+        // Sliding download-rate window (~2s) for the player's status
+        // panel. On q, like every other write-path field.
+        rateWindowBytes += Int64(count)
+        let elapsed = Date().timeIntervalSince(rateWindowStart)
+        if elapsed >= 2 {
+            measuredRate = Double(rateWindowBytes) / elapsed
+            rateWindowStart = Date()
+            rateWindowBytes = 0
+        }
+    }
+
     fileprivate func downloaderWrote(_ data: Data, at offset: Int64, isSideFetch: Bool = false) {
         guard let writeHandle else { return }
         // The session this chunk belongs to is about to be torn down — a
@@ -2712,24 +2773,7 @@ final class MediaCacheServer {
             }
             if Self.uptime - began >= QueueStallProbe.slow { noteFileSize(writeHandle) }
             fileEnd = max(fileEnd, offset + Int64(data.count))
-            lastWriteAt = Date()
-            demand.bytesArrived()
-            wrongBytesCount = 0
-            // Back and running for a while: the next failure is a new one.
-            if let at = recoveredAt, Date().timeIntervalSince(at) > CacheRecovery.healthyAfter {
-                recoveredAt = nil
-                recoveryAttempts = 0
-            }
-            writtenTotal += Int64(data.count)
-            // Sliding download-rate window (~2s) for the player's status
-            // panel. On q, like every other write-path field.
-            rateWindowBytes += Int64(data.count)
-            let elapsed = Date().timeIntervalSince(rateWindowStart)
-            if elapsed >= 2 {
-                measuredRate = Double(rateWindowBytes) / elapsed
-                rateWindowStart = Date()
-                rateWindowBytes = 0
-            }
+            bytesLanded(data.count)
             addRange(start: offset, end: offset + Int64(data.count))
         } catch {
             failSession("disk write failed: \(error.localizedDescription)", retryable: false)
@@ -3873,6 +3917,8 @@ final class MediaCacheServer {
         punchHandle = nil
         discardCacheFileLocked()
         ranges = []
+        farReads.removeAll()
+        fileEnd = 0
         totalLength = -1
         budget = 0
         windowed = false
