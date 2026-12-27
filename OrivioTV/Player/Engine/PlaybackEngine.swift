@@ -159,6 +159,9 @@ protocol PlaybackEngine: AnyObject {
     var downloadedBytes: Int64 { get }
     /// First bytes of the current open, for the 12 s no-bytes failover.
     var sourceBytes: SourceByteState { get }
+    /// Loading again after an HDMI drop. The engine times this itself, and
+    /// reports `.failed` when no picture comes.
+    var isReopening: Bool { get }
     /// Bridge for Picture in Picture on the native engine.
     var avPlayerLayer: AVPlayerLayer? { get }
 
