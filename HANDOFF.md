@@ -2,7 +2,7 @@
 
 ## Stuck opens and lost Atmos, on `claude/dreamy-ritchie-wwjlj5`
 
-Based on main `6a8ca55`. Owner-approved. **Not compiled**: written on Linux without Swift. No pull request. Josiah starts the builds. The hybrid cache stays on, and AetherEngine, `LoadOptions` and `.render(.l512)` are unchanged.
+Based on main `6a8ca55`. Owner-approved. **Not compiled**: written on Linux without Swift. [Draft PR #48](https://github.com/josiahschimmel/Glass/pull/48). Josiah starts the builds. The hybrid cache stays on, and AetherEngine, `LoadOptions` and `.render(.l512)` are unchanged.
 
 | Commit | Files | Change |
 | --- | --- | --- |
