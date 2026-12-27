@@ -546,8 +546,8 @@ final class MediaCacheServer {
     /// Why the session failed, when it has — published so the UI can stop
     /// pretending a cache is live and fall back to the engine's buffer band.
     private var snapshotFailure: String?
-    /// Last listener state, for the probe ("no session" included).
-    private var snapshotListenerState = "none"
+    /// Read at the start deadline without waiting for a full HUD snapshot.
+    @Atomic private var snapshotListenerState = "none"
     /// Queue-confined master copy of the failure reason.
     private var failureReason: String?
 
@@ -592,9 +592,6 @@ final class MediaCacheServer {
     private var snapshotArchiveWorkers = 0
     private var snapshotArchiveWorkerLimit = 0
     private var snapshotOldest: Int64?
-    /// Mirror of the live session's origin, for beginSession's same-origin
-    /// check (it runs on the main actor, before parking on `q`).
-    private var snapshotOrigin: URL?
     private var snapshotDownloadRate: Double = 0
     private var snapshotWorkerCount = 0
     private var snapshotWindowed = false
@@ -616,8 +613,6 @@ final class MediaCacheServer {
     /// window's hole-punching — a `sync` onto it is a stall the viewer feels
     /// in the gesture itself.
     private var snapshotThumbnailURL: URL?
-    /// The live session's token, for a `beginSession` that can't wait.
-    private var snapshotToken = ""
 
     /// Recompute `snapshotThumbnailURL` from the live session. On q — it reads
     /// the queue-confined session identity.
@@ -630,13 +625,11 @@ final class MediaCacheServer {
         }
         snapshotLock.lock()
         snapshotThumbnailURL = url
-        snapshotToken = token
         snapshotLock.unlock()
     }
 
     private func publishSnapshot() {
         snapshotLock.lock()
-        snapshotOrigin = origin
         snapshotRanges = ranges
         snapshotTotal = totalLength
         snapshotFailure = failureReason
@@ -1019,73 +1012,67 @@ final class MediaCacheServer {
         if parallelLimit < allowed { parallelLimit = allowed }
     }
 
+    /// The last URL handed to a player, even if its start is still queued.
+    /// A same-film reopen must use that token before the server can publish it.
+    @MainActor private var issuedSession: (origin: URL, token: String, owner: UUID)?
+
     /// Start caching `origin` and return the localhost URL to play instead,
     /// or nil when the stream doesn't qualify (non-http, already proxied,
     /// HLS/playlist) or the listener can't start. Ends any previous session.
+    @MainActor
     func beginSession(origin: URL, headers: [String: String]? = nil, owner: UUID,
                       onOriginRefusedRanges: @escaping (String) -> Void) -> URL? {
         guard let scheme = origin.scheme?.lowercased(), scheme == "http" || scheme == "https",
               origin.host != "127.0.0.1", origin.host != "localhost" else { return nil }
         let ext = origin.pathExtension.lowercased()
         guard ext != "m3u8", ext != "m3u" else { return nil }
-        // Flag BEFORE parking on the queue, so already-enqueued heavy jobs
-        // stand aside (see `sessionSwapPending`) — but ONLY for a genuine
-        // swap. Raising it for a SAME-ORIGIN re-entry (DV-first fallback
-        // reload, Try Again, failover retry of the same link — the exact
-        // early-return below) made every queued worker flush ahead of the
-        // sync early-out at `downloaderWrote` — after the worker had already
-        // advanced its write cursor. The bytes were never written and never
-        // retried: silent holes minted right in front of the playhead at
-        // load time, i.e. "plays for a sec then freezes at a cached bit".
-        // `snapshotOrigin` can lag the queue by one publish; the cost of a
-        // stale read is only that a real swap waits behind the backlog.
-        let (liveOrigin, liveToken, listening): (URL?, String, Bool) = {
-            snapshotLock.lock()
-            defer { snapshotLock.unlock() }
-            return (snapshotOrigin, snapshotToken, snapshotListenerState == "ready")
-        }()
-        if liveOrigin != origin { sessionSwapPending = true }
-        // The same film keeps its URL (see RE-ENTRY in `startSessionLocked`).
-        let ownToken = liveOrigin == origin && !liveToken.isEmpty ? liveToken : UUID().uuidString
+        let existingToken = issuedSession.flatMap { $0.origin == origin ? $0.token : nil }
+        let sessionToken = existingToken ?? UUID().uuidString
+        guard let url = Self.proxyURL(for: origin, token: sessionToken) else { return nil }
+        // Only skip queued writes for a real swap. Dropping writes on re-entry
+        // leaves holes in the file the next engine will keep reading.
+        if existingToken == nil { sessionSwapPending = true }
         let handoff = CacheStartHandoff()
-        let started = StartedSession()
         let done = DispatchSemaphore(value: 0)
-        // `.enforceQoS` pulls what is ahead of it on `q` up to this priority.
+        // The engine's first request also runs on q, after this whole block.
         q.async(qos: .userInteractive, flags: .enforceQoS) { [self] in
-            let lateToken = handoff.begin() ? ownToken : nil
-            started.url = startSessionLocked(origin: origin, headers: headers, owner: owner, lateToken: lateToken,
-                                             onOriginRefusedRanges: onOriginRefusedRanges)
+            let start = startSessionLocked(origin: origin, headers: headers, owner: owner, sessionToken: sessionToken,
+                                           onOriginRefusedRanges: onOriginRefusedRanges)
+            let action = handoff.finish(start)
             sessionSwapPending = false
             done.signal()
-        }
-        // DON'T HOLD THE SCREEN. This was a `q.sync`, so opening a film froze
-        // the interface behind everything `q` still had to do for the last one.
-        // The engine's first request is accepted on `q` too, after this start,
-        // so it finds the session ready without anyone waiting here. Only with
-        // a listener up already: until then there is nothing to connect to.
-        if done.wait(timeout: .now() + Self.startWait) == .timedOut {
-            if listening, handoff.leave() {
-                PlayerProbe.event("cache", "session start queued — not waiting for it")
-                return Self.proxyURL(for: origin, token: ownToken)
+            switch action {
+            case .serve:
+                armStartupHold()
+                if start == .ready {
+                    ensurePool()
+                    publishThumbnailURL()
+                }
+            case .discard:
+                teardownSessionLocked()
+            case .notifyPlayer:
+                teardownSessionLocked()
+                DispatchQueue.main.async { onOriginRefusedRanges("the cache could not start") }
+            case .redirect:
+                failSession("could not create the cache file", retryable: false)
             }
-            done.wait()
         }
-        return started.url
+        // Even a start already doing file I/O can miss the deadline. Never
+        // wait again. If the listener is still cold, play direct and let q
+        // discard the unused session before it starts a worker.
+        _ = done.wait(timeout: .now() + Self.startWait)
+        guard handoff.leave(listenerReady: snapshotListenerState == "ready") else {
+            issuedSession = nil
+            return nil
+        }
+        issuedSession = (origin, sessionToken, owner)
+        return url
     }
 
-    /// Longest `beginSession` holds the main thread while `q` is busy.
     private static let startWait: TimeInterval = 0.05
 
-    /// Carries the answer from `q` to the waiting caller. Written before the
-    /// semaphore is signalled and read after, so it needs no lock.
-    private final class StartedSession {
-        var url: URL?
-    }
-
-    /// `lateToken`: the caller has already left with a URL under this token, so
-    /// the session must answer to it, whatever happens here.
-    private func startSessionLocked(origin: URL, headers: [String: String]?, owner: UUID, lateToken: String?,
-                                    onOriginRefusedRanges: @escaping (String) -> Void) -> URL? {
+    private func startSessionLocked(origin: URL, headers: [String: String]?, owner: UUID, sessionToken: String,
+                                    onOriginRefusedRanges: @escaping (String) -> Void) -> CacheStartHandoff.Start {
         // RE-ENTRY FOR THE SAME FILM keeps the live session and hands back
         // the SAME url. Two reasons, and the first is severe:
         //
@@ -1102,24 +1089,19 @@ final class MediaCacheServer {
         // The session is kept, but its URL is only worth handing out if
         // something is actually listening on it — rebuilt in place if not
         // (the token is session state, so the same URL keeps working).
-        if self.origin == origin, !token.isEmpty,
+        if self.origin == origin, token == sessionToken,
            writeHandle != nil, failureReason == nil {
             // Same film, possibly re-entered with refreshed headers (a
             // re-signed link keeps the origin). Keep the bytes; every
             // segment a worker starts from here on carries these headers.
             sessionHeaders = headers
-            guard startListenerLocked() else { return noListener(lateToken, onOriginRefusedRanges) }
-            if let lateToken, lateToken != token {
-                token = lateToken
-                publishThumbnailURL()
-            }
+            guard startListenerLocked() else { return .noListener }
             sessionOwner = owner
             self.onOriginRefusedRanges = onOriginRefusedRanges
-            armStartupHold()
-            return proxyURL(for: origin)
+            return .reused
         }
         teardownSessionLocked()
-        guard startListenerLocked() else { return noListener(lateToken, onOriginRefusedRanges) }
+        guard startListenerLocked() else { return .noListener }
         sessionOwner = owner
         self.onOriginRefusedRanges = onOriginRefusedRanges
         self.origin = origin
@@ -1128,7 +1110,7 @@ final class MediaCacheServer {
         staleLinkRetries = 0
         wrongBytesCount = 0
         sessionHeaders = headers
-        token = lateToken ?? UUID().uuidString
+        token = sessionToken
         redirectAll = false
         rangeCapable = true
         totalLength = -1
@@ -1157,11 +1139,9 @@ final class MediaCacheServer {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent("current.bin")
         try? FileManager.default.removeItem(at: file)
-        FileManager.default.createFile(atPath: file.path, contents: nil)
-        guard let handle = try? FileHandle(forWritingTo: file) else {
-            // The engine already has the URL: send it to the origin from there.
-            if lateToken != nil { failSession("could not create the cache file", retryable: false) }
-            return nil
+        guard FileManager.default.createFile(atPath: file.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: file) else {
+            return .noFile
         }
         fileURL = file
         writeHandle = handle
@@ -1179,26 +1159,12 @@ final class MediaCacheServer {
         lastPreemptAt = .distantPast
         rampInterval = Self.rampIntervalMin
         durationSeconds = 0
-        armStartupHold()
-        ensurePool()
-        publishThumbnailURL()
-        return proxyURL(for: origin)
-    }
-
-    /// Nothing is listening. A caller still waiting plays direct; one that has
-    /// left holds a dead URL, so the player is told to move on.
-    private func noListener(_ lateToken: String?, _ notify: @escaping (String) -> Void) -> URL? {
-        if lateToken != nil {
-            DispatchQueue.main.async { notify("the cache could not start") }
-        }
-        return nil
+        return .ready
     }
 
     /// The playback url for the live session. Keeps the origin's extension:
     /// the engine router picks native-vs-FFmpeg by it, and losing ".mkv" would
     /// send Matroska to AVPlayer.
-    private func proxyURL(for origin: URL) -> URL? { Self.proxyURL(for: origin, token: token) }
-
     private static func proxyURL(for origin: URL, token: String) -> URL? {
         let ext = origin.pathExtension.lowercased()
         let name = ext.isEmpty ? "v" : "v.\(ext)"
@@ -1246,7 +1212,8 @@ final class MediaCacheServer {
         }
     }
 
-    func endSession(owner: UUID) {
+    @MainActor func endSession(owner: UUID) {
+        if issuedSession?.owner == owner { issuedSession = nil }
         q.async { [weak self] in
             guard let self, self.sessionOwner == owner else { return }
             self.teardownSessionLocked()
@@ -1564,9 +1531,7 @@ final class MediaCacheServer {
                 guard !reported else { return }
                 reported = true
                 probe.cancel()
-                self.snapshotLock.lock()
                 let state = self.snapshotListenerState
-                self.snapshotLock.unlock()
                 done("startListener=\(started) live=\(self.listenerIsLive) accepts=\(accepts)"
                      + " state=\(state) failures=\(self.listenerFailures)")
             }
@@ -1608,9 +1573,7 @@ final class MediaCacheServer {
     }
 
     private func noteListenerState(_ state: String) {
-        snapshotLock.lock()
         snapshotListenerState = state
-        snapshotLock.unlock()
         PlayerProbe.event("cache", "listener \(state)")
     }
 
@@ -3625,7 +3588,7 @@ final class MediaCacheServer {
         // is sent to the origin for good: a retry would only bring the download
         // back for nobody, against the playback's own connection.
         guard retryable, recoveryAttempts < Self.maxRecoveryAttempts, totalLength > 0, rangeCapable,
-              writeHandle != nil, origin != nil else { return }
+              let handle = writeHandle, origin != nil else { return }
         recoveryAttempts += 1
         // Backed off, so a genuinely dead origin costs three attempts and
         // then stops rather than a request every twenty seconds.
@@ -3634,9 +3597,11 @@ final class MediaCacheServer {
         recoveredAt = nil
         let attempt = recoveryAttempts
         PlayerProbe.event("cache", "will retry the cache in \(Int(delay))s (attempt \(attempt) of \(Self.maxRecoveryAttempts))")
-        q.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.redirectAll, self.recoveryAttempts == attempt,
-                  self.writeHandle != nil, self.origin != nil else { return }
+        // Re-entry keeps the handle. A rebuilt session gets a new one even
+        // when it reuses the same URL and starts again at attempt one.
+        q.asyncAfter(deadline: .now() + delay) { [weak self, weak handle] in
+            guard let self, let handle, self.writeHandle === handle,
+                  self.redirectAll, self.recoveryAttempts == attempt, self.origin != nil else { return }
             // The file and everything already on disk are still good — this
             // is only re-opening the tap. The reads were relayed meanwhile, so
             // the engine never left the proxy: its next range request comes

@@ -489,9 +489,10 @@ final class PlayerViewModel: ObservableObject {
         }
         checkStall()
         if let s = scrub, !s.wheel, Date().timeIntervalSince(s.lastInput) > 6 { cancelScrub() }
-        if cacheRoute == .proxy, !cacheDurationNoted, duration > 0 {
+        // The UI can still show the previous episode until this engine is ready.
+        if cacheRoute == .proxy, !cacheDurationNoted, d.isFinite, d > 0 {
             cacheDurationNoted = true
-            MediaCacheServer.shared.noteDuration(duration)
+            MediaCacheServer.shared.noteDuration(d)
         }
         if pipActive { pipIfCreated?.updateBridge(self) }
         let natural = e.naturalSize
@@ -629,6 +630,14 @@ final class PlayerViewModel: ObservableObject {
     /// resolution, uncached last); the error card when none is left.
     func failOverToNextLink(_ message: String, at position: Double? = nil) {
         guard isActive, !isSwitchingSource else { return }
+        // A cache refusal supersedes the reload. Take its Play before resolving
+        // links so a late restore error can't reopen the rejected source.
+        if restore.loading {
+            restoreTask?.cancel()
+            restoreTask = nil
+            isPaused = !restore.cancel()
+            if !isPaused && overlay == .pauseInfo { overlay = .controls }
+        }
         let resumeAt = position ?? playback.wanted
         triedLinks.insert(entry.rejectionKey)
         guard triedLinks.count < 6 else { overlay = .error(message); return }

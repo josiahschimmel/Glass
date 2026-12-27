@@ -48,16 +48,37 @@ final class CacheSpeedTests: XCTestCase {
 
     // MARK: Starting a film
 
-    func testTheServerNamesTheSessionWhenItIsInTime() {
-        let handoff = CacheStartHandoff()
-        XCTAssertFalse(handoff.begin())
-        XCTAssertFalse(handoff.leave(), "too late to leave: wait for the answer")
+    func testCompletedStartWinsEvenIfTheSignalIsLate() {
+        for result in [CacheStartHandoff.Start.ready, .reused] {
+            let handoff = CacheStartHandoff()
+            XCTAssertEqual(handoff.finish(result), .serve)
+            XCTAssertTrue(handoff.leave(listenerReady: false))
+        }
+        for failure in [CacheStartHandoff.Start.noListener, .noFile] {
+            let handoff = CacheStartHandoff()
+            XCTAssertEqual(handoff.finish(failure), .discard)
+            XCTAssertFalse(handoff.leave(listenerReady: true))
+        }
     }
 
-    func testThePlayersNameStandsOnceItHasLeft() {
-        let handoff = CacheStartHandoff()
-        XCTAssertTrue(handoff.leave())
-        XCTAssertTrue(handoff.begin())
+    func testReadyListenerAllowsLeavingDuringSetup() {
+        func late(_ result: CacheStartHandoff.Start) -> CacheStartHandoff.Action {
+            let handoff = CacheStartHandoff()
+            XCTAssertTrue(handoff.leave(listenerReady: true))
+            return handoff.finish(result)
+        }
+        XCTAssertEqual(late(.ready), .serve)
+        XCTAssertEqual(late(.reused), .serve)
+        XCTAssertEqual(late(.noListener), .notifyPlayer)
+        XCTAssertEqual(late(.noFile), .redirect)
+    }
+
+    func testColdListenerAtDeadlineDiscardsEvenASuccessfulStart() {
+        for result in [CacheStartHandoff.Start.ready, .reused, .noListener, .noFile] {
+            let handoff = CacheStartHandoff()
+            XCTAssertFalse(handoff.leave(listenerReady: false))
+            XCTAssertEqual(handoff.finish(result), .discard)
+        }
     }
 
     func testBothSidesAlwaysAgree() {
@@ -65,21 +86,25 @@ final class CacheSpeedTests: XCTestCase {
             let handoff = CacheStartHandoff()
             let answers = Answers()
             DispatchQueue.concurrentPerform(iterations: 2) { side in
-                if side == 0 { answers.server(handoff.begin()) } else { answers.player(handoff.leave()) }
+                if side == 0 {
+                    answers.server(handoff.finish(.noListener) == .notifyPlayer)
+                } else {
+                    answers.player(handoff.leave(listenerReady: true))
+                }
             }
-            XCTAssertEqual(answers.serverSawLeft, answers.playerLeft)
+            XCTAssertEqual(answers.serverSawProxy, answers.playerChoseProxy)
         }
     }
 }
 
 private final class Answers: @unchecked Sendable {
     private let lock = NSLock()
-    private var left: Bool?
+    private var proxy: Bool?
     private var seen: Bool?
 
     func server(_ value: Bool) { lock.lock(); seen = value; lock.unlock() }
-    func player(_ value: Bool) { lock.lock(); left = value; lock.unlock() }
+    func player(_ value: Bool) { lock.lock(); proxy = value; lock.unlock() }
 
-    var serverSawLeft: Bool? { lock.lock(); defer { lock.unlock() }; return seen }
-    var playerLeft: Bool? { lock.lock(); defer { lock.unlock() }; return left }
+    var serverSawProxy: Bool? { lock.lock(); defer { lock.unlock() }; return seen }
+    var playerChoseProxy: Bool? { lock.lock(); defer { lock.unlock() }; return proxy }
 }

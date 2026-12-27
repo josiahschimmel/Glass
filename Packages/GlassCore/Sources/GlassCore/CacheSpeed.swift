@@ -39,37 +39,39 @@ public enum RewindFill {
 
 // MARK: - Starting a film without holding the screen
 
-/// Settles who names a new cache session when the server is busy.
-///
-/// The player needs the session's URL at once, but the server first finishes
-/// whatever it is doing for the last film. The player waits briefly. Then
-/// either the server has begun, and names the session itself, or the player
-/// leaves with a URL it chose and the server must answer to that one. Exactly
-/// one of the two happens.
+/// The caller and the server already share a URL. Whichever comes first,
+/// completion or the player's deadline, fixes the route for both sides.
+/// No listener or disk work runs under this lock.
 public final class CacheStartHandoff: @unchecked Sendable {
-    private enum State { case waiting, begun, left }
+    public enum Start: Equatable, Sendable { case ready, reused, noListener, noFile }
+    public enum Action: Equatable, Sendable { case serve, discard, notifyPlayer, redirect }
     private let lock = NSLock()
-    private var state = State.waiting
+    private var useProxy: Bool?
 
     public init() {}
 
-    /// The server is starting the session. True when the player has already
-    /// left with its own URL.
-    public func begin() -> Bool {
+    private func decide(_ proposed: Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if state == .left { return true }
-        state = .begun
-        return false
+        if let useProxy { return useProxy }
+        useProxy = proposed
+        return proposed
     }
 
-    /// The player stops waiting. False when the server has already begun: its
-    /// answer is moments away and is the one to use.
-    public func leave() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if state == .begun { return false }
-        state = .left
-        return true
+    /// After the bounded wait, use the proxy only if the server succeeded
+    /// or the listener can accept requests while the start finishes.
+    public func leave(listenerReady: Bool) -> Bool {
+        decide(listenerReady)
+    }
+
+    /// A player already using the proxy needs a way out of a late failure.
+    /// A player going direct must never start a background download.
+    public func finish(_ start: Start) -> Action {
+        guard decide(start == .ready || start == .reused) else { return .discard }
+        switch start {
+        case .ready, .reused: return .serve
+        case .noListener: return .notifyPlayer
+        case .noFile: return .redirect
+        }
     }
 }

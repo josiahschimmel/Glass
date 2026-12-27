@@ -21,15 +21,18 @@ public struct ForegroundRestore {
 
     public mutating func suspend() { pendingPlay = false }
 
-    public mutating func cancel() {
+    /// A failover takes the pending Play. Exit and teardown discard it.
+    @discardableResult
+    public mutating func cancel() -> Bool {
+        let play = pendingPlay
         loading = false
         pendingPlay = false
+        return play
     }
 
     /// nil means the engine changed or this reload already finished.
     public mutating func finish(_ token: Int) -> Bool? {
         guard loading, generation == token else { return nil }
-        defer { cancel() }
-        return pendingPlay
+        return cancel()
     }
 }
