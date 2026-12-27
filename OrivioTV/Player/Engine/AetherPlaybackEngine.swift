@@ -15,7 +15,9 @@ import GlassCore
 @MainActor
 final class AetherPlaybackEngine: PlaybackEngine {
     let kind: EngineKind = .aether
-    weak var delegate: PlaybackEngineDelegate?
+    weak var delegate: PlaybackEngineDelegate? {
+        didSet { if delegate == nil { abandonReopening() } }
+    }
     let view: UIView
 
     private let core: AetherEngine?
@@ -49,9 +51,13 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private var lastRoute: AudioRoute?
     /// HDMI dropped during this open and the load was stopped: no session.
     private var waitingForHDMI = false
-    /// From that drop until the second load is ready. Reported as buffering,
-    /// so a picture that was already up gets the spinner and the stall timer.
+    /// From that drop until the second load shows a picture. Reported as
+    /// buffering, so a picture that was already up gets the spinner.
     private var reopeningAfterHDMI = false
+    var isReopening: Bool { reopeningAfterHDMI }
+    private var reopenWatch: Task<Void, Never>?
+    /// Counts opens and stops, so a late route reading can't reach the next.
+    private var openID = 0
     private var nowPlaying: [String: Any] = [:]
     /// Ordered audio languages for the next load's single probe, so the first
     /// frame opens on the right track instead of reloading after `.ready`.
@@ -122,9 +128,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
             .store(in: &bag)
         NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self, self.opening != nil else { return }
-                self.readRoute()
+            .sink { [weak self] note in
+                guard let self, let opening = self.opening else { return }
+                self.readRoute(lostDuring: Self.hdmiWentAway(note) ? opening : nil)
             }
             .store(in: &bag)
         core.$subtitleTracks
@@ -132,6 +138,14 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 Task { @MainActor in self?.publishSubtitles(tracks) }
             }
             .store(in: &bag)
+    }
+
+    /// From the notification alone: the route itself is read later, off main.
+    private static func hdmiWentAway(_ note: Notification) -> Bool {
+        let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+        let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        return reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            && previous?.outputs.contains { $0.portType == .HDMI } == true
     }
 
     // @Published sends before the property is set. Read the committed values.
@@ -334,6 +348,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
             return
         }
         loadTask?.cancel()
+        abandonReopening()
+        openID += 1
         ready = false
         firstFrameFallback?.cancel()
         firstFrame = FirstFrameGate(startPosition: startAt > 0.5 ? startAt : 0)
@@ -367,7 +383,6 @@ final class AetherPlaybackEngine: PlaybackEngine {
         opening = Opening(url: url, startAt: startAt, options: options)
         hdmi = HDMIRecovery()
         waitingForHDMI = false
-        reopeningAfterHDMI = false
         readRoute()   // what HDMI offers before the display switches
         load(core)
     }
@@ -389,6 +404,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.opening = nil
+                self.openID += 1   // failed: a late route reading must not revive it
+                self.endReopening()
                 self.trace?.mark("engine load failed")
                 self.delegate?.engine(self, state: .failed(error.localizedDescription))
             }
@@ -397,14 +414,28 @@ final class AetherPlaybackEngine: PlaybackEngine {
 
     // MARK: HDMI drop during a load
 
-    private func readRoute() {
-        AudioRoute.read { [weak self] route in self?.routeRead(route) }
+    /// `opening` is nil once the first load has returned, but a reading asked
+    /// for during the load can land after that: `lostDuring` carries it over.
+    private func readRoute(lostDuring lost: Opening? = nil) {
+        let id = openID
+        AudioRoute.read { [weak self] route in
+            guard let self, self.openID == id else { return }
+            self.routeRead(route, lostDuring: lost)
+        }
     }
 
-    private func routeRead(_ route: AudioRoute) {
-        guard opening != nil else { return }
+    /// No delegate: the player is leaving, or already on another source.
+    /// Not in front: tvOS itself changes the display mode around Home.
+    private var mayReopen: Bool {
+        delegate != nil && UIApplication.shared.applicationState == .active
+    }
+
+    private func routeRead(_ route: AudioRoute, lostDuring lost: Opening?) {
+        guard mayReopen, var target = opening ?? lost, let core else { return }
         lastRoute = route
-        guard !waitingForHDMI, !ready, hdmi.dropped(route.hdmi), let core else { return }
+        guard !waitingForHDMI, hdmi.dropped(route.hdmi, hdmiWentAway: lost != nil) else { return }
+        if opening == nil { target.startAt = max(0, core.seekTarget ?? core.currentTime) }
+        opening = target
         reopenAfterHDMI(core)
     }
 
@@ -415,35 +446,79 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private func reopenAfterHDMI(_ core: AetherEngine) {
         waitingForHDMI = true
         reopeningAfterHDMI = true
+        ready = false
         lastRoute = nil
         loadTask?.cancel()
+        firstFrameFallback?.cancel()
+        firstFrameFallback = nil
         PlayerProbe.event("hdmi", "dropped during the load (was \(hdmi.channelsBefore ?? 0) channels):"
             + " load stopped, waiting for it")
         delegate?.engine(self, state: .buffering)
         delegate?.engine(self, startupStatus: "Waiting for HDMI")
         core.stop(resetDisplayCriteria: false)
         core.setNowPlayingInfo(nowPlaying)   // stop clears it
-        let began = ProcessInfo.processInfo.systemUptime
+        hdmi.restartWait()
+        readRoute()
         loadTask = Task { [weak self] in
             while true {
                 try? await Task.sleep(nanoseconds: UInt64(HDMIRecovery.checkEvery * 1_000_000_000))
-                guard let self, !Task.isCancelled else { return }
-                // Home was pressed: open when the viewer is back.
-                guard UIApplication.shared.applicationState != .background else { continue }
-                let waited = ProcessInfo.processInfo.systemUptime - began
-                let back = self.lastRoute.map { self.hdmi.isBack($0.hdmi) } ?? false
-                guard back || waited >= HDMIRecovery.longestWait else {
+                guard let self, !Task.isCancelled, self.delegate != nil else { return }
+                guard self.mayReopen else {
+                    self.hdmi.restartWait()
+                    self.lastRoute = nil
+                    continue
+                }
+                guard case .open(let recovered) = self.hdmi.check(self.lastRoute?.hdmi) else {
                     self.readRoute()
                     continue
                 }
-                PlayerProbe.event("hdmi", "\(back ? "back" : "NOT back") after \(Int(waited * 1000))ms,"
-                    + " \(self.lastRoute?.maxChannels ?? 0) channels: loading again")
+                let now = self.lastRoute.map { $0.isHDMI ? "HDMI has \($0.maxChannels) channels" : "no HDMI" }
+                PlayerProbe.event("hdmi", "\(recovered ? "back" : "NOT back") after \(self.hdmi.waited)s,"
+                    + " \(now ?? "route unknown"): loading again")
                 self.waitingForHDMI = false
                 self.opening?.options.autoplay = self.wantsPlayback
+                // The first load's picture doesn't count for this one. The
+                // view model ignores a second first frame.
+                self.firstFrame = FirstFrameGate(startPosition: self.opening?.startAt ?? 0)
                 self.load(core)
+                self.watchReopening()
                 return
             }
         }
+    }
+
+    /// The view model's own timers stand down while `isReopening`, and a frame
+    /// it already had would satisfy them. So the second load must show a new
+    /// picture in time, counted only while one could be expected.
+    private func watchReopening() {
+        reopenWatch?.cancel()
+        reopenWatch = Task { [weak self] in
+            var waited = 0.0
+            while waited < HDMIRecovery.longestWithoutPicture {
+                try? await Task.sleep(nanoseconds: UInt64(HDMIRecovery.checkEvery * 1_000_000_000))
+                guard let self, !Task.isCancelled, self.reopeningAfterHDMI, self.delegate != nil else { return }
+                if self.wantsPlayback, self.mayReopen, NetworkPathWatch.shared.isSatisfied {
+                    waited += HDMIRecovery.checkEvery
+                }
+            }
+            guard let self else { return }
+            PlayerProbe.event("hdmi", "no picture \(Int(waited))s after loading again")
+            self.endReopening()
+            self.delegate?.engine(self, state: .failed("No picture after HDMI came back."))
+        }
+    }
+
+    /// Leaving, or another source is taking over: whatever is still waiting
+    /// must not load behind it.
+    private func abandonReopening() {
+        if waitingForHDMI { loadTask?.cancel() }
+        endReopening()
+    }
+
+    private func endReopening() {
+        reopeningAfterHDMI = false
+        reopenWatch?.cancel()
+        reopenWatch = nil
     }
 
     func play() {
@@ -465,13 +540,13 @@ final class AetherPlaybackEngine: PlaybackEngine {
 
     func seek(to time: Double, report: @escaping (SeekTracker.Result) -> Void) {
         guard let core else { report(.rejected(noSession: true)); return }
+        // A reopening after an HDMI drop goes where the viewer last asked.
+        opening?.startAt = time
         if waitingForHDMI {
-            // No session to seek; the load that follows opens there instead.
-            opening?.startAt = time
-            if !firstFrame.announced { firstFrame = FirstFrameGate(startPosition: time) }
             report(.rejected(noSession: true))
             return
         }
+        if reopeningAfterHDMI, !firstFrame.announced { firstFrame = FirstFrameGate(startPosition: time) }
         seekObservation = nil
         seekReport?(.superseded)
         seekReport = report
@@ -565,6 +640,8 @@ final class AetherPlaybackEngine: PlaybackEngine {
         core?.setNowPlayingInfo([:])
         loadTask?.cancel()
         loadTask = nil
+        abandonReopening()
+        openID += 1
         opening = nil
         waitingForHDMI = false
         firstFrameFallback?.cancel()
@@ -604,10 +681,15 @@ final class AetherPlaybackEngine: PlaybackEngine {
     }
 
     private func announceFirstFrameIfDue(presenting: Bool) {
+        guard !waitingForHDMI else { return }   // the stopped load's, late
         let playing = core?.state == .playing
         guard firstFrame.shouldAnnounce(presenting: presenting, isPlaying: playing, currentTime: currentTime) else { return }
         firstFrameFallback?.cancel()
         firstFrameFallback = nil
+        if reopeningAfterHDMI {
+            endReopening()
+            PlayerProbe.event("hdmi", "picture is back")
+        }
         trace?.mark(presenting ? "first frame (presenting)" : "first frame (clock moved)")
         delegate?.engineDidRenderFirstFrame(self)
     }
@@ -627,13 +709,13 @@ final class AetherPlaybackEngine: PlaybackEngine {
     }
 
     private func apply(_ state: PlaybackState) {
+        guard !waitingForHDMI else { return }   // the stopped load's, late
         switch state {
         case .idle, .loading:
             if !ready { delegate?.engine(self, state: reopeningAfterHDMI ? .buffering : .preparing) }
         case .playing:
             if !ready {
                 ready = true
-                reopeningAfterHDMI = false
                 delegate?.engine(self, state: .ready)
             }
             delegate?.engine(self, state: .playing)
@@ -643,15 +725,16 @@ final class AetherPlaybackEngine: PlaybackEngine {
         case .paused:
             if !ready {
                 ready = true
-                reopeningAfterHDMI = false
                 delegate?.engine(self, state: .ready)
             }
             delegate?.engine(self, state: .paused)
         case .seeking:
             delegate?.engine(self, state: .buffering)
         case .ended:
+            endReopening()
             delegate?.engine(self, state: .ended)
         case .error(let message):
+            endReopening()
             delegate?.engine(self, state: .failed(message))
         }
     }

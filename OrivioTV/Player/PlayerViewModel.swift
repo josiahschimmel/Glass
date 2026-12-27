@@ -562,13 +562,13 @@ final class PlayerViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 12_000_000_000)
                 guard !Task.isCancelled else { return }
             }
-            if let self, let e = self.engine, !e.isReady, e.sourceBytes == .waiting {
+            if let self, let e = self.engine, !e.isReady, !e.isReopening, e.sourceBytes == .waiting {
                 self.decisions.log("watchdog", "no bytes", "nothing received in 12 s")
                 self.handleFailure("The stream sent nothing.")
                 return
             }
             try? await Task.sleep(nanoseconds: 22_000_000_000)
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.engine?.isReopening != true else { return }
             if !(self.engine?.isReady ?? false) {
                 self.decisions.log("watchdog", "load", "no ready after 30 s")
                 self.handleFailure("The stream took too long to open.")
@@ -584,7 +584,7 @@ final class PlayerViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 25_000_000_000)
                 // The pause observer arms a fresh interval on resume.
                 guard let self, !Task.isCancelled, self.isActive,
-                      !self.firstFrameShown, !self.isPaused else { return }
+                      !self.firstFrameShown, !self.isPaused, self.engine?.isReopening != true else { return }
                 // After .stalled the seek tracker owns the timeout, including
                 // its buffering and offline holds. Keep checking for a picture.
                 if self.stalledSeek { continue }
@@ -601,7 +601,8 @@ final class PlayerViewModel: ObservableObject {
 
     /// Stall 20 s (re-arms after pause/failover). A paused viewer is not a stall.
     private func checkStall() {
-        guard !playback.seeking, firstFrameShown, !isPaused, engineState == .buffering else { stallSince = nil; return }
+        guard !playback.seeking, firstFrameShown, !isPaused, engineState == .buffering,
+              engine?.isReopening != true else { stallSince = nil; return }
         // No network path: the clock waits with it (20 s once it is back).
         guard NetworkPathWatch.shared.isSatisfied else {
             if stallSince != nil { decisions.log("watchdog", "stall", "network path down — waiting, not failing over") }
