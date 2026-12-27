@@ -2266,7 +2266,10 @@ final class MediaCacheServer {
     /// Run one blocking step on `q` under a name, and log it when it was slow.
     /// A step inside a step isn't supported; none of these nest.
     @discardableResult
-    private func timed<T>(_ name: String, _ work: () throws -> T) rethrows -> T {
+    private func timed<T>(_ label: @autoclosure () -> String, _ work: () throws -> T) rethrows -> T {
+        // Runs for every write: with diagnostics off it costs nothing.
+        guard ProbeGate.isEnabled else { return try work() }
+        let name = label()
         let began = Self.uptime
         queueStep = QueueStep(name: name, began: began)
         defer {
@@ -2290,12 +2293,15 @@ final class MediaCacheServer {
     private static let watchQ = DispatchQueue(label: "orivio.hybridcache.watch", qos: .userInitiated)
     private var watchTimer: DispatchSourceTimer?      // on watchQ
     private var watchProbe = QueueStallProbe()        // on watchQ
+    private var watchRequests = 0                     // on watchQ
 
     /// Only with diagnostics on, and only while there is a session.
     private func startQueueWatch() {
         guard ProbeGate.isEnabled else { return }
         Self.watchQ.async { [weak self] in
-            guard let self, self.watchTimer == nil else { return }
+            guard let self else { return }
+            self.watchRequests += 1
+            guard self.watchTimer == nil else { return }
             self.watchProbe = QueueStallProbe()
             let timer = DispatchSource.makeTimerSource(queue: Self.watchQ)
             timer.schedule(deadline: .now(), repeating: QueueStallProbe.interval)
@@ -2314,6 +2320,9 @@ final class MediaCacheServer {
                 ?? "not in a timed step"
             PlayerProbe.event("cache", "QUEUE STUCK for \(Int(waited * 1000))ms: \(doing)")
         case .send:
+            // A probe can sit behind the last session's cleanup and find no
+            // session after the next one has already asked for the watch.
+            let requests = watchRequests
             q.async { [weak self] in
                 guard let self else { return }
                 let answeredAt = Self.uptime
@@ -2322,7 +2331,7 @@ final class MediaCacheServer {
                     if let delay = self.watchProbe.answered(at: answeredAt) {
                         PlayerProbe.event("cache", "queue answered after \(Int(delay * 1000))ms")
                     }
-                    if idle {
+                    if idle, self.watchRequests == requests {
                         self.watchTimer?.cancel()
                         self.watchTimer = nil
                     }
@@ -2731,7 +2740,12 @@ final class MediaCacheServer {
     /// An index read beyond the end of the cache file stays in memory; every
     /// other side fetch goes to disk as before.
     private func sideFetchLanded(_ data: Data, at start: Int64) {
-        guard FarReadMemory.belongs(start: start, fileEnd: fileEnd), farReads.hold(data, at: start) else {
+        let isFar = FarReadMemory.belongs(start: start, fileEnd: fileEnd)
+        guard isFar, farReads.hold(data, at: start) else {
+            if isFar {
+                PlayerProbe.event("cache", "no room in memory for \(data.count >> 10)KB at \(start)"
+                    + " (holding \(farReads.bytes >> 10)KB): writing it far past the file's end")
+            }
             downloaderWrote(data, at: start, isSideFetch: true)
             return
         }
