@@ -626,6 +626,11 @@ struct AudioRoute: Equatable, Sendable {
                           outputChannels: session.outputNumberOfChannels, portTypes: outputs.map(\.portType.rawValue))
     }
 
+    /// What `HDMIRecovery` needs to know.
+    var hdmi: HDMIRecovery.Route {
+        .init(isHDMI: isHDMI, hasOutput: !portTypes.isEmpty, maxChannels: maxChannels)
+    }
+
     var renderingLabel: String? { mode.label(outputChannels: outputChannels) }
 
     /// Auto's audio tier for this route (`SetupProfile.detectedAudio`). nil
