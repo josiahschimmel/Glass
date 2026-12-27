@@ -9,6 +9,8 @@ Based on main `6a8ca55`. Owner-approved. **Not compiled**: written on Linux with
 | `33a70fb` | `MediaCacheServer.swift`, `Diagnostics.swift`, GlassCore `CacheStall.swift`, `scripts/make-ipa.sh`, `project.yml`, `Config/Info.plist` | With diagnostics on, a watch outside the cache queue reports it while it is stuck and names the filesystem call. Calls over 250 ms are logged. The log names the build's commit. |
 | `a795a11` | `MediaCacheServer.swift`, GlassCore `CacheFarReads.swift` | Index reads from the end of a film stay in memory (16 MB a session) instead of extending the cache file by the whole film. |
 | `0e8745e` | `AetherPlaybackEngine.swift`, `PlayerInfoSheet.swift`, GlassCore `HDMIRecovery.swift` | If an Atmos-capable HDMI route drops during a load, stop the load, wait up to 8 s for its channels, then open again. No drop, no change. |
+| `b3ec79d` | `MediaCacheServer.swift`, GlassCore `CacheReadRoute.swift` | Review fixes. A small read that is only partly cached fetches its missing end. A delayed side-fetch retry stops when its session is gone. |
+| `6914b30` | `AetherPlaybackEngine.swift`, `PlaybackEngine.swift`, `PlayerViewModel.swift`, GlassCore `HDMIRecovery.swift` | Review fixes. Back ends the HDMI wait and Home restarts it. The wait is 8 s for HDMI, then 8 s for its channels. The second load must show a picture within 30 s. The system's own notice of the loss counts. |
 
 What is known: the cache queue went silent for 45 s and 109 s in the December 26 capture, and in a third open that was relaunched before it recovered. The write at the end of the film is the best suspect, not proven. The HDMI loss was captured once; whether waiting brings all 32 channels back is what this build tests.
 
@@ -16,7 +18,8 @@ What is known: the cache queue went silent for 45 s and 109 s in the December 26
 - [ ] The log's first line shows this branch's commit.
 - [ ] Open 10 large remuxes and switch source 5 times, capture on. Look for `QUEUE STUCK`, `SLOW STEP` and `holding …KB … in memory`.
 - [ ] Skip an hour ahead soon after a film starts. That write still extends the file and could freeze the same way.
-- [ ] Start TrueHD Atmos Dolby Vision films from the Home Screen. If HDMI drops, look for `[hdmi] dropped`, then `back` or `NOT back`, and check the Sonos app still shows Atmos.
+- [ ] Start TrueHD Atmos Dolby Vision films from the Home Screen. If HDMI drops, look for `[hdmi] dropped`, then `back` or `NOT back`, then `picture is back`, and check the Sonos app still shows Atmos.
+- [ ] If HDMI drops, press Back during the wait: the film must not start behind the menu. Same with Home for 15 seconds, then return.
 - [ ] Resume a film, switch audio, and pause during a load: unchanged.
 
 Next, only if the log calls for it: `SLOW STEP write` on ordinary writes means moving cache writes to their own queue (it must be coordinated with session changes and hole punches). `NOT back` means the fix belongs in AetherEngine: `waitForSwitch` returns early when the TV already shows HDR headroom, so the film mounts during the mode switch.
