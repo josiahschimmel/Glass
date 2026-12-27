@@ -119,6 +119,9 @@ final class MediaCacheServer {
     private var token = ""
     private var fileURL: URL?
     private var writeHandle: FileHandle?
+    /// One past the furthest byte written to the cache file. A write beyond it
+    /// makes the filesystem extend the file across the gap.
+    private var fileEnd: Int64 = 0
     /// The descriptor hole punches run on, OFF `q` (see `schedulePunch`). Its
     /// own handle, never closed explicitly: every queued punch holds it, so the
     /// descriptor lives until the last punch lands — a session teardown that
@@ -1034,8 +1037,14 @@ final class MediaCacheServer {
         if existingToken == nil { sessionSwapPending = true }
         let handoff = CacheStartHandoff()
         let done = DispatchSemaphore(value: 0)
+        startQueueWatch()   // before the first job, so a stuck start is seen too
+        let queuedAt = Self.uptime
         // The engine's first request also runs on q, after this whole block.
         q.async(qos: .userInteractive, flags: .enforceQoS) { [self] in
+            let waited = Self.uptime - queuedAt
+            if waited >= QueueStallProbe.slow {
+                PlayerProbe.event("cache", "session start waited \(Int(waited * 1000))ms for the queue")
+            }
             let start = startSessionLocked(origin: origin, headers: headers, owner: owner, sessionToken: sessionToken,
                                            onOriginRefusedRanges: onOriginRefusedRanges)
             let action = handoff.finish(start)
@@ -1138,13 +1147,15 @@ final class MediaCacheServer {
         let dir = Self.cacheDirectory()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent("current.bin")
-        try? FileManager.default.removeItem(at: file)
-        guard FileManager.default.createFile(atPath: file.path, contents: nil),
-              let handle = try? FileHandle(forWritingTo: file) else {
-            return .noFile
+        timed("delete the last cache file") { try? FileManager.default.removeItem(at: file) }
+        let opened = timed("create the cache file") { () -> FileHandle? in
+            guard FileManager.default.createFile(atPath: file.path, contents: nil) else { return nil }
+            return try? FileHandle(forWritingTo: file)
         }
+        guard let handle = opened else { return .noFile }
         fileURL = file
         writeHandle = handle
+        fileEnd = 0
         punchHandle = try? FileHandle(forWritingTo: file)
         pendingPunches = [:]
         fetchCursor = 0
@@ -1159,6 +1170,7 @@ final class MediaCacheServer {
         lastPreemptAt = .distantPast
         rampInterval = Self.rampIntervalMin
         durationSeconds = 0
+        startQueueWatch()   // it stops itself between sessions
         return .ready
     }
 
@@ -1230,7 +1242,7 @@ final class MediaCacheServer {
         fetchCursor = 0
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
-        try? writeHandle?.close()
+        timed("close the cache file") { try? writeHandle?.close() }
         writeHandle = nil
         punchHandle = nil
         // RENAME HERE, UNLINK ELSEWHERE. Freeing a multi-gigabyte cache file is
@@ -1928,10 +1940,11 @@ final class MediaCacheServer {
             guard let self else { return }
             self.q.async {
                 if error != nil || method == "HEAD" { self.finish(connection); return }
-                guard let fileURL = self.fileURL,
-                      let reader = try? FileHandle(forReadingFrom: fileURL) else {
-                    self.drop(connection); return
+                guard let fileURL = self.fileURL else { self.drop(connection); return }
+                let opened = self.timed("open the cache file for a read") { () -> FileHandle? in
+                    try? FileHandle(forReadingFrom: fileURL)
                 }
+                guard let reader = opened else { self.drop(connection); return }
                 self.serve(connection, reader: reader, offset: start,
                            endExclusive: endExclusive, stalledSince: nil,
                            cacheOnly: cacheOnly, mediaRead: mediaRead)
@@ -2165,9 +2178,6 @@ final class MediaCacheServer {
             servedBytes[key, default: 0] += Int64(data.count)
             if let first = serveStarts.removeValue(forKey: key) { logServeStart(first) }
         }
-        #if DEBUG
-        if mediaRead { startLagSamplerIfNeeded() }
-        #endif
         // READ AHEAD while this chunk is on the wire, so the socket never sits
         // idle through a disk read. Only what is already on disk, and only for
         // the playback reader — the region between its read offset and the
@@ -2214,25 +2224,86 @@ final class MediaCacheServer {
         }
     }
 
-    #if DEBUG
-    /// How long `q` makes a one-line job wait, sampled once a second while a
-    /// playback reader is active — the other half of a slow chunk round trip.
-    private var lagTimer: DispatchSourceTimer?
-    private func startLagSamplerIfNeeded() {
-        guard lagTimer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-        timer.schedule(deadline: .now() + 1, repeating: 1)
-        timer.setEventHandler { [weak self] in
-            let sent = CFAbsoluteTimeGetCurrent()
-            self?.q.async {
-                let lag = (CFAbsoluteTimeGetCurrent() - sent) * 1000
-                if lag > 250 { PlayerProbe.event("cache", String(format: "q busy %.0fms", lag)) }
+    // MARK: - Queue watch
+
+    /// Steady seconds, unaffected by clock changes.
+    private static var uptime: Double { ProcessInfo.processInfo.systemUptime }
+
+    /// A filesystem call `q` is inside right now.
+    private struct QueueStep {
+        let name: String
+        let began: Double
+    }
+    /// Read by the watch while `q` can't answer for itself.
+    @Atomic private var queueStep: QueueStep? = nil
+
+    /// Run one blocking step on `q` under a name, and log it when it was slow.
+    /// A step inside a step isn't supported; none of these nest.
+    @discardableResult
+    private func timed<T>(_ name: String, _ work: () throws -> T) rethrows -> T {
+        let began = Self.uptime
+        queueStep = QueueStep(name: name, began: began)
+        defer {
+            queueStep = nil
+            let took = Self.uptime - began
+            if took >= QueueStallProbe.slow {
+                PlayerProbe.event("cache", "SLOW STEP \(name): \(Int(took * 1000))ms")
             }
         }
-        timer.resume()
-        lagTimer = timer
+        return try work()
     }
-    #endif
+
+    /// Whether a slow write filled the gap before it on disk, or left a hole.
+    private func noteFileSize(_ handle: FileHandle) {
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { return }
+        PlayerProbe.event("cache", "cache file size=\(info.st_size) allocated=\(Int64(info.st_blocks) * 512)")
+    }
+
+    /// Its own queue and timer: a watch that ran on `q` would freeze with it.
+    private static let watchQ = DispatchQueue(label: "orivio.hybridcache.watch", qos: .userInitiated)
+    private var watchTimer: DispatchSourceTimer?      // on watchQ
+    private var watchProbe = QueueStallProbe()        // on watchQ
+
+    /// Only with diagnostics on, and only while there is a session.
+    private func startQueueWatch() {
+        guard ProbeGate.isEnabled else { return }
+        Self.watchQ.async { [weak self] in
+            guard let self, self.watchTimer == nil else { return }
+            self.watchProbe = QueueStallProbe()
+            let timer = DispatchSource.makeTimerSource(queue: Self.watchQ)
+            timer.schedule(deadline: .now(), repeating: QueueStallProbe.interval)
+            timer.setEventHandler { [weak self] in self?.watchTick() }
+            self.watchTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func watchTick() {
+        switch watchProbe.tick(at: Self.uptime) {
+        case .wait:
+            break
+        case .report(let waited):
+            let doing = queueStep.map { "in \($0.name), for \(Int((Self.uptime - $0.began) * 1000))ms" }
+                ?? "not in a timed step"
+            PlayerProbe.event("cache", "QUEUE STUCK for \(Int(waited * 1000))ms: \(doing)")
+        case .send:
+            q.async { [weak self] in
+                guard let self else { return }
+                let answeredAt = Self.uptime
+                let idle = self.token.isEmpty
+                Self.watchQ.async {
+                    if let delay = self.watchProbe.answered(at: answeredAt) {
+                        PlayerProbe.event("cache", "queue answered after \(Int(delay * 1000))ms")
+                    }
+                    if idle {
+                        self.watchTimer?.cancel()
+                        self.watchTimer = nil
+                    }
+                }
+            }
+        }
+    }
 
     private func noteSlowDiskRead(ms: Double, bytes: Int) {
         let now = Date()
@@ -2633,8 +2704,14 @@ final class MediaCacheServer {
             if pendingPunches.values.contains(where: { $0.start < end && offset < $0.end }) { return }
         }
         do {
-            try writeHandle.seek(toOffset: UInt64(offset))
-            try writeHandle.write(contentsOf: data)
+            let began = Self.uptime
+            try timed("write \(data.count >> 10)KB at \(offset)\(isSideFetch ? " (side fetch)" : ""),"
+                + " file ended at \(fileEnd)") {
+                try writeHandle.seek(toOffset: UInt64(offset))
+                try writeHandle.write(contentsOf: data)
+            }
+            if Self.uptime - began >= QueueStallProbe.slow { noteFileSize(writeHandle) }
+            fileEnd = max(fileEnd, offset + Int64(data.count))
             lastWriteAt = Date()
             demand.bytesArrived()
             wrongBytesCount = 0
@@ -3706,15 +3783,17 @@ final class MediaCacheServer {
     /// fallback that has never been sandboxed away.
     private func volumeFreeBytes() -> Int64? {
         guard let dir = fileURL?.deletingLastPathComponent() else { return nil }
-        if let values = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
-           let free = values.volumeAvailableCapacity {
-            return Int64(free)
+        return timed("read the free space") { () -> Int64? in
+            if let values = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
+               let free = values.volumeAvailableCapacity {
+                return Int64(free)
+            }
+            if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: dir.path),
+               let free = attrs[.systemFreeSize] as? NSNumber {
+                return free.int64Value
+            }
+            return nil
         }
-        if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: dir.path),
-           let free = attrs[.systemFreeSize] as? NSNumber {
-            return free.int64Value
-        }
-        return nil
     }
 
     /// Keep the device's own storage floor intact, whatever the budget says.
@@ -3789,7 +3868,7 @@ final class MediaCacheServer {
     /// Delete the cache file now, independently of session teardown. Open read
     /// handles keep working against the unlinked inode; new requests redirect.
     private func reclaimCacheFileLocked() {
-        try? writeHandle?.close()
+        timed("close the cache file") { try? writeHandle?.close() }
         writeHandle = nil
         punchHandle = nil
         discardCacheFileLocked()
@@ -3813,8 +3892,11 @@ final class MediaCacheServer {
         fileURL = nil
         let doomed = file.deletingLastPathComponent()
             .appendingPathComponent("expired-\(UUID().uuidString).bin")
-        guard (try? FileManager.default.moveItem(at: file, to: doomed)) != nil else {
-            try? FileManager.default.removeItem(at: file)
+        let renamed = timed("rename the cache file") { () -> Bool in
+            (try? FileManager.default.moveItem(at: file, to: doomed)) != nil
+        }
+        guard renamed else {
+            timed("delete the cache file") { try? FileManager.default.removeItem(at: file) }
             return
         }
         let held = usedBytes()

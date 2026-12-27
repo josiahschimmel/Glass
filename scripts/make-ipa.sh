@@ -16,6 +16,9 @@ OUT_DIR="ipa_out"
 VERSION=$(grep -m1 'MARKETING_VERSION:' project.yml | sed 's/.*: *"\(.*\)"/\1/' || true)
 [ -n "$VERSION" ] || VERSION="0.0.0"
 
+# Stamped into Info.plist so a diagnostics log names the build that wrote it.
+COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || true)
+
 # XcodeGen is optional here: the project file is checked in and hand-maintained,
 # so a machine without xcodegen still builds exactly what is committed.
 command -v xcodegen >/dev/null && xcodegen generate >/dev/null
@@ -41,7 +44,7 @@ if [[ -n "${GLASS_BUILD_RESULTS:-}" ]]; then
   RESULT_ARGS=(-resultBundlePath "$GLASS_BUILD_RESULTS/Glass.xcresult")
 fi
 xcodebuild -project Glass.xcodeproj -scheme Glass -destination 'generic/platform=tvOS' \
-  -configuration Release "${SIGN_ARGS[@]}" "${RESULT_ARGS[@]}" build 2>&1 | tee "$BUILD_LOG" | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
+  -configuration Release "GLASS_COMMIT=$COMMIT" "${SIGN_ARGS[@]}" "${RESULT_ARGS[@]}" build 2>&1 | tee "$BUILD_LOG" | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
 BUILD_STATUS="${pipestatus[1]}"
 set -e
 [ "$BUILD_STATUS" -eq 0 ] || { echo "!! Release build failed (status $BUILD_STATUS)"; exit 1; }

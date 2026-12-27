@@ -131,6 +131,18 @@ enum PlayerTempSweep {
     }
 }
 
+/// Which build wrote a log. `scripts/make-ipa.sh` stamps the commit into
+/// Info.plist; a build made any other way says so.
+enum AppBuild {
+    static let line: String = {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let commit = info?["GlassCommit"] as? String ?? ""
+        return "Glass \(version) (\(build)) commit \(commit.isEmpty ? "unknown" : commit)"
+    }()
+}
+
 /// The UI owns the gate. Cache, PiP and engine callbacks can arrive on arbitrary queues.
 enum ProbeGate {
     static let defaultsKey = "orivio.diag.capture.v1"
@@ -258,6 +270,7 @@ private final class ColorProbeServer: @unchecked Sendable {
                 try archive.begin(active: active, fresh: fresh)
                 didFlush()
             } catch { archive.append("[capture] Cache archive unavailable") }
+            archive.append("[app] \(AppBuild.line)")
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
             guard let listener = try? NWListener(using: params, on: 8123) else { return }
@@ -290,7 +303,7 @@ private final class ColorProbeServer: @unchecked Sendable {
             switch path {
             case "/recent":
                 // The in-memory ring only, as before 0.19.
-                let body = Data("Glass\n\(status)\n\(self.archive.log.text)\n".utf8)
+                let body = Data("\(AppBuild.line)\n\(status)\n\(self.archive.log.text)\n".utf8)
                 self.respond(id, connection, status: "200 OK", body: body)
             case "/":
                 self.streamArchive(id, connection, status: status)
@@ -313,7 +326,7 @@ private final class ColorProbeServer: @unchecked Sendable {
         streaming.insert(id)
         let reader = archive.reader()
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-        let intro = "Glass\n\(status)\n[capture] last 24 h, oldest first. /recent shows the in-memory ring.\n"
+        let intro = "\(AppBuild.line)\n\(status)\n[capture] last 24 h, oldest first. /recent shows the in-memory ring.\n"
         // A stalled reader can't hold a client slot forever.
         Self.queue.asyncAfter(deadline: .now() + 300) { [weak self, weak connection] in
             guard let self, let connection, self.clients[id] === connection else { return }

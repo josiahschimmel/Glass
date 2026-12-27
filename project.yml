@@ -40,6 +40,8 @@ targets:
         LSRequiresIPhoneOS: true
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # Set by scripts/make-ipa.sh; diagnostics print it.
+        GlassCommit: "$(GLASS_COMMIT)"
         UIUserInterfaceStyle: Dark
         # Required or AVKit refuses to start Picture in Picture at all.
         UIBackgroundModes:
