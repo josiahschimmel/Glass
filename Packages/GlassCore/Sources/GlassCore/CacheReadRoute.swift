@@ -11,11 +11,12 @@ public enum CacheReadRoute: Equatable, Sendable {
     /// A small uncovered read (container metadata): its own ranged fetch.
     case sideFetch
     /// A playback read where the cache isn't: move a worker there and serve
-    /// from it (during the startup hold, the single worker).
+    /// from it (during the startup hold, the single worker). Also for film
+    /// before the sliding window: eviction takes the longest-held film first,
+    /// wherever it is, so the window can go back. That read used to be relayed
+    /// uncached, and after a mid-film resume it caught film that had never
+    /// been fetched at all.
     case repositionAndServe
-    /// Behind the sliding window (evicted, and the window won't go back):
-    /// relay the origin's bytes to this one reader without caching them.
-    case passThrough
 
     public struct Read: Sendable {
         public var start: Int64
@@ -25,33 +26,33 @@ public enum CacheReadRoute: Equatable, Sendable {
         public var covered: Bool
         public var cacheOnly: Bool
         public var rangeCapable: Bool
-        /// `start` is before the sliding window's first kept range.
-        public var behindWindow: Bool
 
         public init(start: Int64, endExclusive: Int64, total: Int64, covered: Bool,
-                    cacheOnly: Bool, rangeCapable: Bool, behindWindow: Bool) {
+                    cacheOnly: Bool, rangeCapable: Bool) {
             self.start = start
             self.endExclusive = endExclusive
             self.total = total
             self.covered = covered
             self.cacheOnly = cacheOnly
             self.rangeCapable = rangeCapable
-            self.behindWindow = behindWindow
         }
     }
 
     public static func decide(_ read: Read, sideFetchMaxBytes: Int64) -> CacheReadRoute {
         guard !read.cacheOnly, read.rangeCapable, read.start < read.total, !read.covered else { return .serve }
         if read.endExclusive - read.start <= sideFetchMaxBytes { return .sideFetch }
-        return read.behindWindow ? .passThrough : .repositionAndServe
+        return .repositionAndServe
     }
 }
 
-/// The pass-through relay asks the origin for the reader's range a chunk at a
-/// time (bounded memory, natural back-pressure), one chunk ahead of the send.
+/// While a failed cache is coming back, its reads are relayed from the origin
+/// through the proxy: a few chunks in flight, sent in order (bounded memory,
+/// natural back-pressure).
 public enum PassThroughPlan {
     public static let chunkBytes: Int64 = 4 * 1_048_576
-    public static let chunksAhead = 2
+    /// Small, so a waiting reader gets its first bytes sooner.
+    public static let firstChunkBytes: Int64 = 1_048_576
+    public static let chunksAhead = 3
 
     /// The next range to fetch, or nil when everything up to `endExclusive`
     /// has been asked for.
