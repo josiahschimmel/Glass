@@ -42,4 +42,26 @@ final class CacheReadRouteTests: XCTestCase {
         XCTAssertEqual(last?.endExclusive, 10 * chunk)
         XCTAssertNil(PassThroughPlan.nextChunk(from: 10 * chunk, endExclusive: 10 * chunk))
     }
+
+    // MARK: The rest of a small read
+
+    private func missingTail(_ start: Int64, _ end: Int64, coveredTo: Int64, cacheOnly: Bool = false) -> Int64? {
+        let mb: Int64 = 1_048_576
+        return CacheReadRoute.missingTail(
+            .init(start: start * mb, endExclusive: end * mb, total: 60_000 * mb,
+                  covered: coveredTo > start, cacheOnly: cacheOnly, rangeCapable: true),
+            coveredTo: coveredTo * mb, sideFetchMaxBytes: 8 * mb).map { $0 / mb }
+    }
+
+    func testASmallReadThatRunsPastItsCoverageFetchesTheRest() {
+        XCTAssertEqual(missingTail(100, 102, coveredTo: 101), 101)
+    }
+
+    func testNothingMoreToFetchWhenItIsCoveredOrRoutedAlready() {
+        XCTAssertNil(missingTail(100, 102, coveredTo: 102))
+        XCTAssertNil(missingTail(100, 102, coveredTo: 200))
+        XCTAssertNil(missingTail(100, 102, coveredTo: 100), "wholly missing: the side fetch covers it")
+        XCTAssertNil(missingTail(100, 132, coveredTo: 101), "a playback read steers the pool itself")
+        XCTAssertNil(missingTail(100, 102, coveredTo: 101, cacheOnly: true))
+    }
 }

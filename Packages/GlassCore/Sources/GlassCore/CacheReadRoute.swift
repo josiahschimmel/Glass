@@ -43,6 +43,16 @@ public enum CacheReadRoute: Equatable, Sendable {
         if read.endExclusive - read.start <= sideFetchMaxBytes { return .sideFetch }
         return .repositionAndServe
     }
+
+    /// Where a small read's bytes run out before its end. Only its first byte
+    /// is routed, and small readers don't steer the pool, so without a fetch
+    /// of its own the rest could wait until the stall timeout.
+    public static func missingTail(_ read: Read, coveredTo: Int64, sideFetchMaxBytes: Int64) -> Int64? {
+        guard !read.cacheOnly, read.rangeCapable, read.covered,
+              read.endExclusive - read.start <= sideFetchMaxBytes,
+              coveredTo > read.start, coveredTo < read.endExclusive else { return nil }
+        return coveredTo
+    }
 }
 
 /// While a failed cache is coming back, its reads are relayed from the origin

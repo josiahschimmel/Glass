@@ -1320,6 +1320,9 @@ final class MediaCacheServer {
     private func sideFetch(start: Int64, endExclusive: Int64, attempt: Int = 0) {
         guard let url = fetchURL, writeHandle != nil, !redirectAll else { return }
         guard sideFetchers[start] == nil else { return }   // already in flight
+        // A delayed retry outlives its session. On a source switch it would ask
+        // the NEW link for the old one's range.
+        let session = token
         // Runs during the startup hold too: the alternative was a 307, and the
         // engine never comes back to the cache after following one.
         // NEVER drop the request on the floor: the connection that triggered
@@ -1330,7 +1333,8 @@ final class MediaCacheServer {
         // connections count against the same provider ceiling as the pool.
         guard sideFetchers.count < 3 else {
             q.asyncAfter(deadline: .now() + 1) { [weak self] in
-                self?.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt)
+                guard let self, self.token == session else { return }
+                self.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt)
             }
             return
         }
@@ -1339,7 +1343,7 @@ final class MediaCacheServer {
             session: sharedFetchSession(), origin: url, headers: sessionHeaders,
             start: start, endExclusive: endExclusive, knownTotal: totalLength
         ) { [weak self] data, status in
-            guard let self else { return }
+            guard let self, self.token == session else { return }
             self.sideFetchers[start] = nil
             self.sideFetchSpans[start] = nil
             if let data, self.writeHandle != nil {
@@ -1352,7 +1356,8 @@ final class MediaCacheServer {
                 self.noteOriginThrottled(status: status)
                 let wait = max(self.throttledUntil.timeIntervalSinceNow, 1)
                 self.q.asyncAfter(deadline: .now() + wait) { [weak self] in
-                    self?.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt + 1)
+                    guard let self, self.token == session else { return }
+                    self.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt + 1)
                 }
             } else if attempt < 3 {
                 // A second miss against the resolved CDN URL may mean it went
@@ -1362,7 +1367,8 @@ final class MediaCacheServer {
                 self.noteFetchFailed(status: status)
                 // Backed-off retry — a 429 here clears in seconds.
                 self.q.asyncAfter(deadline: .now() + Double(attempt + 1) * 2) { [weak self] in
-                    self?.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt + 1)
+                    guard let self, self.token == session else { return }
+                    self.sideFetch(start: start, endExclusive: endExclusive, attempt: attempt + 1)
                 }
             } else {
                 self.requestTrail("SIDE-FETCH failed at \(start) — reader will fail over")
@@ -1913,6 +1919,12 @@ final class MediaCacheServer {
                 sideFetch(start: start, endExclusive: endExclusive)
             case .serve, .repositionAndServe:
                 break   // the media-read path below registers and repositions
+            }
+            if let gap = CacheReadRoute.missingTail(read, coveredTo: servableEnd(from: start),
+                                                    sideFetchMaxBytes: Self.sideFetchMaxBytes),
+               !isArriving(gap) {
+                requestTrail("SIDE-FETCH \(gap)..<\(endExclusive) (rest of a read from \(start))")
+                sideFetch(start: gap, endExclusive: endExclusive)
             }
         }
         let mediaRead = !cacheOnly && endExclusive - start > Self.sideFetchMaxBytes
@@ -3288,14 +3300,7 @@ final class MediaCacheServer {
             return
         }
         // Bytes already on the way — the reader is waiting, not stranded.
-        let arrivingSoon = workers.contains { worker in
-            guard let pending = worker.pendingSegment else { return false }
-            return pending.start <= starved && starved < pending.end
-                && pending.start >= starved - effectiveJumpSlop
-        }
-        if arrivingSoon || sideFetchSpans.contains(where: { $0.key <= starved && starved < $0.value }) {
-            return
-        }
+        if isArriving(starved) { return }
         // Repositioning is the last resort, and rate-limited: two readers
         // must not be able to trade the same worker back and forth. The
         // buffer flush above is NOT gated on it — that is pure latency relief.
@@ -3651,6 +3656,15 @@ final class MediaCacheServer {
             ? Int64(Double(totalLength) / durationSeconds * Self.thinFrontierSeconds)
             : Self.frontierZoneBytes
         return lead < thinBytes
+    }
+
+    /// A worker close behind `offset`, or a side fetch, is bringing it.
+    private func isArriving(_ offset: Int64) -> Bool {
+        workers.contains { worker in
+            guard let pending = worker.pendingSegment else { return false }
+            return pending.start <= offset && offset < pending.end
+                && pending.start >= offset - effectiveJumpSlop
+        } || sideFetchSpans.contains(where: { $0.key <= offset && offset < $0.value })
     }
 
     /// First byte at or after `cursor` that is neither on disk NOR already
