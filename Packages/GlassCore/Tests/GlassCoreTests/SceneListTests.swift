@@ -78,7 +78,7 @@ final class SceneListTests: XCTestCase {
         list.scenes = [SceneList.Scene(start: 1100, end: 1112.5, category: "nudity")]
         let json = try XCTUnwrap(list.exportJSON())
 
-        let standalone = try SceneList.parseStandaloneJSON(json)
+        let standalone = try XCTUnwrap(SceneList.parseStandaloneJSON(json).first)
         XCTAssertEqual(standalone.scenes.count, 1)
         XCTAssertTrue(standalone.matches(releaseFile))
 
@@ -104,5 +104,34 @@ final class SceneListTests: XCTestCase {
         XCTAssertNil(SceneList.parseFlexibleTime("bad"))
         XCTAssertEqual(SceneList.formatTime(3723), "1:02:03")
         XCTAssertEqual(SceneList.formatTime(754), "12:34")
+    }
+
+    func testExportOfEveryListImportsAgain() throws {
+        var a = releaseFile
+        a.scenes = [SceneList.Scene(start: 10, end: 20)]
+        var b = a
+        b.titleID = "tt7654321"
+        let json = String(decoding: try JSONEncoder().encode([a, b]), as: UTF8.self)
+        XCTAssertEqual(try SceneList.parseStandaloneJSON(json), [a, b])
+        XCTAssertThrowsError(try SceneList.parseStandaloneJSON("[]"))
+    }
+
+    func testMCFForAReleaseWithoutFilenameStillMatchesPlayback() throws {
+        let played = SceneList(titleID: "tt1234567", title: "Example Movie", duration: 7200,
+                               filename: nil, videoHash: nil, videoSize: nil, release: "Example Movie 2160p")
+        let mcf = """
+        WEBVTT MovieContentFilter 1.1.0
+
+        NOTE
+        RELEASE Some.Other.Label
+
+        NOTE
+        START 00:00:05.000
+        END 01:59:50.000
+
+        00:10:00.000 --> 00:10:15.000
+        nudity=high
+        """
+        XCTAssertTrue(try SceneList.parse(mcf, for: played).matches(played))
     }
 }

@@ -10,56 +10,31 @@ struct SceneFilterSettingsPage: View {
     @EnvironmentObject private var progress: ProgressStore
     @EnvironmentObject private var nav: SettingsNav
 
-    @State private var importMode: ImportSheet?
-    @State private var pendingAuthorizedAction: PendingAction?
+    @State private var phoneSheet: PhoneSheet?
+    @State private var received: String?
+    @State private var pinRequest: FilterPINRequest?
 
-    private enum ImportSheet: Identifiable {
+    private enum PhoneSheet: String, Identifiable {
         case standaloneJSON
-        case forRelease(SceneList)
         case exportAll
 
-        var id: String {
-            switch self {
-            case .standaloneJSON: return "standalone"
-            case .forRelease(let r): return "release:\(r.storageKey)"
-            case .exportAll: return "exportAll"
-            }
-        }
-    }
-
-    private struct PendingAction: Identifiable {
-        let id = UUID()
-        let title: String
-        let detail: String
-        let run: () -> Void
+        var id: String { rawValue }
     }
 
     var body: some View {
         SettingsGroup(header: "Import & Create", footer: "Import a MovieContentFilter (.mcf) or Glass JSON list from your phone, or add scene timestamps directly on TV for a recent release.") {
             SettingsRow(label: "Import Glass JSON from Phone", icon: "iphone") {
-                importMode = .standaloneJSON
+                phoneSheet = .standaloneJSON
             }
             SettingsRow(label: "Import .mcf / JSON for Recent Title", chevron: true, icon: "doc.badge.plus") {
                 nav.push("Select Release") {
-                    RecentReleasePickerPage(progress: progress) { target in
-                        nav.pop()
-                        importMode = .forRelease(target)
-                    }
+                    ReleaseImportPage(progress: progress)
                 }
             }
             SettingsRow(label: "Create Scene List on TV", chevron: true, icon: "plus.circle") {
+                let draft = SceneDraft()
                 nav.push("New Scene List") {
-                    ManualSceneListCreatePage(progress: progress) { created in
-                        authorize(title: "Save Scene List", detail: "Enter your PIN to save this scene list.") {
-                            do {
-                                try sceneFilters.upsert(created)
-                                nav.pop()
-                                ToastCenter.shared.show("Scene list saved")
-                            } catch {
-                                ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
-                            }
-                        }
-                    }
+                    ManualSceneListCreatePage(progress: progress, draft: draft)
                 }
             }
         }
@@ -75,67 +50,32 @@ struct SceneFilterSettingsPage: View {
                         value: "\(list.scenes.filter(\.visual).count) scenes",
                         chevron: true
                     ) {
+                        let draft = SceneDraft()
                         nav.push(list.title ?? list.titleID) {
-                            SceneListDetailPage(initialList: list)
+                            SceneListDetailPage(initialList: list, draft: draft)
                         }
                     }
                 }
                 SettingsRow(label: "Export All Lists to Phone", icon: "square.and.arrow.up") {
-                    importMode = .exportAll
+                    phoneSheet = .exportAll
                 }
             }
         }
-        .fullScreenCover(item: $importMode) { mode in
-            switch mode {
+        .fullScreenCover(item: $phoneSheet, onDismiss: {
+            guard let text = received else { return }
+            received = nil
+            pinRequest = importRequest { try SceneList.parseStandaloneJSON(text) }
+        }) { sheet in
+            switch sheet {
             case .standaloneJSON:
                 PhoneInputSheet(
                     title: "Import Scene List",
                     prompt: "Paste a Glass scene list JSON file and send it to your Apple TV.",
                     multiline: true
                 ) { text in
-                    importMode = nil
-                    do {
-                        let parsed = try SceneList.parseStandaloneJSON(text)
-                        authorize(
-                            title: "Confirm Scene Import",
-                            detail: "Enter your PIN to save \(parsed.scenes.filter(\.visual).count) scenes for \(parsed.title ?? parsed.titleID)."
-                        ) {
-                            do {
-                                try sceneFilters.upsert(parsed)
-                                ToastCenter.shared.show("Imported \(parsed.scenes.filter(\.visual).count) scenes")
-                            } catch {
-                                ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
-                            }
-                        }
-                    } catch {
-                        ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
-                    }
-                } onDone: { importMode = nil }
-
-            case .forRelease(let target):
-                PhoneInputSheet(
-                    title: "Import .mcf or JSON",
-                    prompt: "Paste a MovieContentFilter (.mcf) or Glass JSON scene list for \(target.title ?? target.titleID) (\(target.release)).",
-                    multiline: true
-                ) { text in
-                    importMode = nil
-                    do {
-                        let parsed = try SceneList.parse(text, for: target)
-                        authorize(
-                            title: "Confirm Scene Import",
-                            detail: "Enter your PIN to save \(parsed.scenes.filter(\.visual).count) scenes for \(parsed.title ?? parsed.titleID)."
-                        ) {
-                            do {
-                                try sceneFilters.upsert(parsed)
-                                ToastCenter.shared.show("Imported \(parsed.scenes.filter(\.visual).count) scenes")
-                            } catch {
-                                ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
-                            }
-                        }
-                    } catch {
-                        ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
-                    }
-                } onDone: { importMode = nil }
+                    received = text
+                    phoneSheet = nil
+                } onDone: { phoneSheet = nil }
 
             case .exportAll:
                 PhoneInputSheet(
@@ -143,27 +83,10 @@ struct SceneFilterSettingsPage: View {
                     prompt: "Download your saved Glass scene lists.",
                     exportFilename: "glass-scene-lists.json",
                     exportText: sceneFilters.exportAllJSON()
-                ) { importMode = nil }
+                ) { phoneSheet = nil }
             }
         }
-        .fullScreenCover(item: $pendingAuthorizedAction) { action in
-            ContentFilterPINPad(
-                mode: .verify(
-                    title: action.title,
-                    detail: action.detail,
-                    onVerified: { _ in
-                        pendingAuthorizedAction = nil
-                        action.run()
-                    },
-                    onForgot: nil
-                ),
-                onCancel: { pendingAuthorizedAction = nil }
-            )
-        }
-    }
-
-    private func authorize(title: String, detail: String, run: @escaping () -> Void) {
-        pendingAuthorizedAction = PendingAction(title: title, detail: detail, run: run)
+        .filterPINGate($pinRequest)
     }
 
     private func releaseDetail(_ list: SceneList) -> String {
@@ -172,6 +95,78 @@ struct SceneFilterSettingsPage: View {
         if !list.release.isEmpty { bits.append(list.release) }
         bits.append(SceneList.formatTime(list.duration))
         return bits.joined(separator: " · ")
+    }
+}
+
+/// Checks an import and returns the PIN request that saves it, or shows why it can't be used.
+@MainActor
+private func importRequest(_ parse: () throws -> [SceneList]) -> FilterPINRequest? {
+    do {
+        let lists = try parse()
+        let count = lists.reduce(0) { $0 + $1.scenes.filter(\.visual).count }
+        let name = lists.count == 1 ? (lists[0].title ?? lists[0].titleID) : "\(lists.count) titles"
+        return FilterPINRequest(
+            title: "Confirm Scene Import",
+            detail: "Enter your PIN to save \(count) scenes for \(name)."
+        ) { _ in
+            do {
+                for list in lists { try AppStores.shared.sceneFilters.upsert(list) }
+                ToastCenter.shared.show("Imported \(count) scenes")
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
+            }
+        }
+    } catch {
+        ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
+        return nil
+    }
+}
+
+/// Text typed on a page that `TextEntryRow` leaves (and unmounts) to edit: it has to
+/// outlive the page, so it is made by the action that opens it.
+@MainActor
+private final class SceneDraft: ObservableObject {
+    @Published var title = ""
+    @Published var titleID = ""
+    @Published var releaseName = ""
+    @Published var durationText = "1:30:00"
+    @Published var startText = ""
+    @Published var endText = ""
+    @Published var template: SceneList?
+}
+
+/// Pick a release, paste its list on the phone, confirm with the PIN: all on one page.
+private struct ReleaseImportPage: View {
+    @ObservedObject var progress: ProgressStore
+    @State private var phoneTarget: PhoneTarget?
+    @State private var received: (text: String, target: SceneList)?
+    @State private var pinRequest: FilterPINRequest?
+
+    private struct PhoneTarget: Identifiable {
+        let id = UUID()
+        let list: SceneList
+    }
+
+    var body: some View {
+        RecentReleasePickerPage(progress: progress) { picked in
+            phoneTarget = PhoneTarget(list: picked)
+        }
+        .fullScreenCover(item: $phoneTarget, onDismiss: {
+            guard let input = received else { return }
+            received = nil
+            pinRequest = importRequest { [try SceneList.parse(input.text, for: input.target)] }
+        }) { chosen in
+            let target = chosen.list
+            PhoneInputSheet(
+                title: "Import .mcf or JSON",
+                prompt: "Paste a MovieContentFilter (.mcf) or Glass JSON scene list for \(target.title ?? target.titleID) (\(target.release)).",
+                multiline: true
+            ) { text in
+                received = (text: text, target: target)
+                phoneTarget = nil
+            } onDone: { phoneTarget = nil }
+        }
+        .filterPINGate($pinRequest)
     }
 }
 
@@ -187,11 +182,15 @@ private struct RecentReleasePickerPage: View {
         var seen = Set<String>()
         var out: [SceneList] = []
         for row in rows {
-            let hints = row.lastLink?.stream.behaviorHints
+            // Only a release played on this Apple TV has the name playback is matched by.
+            guard let link = row.lastLink else { continue }
+            let hints = link.stream.behaviorHints
             let filename = hints?.filename
             let hash = hints?.videoHash
             let size = hints?.videoSize
-            let fallbackRelease = row.lastLink?.stream.title ?? row.lastLink?.addonName ?? "Confirmed release"
+            // The same label `SceneFilterStore.match` builds for the playing source.
+            let release = filename ?? StreamEntry(stream: link.stream, addonName: link.addonName, addonID: "", index: 0).fullName
+            guard !release.isEmpty else { continue }
             let titleID = row.metaID.hasPrefix("tt") ? String(row.metaID.split(separator: ":").first ?? Substring(row.metaID)) : row.metaID
             let list = SceneList(
                 titleID: titleID,
@@ -202,8 +201,8 @@ private struct RecentReleasePickerPage: View {
                 videoSize: size,
                 season: row.season,
                 episode: row.episode,
-                episodeID: row.videoID,
-                release: filename ?? fallbackRelease
+                episodeID: row.type == "movie" ? nil : row.videoID,
+                release: release
             )
             if seen.insert(list.storageKey).inserted {
                 out.append(list)
@@ -235,78 +234,122 @@ private struct RecentReleasePickerPage: View {
 private struct ManualSceneListCreatePage: View {
     @ObservedObject var progress: ProgressStore
     @EnvironmentObject private var nav: SettingsNav
-    let onCommit: (SceneList) -> Void
-
-    @State private var title = ""
-    @State private var titleID = ""
-    @State private var releaseName = ""
-    @State private var durationText = "1:30:00"
-    @State private var startText = ""
-    @State private var endText = ""
-    @State private var selectedTemplate: SceneList?
+    @EnvironmentObject private var sceneFilters: SceneFilterStore
+    @ObservedObject var draft: SceneDraft
+    @State private var pinRequest: FilterPINRequest?
 
     var body: some View {
         SettingsGroup(header: "Title & Release", footer: "Pick a recent release so duration and filename match exactly, or enter them manually.") {
-            SettingsRow(label: "Fill from Recent Title", value: selectedTemplate?.title ?? "Choose", chevron: true) {
+            SettingsRow(label: "Fill from Recent Title", value: draft.template?.title ?? "Choose", chevron: true) {
                 nav.push("Select Release") {
                     RecentReleasePickerPage(progress: progress) { chosen in
-                        selectedTemplate = chosen
-                        title = chosen.title ?? chosen.titleID
-                        titleID = chosen.titleID
-                        releaseName = chosen.release
-                        durationText = SceneList.formatTime(chosen.duration)
+                        draft.template = chosen
+                        draft.title = chosen.title ?? chosen.titleID
+                        draft.titleID = chosen.titleID
+                        draft.releaseName = chosen.release
+                        draft.durationText = SceneList.formatTime(chosen.duration)
                         nav.pop()
                     }
                 }
             }
-            TextEntryRow(label: "Title ID (IMDb)", text: $titleID, placeholder: "tt1234567")
-            TextEntryRow(label: "Title Name", text: $title, placeholder: "Movie or Show")
-            TextEntryRow(label: "Release / Filename", text: $releaseName, placeholder: "Example.Release.mkv")
-            TextEntryRow(label: "Duration (H:MM:SS)", text: $durationText, placeholder: "1:45:00")
+            TextEntryRow(label: "Title ID (IMDb)", text: $draft.titleID, placeholder: "tt1234567")
+            TextEntryRow(label: "Title Name", text: $draft.title, placeholder: "Movie or Show")
+            TextEntryRow(label: "Release / Filename", text: $draft.releaseName, placeholder: "Example.Release.mkv")
+            TextEntryRow(label: "Duration (H:MM:SS)", text: $draft.durationText, placeholder: "1:45:00")
         }
 
         SettingsGroup(header: "First Nudity Scene", footer: "Enter timestamps as H:MM:SS, MM:SS, or seconds. You can add more scenes after saving.") {
-            TextEntryRow(label: "Start time", text: $startText, placeholder: "18:20")
-            TextEntryRow(label: "End time", text: $endText, placeholder: "18:55")
+            TextEntryRow(label: "Start time", text: $draft.startText, placeholder: "18:20")
+            TextEntryRow(label: "End time", text: $draft.endText, placeholder: "18:55")
             SettingsRow(label: "Save Scene List", icon: "checkmark.circle") {
                 save()
             }
         }
+        .filterPINGate($pinRequest)
     }
 
     private func save() {
-        guard let dur = SceneList.parseFlexibleTime(durationText), dur > 0 else {
+        guard let dur = SceneList.parseFlexibleTime(draft.durationText), dur > 0 else {
             ToastCenter.shared.show("Enter a valid duration", systemImage: "exclamationmark.triangle")
             return
         }
-        guard let start = SceneList.parseFlexibleTime(startText),
-              let end = SceneList.parseFlexibleTime(endText),
+        guard let start = SceneList.parseFlexibleTime(draft.startText),
+              let end = SceneList.parseFlexibleTime(draft.endText),
               end > start, end <= dur else {
             ToastCenter.shared.show("Enter a valid start and end time", systemImage: "exclamationmark.triangle")
             return
         }
-        let cleanID = titleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanRelease = releaseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanID = draft.titleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRelease = draft.releaseName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanID.isEmpty, !cleanRelease.isEmpty else {
             ToastCenter.shared.show("Title ID and Release are required", systemImage: "exclamationmark.triangle")
             return
         }
-        var list = selectedTemplate ?? SceneList(
+        let name = draft.title.isEmpty ? cleanID : draft.title
+        var list = draft.template ?? SceneList(
             titleID: cleanID,
-            title: title.isEmpty ? cleanID : title,
+            title: name,
             duration: dur,
-            filename: cleanRelease,
+            filename: nil,
             videoHash: nil,
             videoSize: nil,
             release: cleanRelease
         )
+        if list.release != cleanRelease {
+            // Typed by hand: the recent title's own file identity no longer applies.
+            list.filename = nil
+            list.videoHash = nil
+            list.videoSize = nil
+        }
         list.titleID = cleanID
-        list.title = title.isEmpty ? cleanID : title
-        list.duration = dur
+        list.title = name
         list.release = cleanRelease
-        if list.filename == nil { list.filename = cleanRelease }
+        // The text has whole seconds only; keep the exact runtime unless it was edited.
+        if SceneList.formatTime(list.duration) != draft.durationText { list.duration = dur }
         list.scenes = [SceneList.Scene(start: start, end: end, category: "nudity")]
-        onCommit(list)
+        let created = list
+        pinRequest = FilterPINRequest(title: "Save Scene List", detail: "Enter your PIN to save this scene list.") { _ in
+            do {
+                try sceneFilters.upsert(created)
+                nav.pop()
+                ToastCenter.shared.show("Scene list saved")
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+}
+
+/// Timing offset picker. Hosts its own PIN gate: the detail page is unmounted underneath.
+private struct SceneOffsetPage: View {
+    @EnvironmentObject private var sceneFilters: SceneFilterStore
+    @EnvironmentObject private var nav: SettingsNav
+    let list: SceneList
+    @State private var pinRequest: FilterPINRequest?
+
+    var body: some View {
+        PickerPage(
+            options: stride(from: -10.0, through: 10.0, by: 0.5).map { $0 },
+            selected: list.offset ?? 0,
+            title: { $0 == 0 ? "0.0 s" : String(format: "%+.1f s", $0) }
+        ) { picked in
+            var updated = list
+            updated.offset = picked == 0 ? nil : picked
+            let changed = updated
+            pinRequest = FilterPINRequest(
+                title: "Change Timing Offset",
+                detail: "Enter your PIN to update the offset."
+            ) { _ in
+                do {
+                    try sceneFilters.upsert(changed)
+                    nav.pop()
+                    ToastCenter.shared.show("Offset updated")
+                } catch {
+                    ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
+                }
+            }
+        }
+        .filterPINGate($pinRequest)
     }
 }
 
@@ -316,17 +359,9 @@ private struct SceneListDetailPage: View {
     @EnvironmentObject private var nav: SettingsNav
 
     let initialList: SceneList
-    @State private var newStart = ""
-    @State private var newEnd = ""
+    @ObservedObject var draft: SceneDraft
     @State private var showExport = false
-    @State private var pendingPIN: PendingEdit?
-
-    private struct PendingEdit: Identifiable {
-        let id = UUID()
-        let title: String
-        let detail: String
-        let apply: () -> Void
-    }
+    @State private var pinRequest: FilterPINRequest?
 
     private var current: SceneList {
         sceneFilters.lists.first(where: { $0.storageKey == initialList.storageKey }) ?? initialList
@@ -342,34 +377,16 @@ private struct SceneListDetailPage: View {
                 value: (current.offset ?? 0) == 0 ? "0.0 s" : String(format: "%+.1f s", current.offset ?? 0),
                 chevron: true
             ) {
+                let list = current
                 nav.push("Timing offset") {
-                    PickerPage(
-                        options: stride(from: -10.0, through: 10.0, by: 0.5).map { $0 },
-                        selected: current.offset ?? 0,
-                        title: { $0 == 0 ? "0.0 s" : String(format: "%+.1f s", $0) }
-                    ) { picked in
-                        var updated = current
-                        updated.offset = picked == 0 ? nil : picked
-                        pendingPIN = PendingEdit(
-                            title: "Change Timing Offset",
-                            detail: "Enter your PIN to update the offset."
-                        ) {
-                            do {
-                                try sceneFilters.upsert(updated)
-                                nav.pop()
-                                ToastCenter.shared.show("Offset updated")
-                            } catch {
-                                ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
-                            }
-                        }
-                    }
+                    SceneOffsetPage(list: list)
                 }
             }
         }
 
         SettingsGroup(header: "Add Nudity Scene") {
-            TextEntryRow(label: "Start time", text: $newStart, placeholder: "24:10")
-            TextEntryRow(label: "End time", text: $newEnd, placeholder: "24:45")
+            TextEntryRow(label: "Start time", text: $draft.startText, placeholder: "24:10")
+            TextEntryRow(label: "End time", text: $draft.endText, placeholder: "24:45")
             SettingsRow(label: "Add Scene", icon: "plus") {
                 addScene()
             }
@@ -393,10 +410,10 @@ private struct SceneListDetailPage: View {
                 showExport = true
             }
             SettingsRow(label: "Delete Scene List", destructive: true) {
-                pendingPIN = PendingEdit(
+                pinRequest = FilterPINRequest(
                     title: "Delete Scene List",
                     detail: "Enter your PIN to remove this scene list."
-                ) {
+                ) { _ in
                     sceneFilters.remove(storageKey: current.storageKey)
                     nav.pop()
                     ToastCenter.shared.show("Scene list deleted")
@@ -411,25 +428,12 @@ private struct SceneListDetailPage: View {
                 exportText: sceneFilters.exportJSON(for: current)
             ) { showExport = false }
         }
-        .fullScreenCover(item: $pendingPIN) { edit in
-            ContentFilterPINPad(
-                mode: .verify(
-                    title: edit.title,
-                    detail: edit.detail,
-                    onVerified: { _ in
-                        pendingPIN = nil
-                        edit.apply()
-                    },
-                    onForgot: nil
-                ),
-                onCancel: { pendingPIN = nil }
-            )
-        }
+        .filterPINGate($pinRequest)
     }
 
     private func addScene() {
-        guard let s = SceneList.parseFlexibleTime(newStart),
-              let e = SceneList.parseFlexibleTime(newEnd),
+        guard let s = SceneList.parseFlexibleTime(draft.startText),
+              let e = SceneList.parseFlexibleTime(draft.endText),
               e > s, e <= current.duration else {
             ToastCenter.shared.show("Enter valid start and end timestamps", systemImage: "exclamationmark.triangle")
             return
@@ -437,14 +441,14 @@ private struct SceneListDetailPage: View {
         var updated = current
         updated.scenes.append(SceneList.Scene(start: s, end: e, category: "nudity"))
         updated.scenes.sort { $0.start < $1.start }
-        pendingPIN = PendingEdit(
+        pinRequest = FilterPINRequest(
             title: "Add Scene",
             detail: "Enter your PIN to add \(SceneList.formatTime(s)) – \(SceneList.formatTime(e))."
-        ) {
+        ) { _ in
             do {
                 try sceneFilters.upsert(updated)
-                newStart = ""
-                newEnd = ""
+                draft.startText = ""
+                draft.endText = ""
                 ToastCenter.shared.show("Scene added")
             } catch {
                 ToastCenter.shared.show(error.localizedDescription, systemImage: "exclamationmark.triangle")
@@ -457,20 +461,20 @@ private struct SceneListDetailPage: View {
         var updated = current
         updated.scenes.remove(at: index)
         if !updated.scenes.contains(where: \.visual) {
-            pendingPIN = PendingEdit(
+            pinRequest = FilterPINRequest(
                 title: "Delete Last Scene",
                 detail: "Removing the last visual scene deletes this scene list. Enter your PIN."
-            ) {
+            ) { _ in
                 sceneFilters.remove(storageKey: current.storageKey)
                 nav.pop()
                 ToastCenter.shared.show("Scene list deleted")
             }
             return
         }
-        pendingPIN = PendingEdit(
+        pinRequest = FilterPINRequest(
             title: "Remove Scene",
             detail: "Enter your PIN to remove this scene."
-        ) {
+        ) { _ in
             do {
                 try sceneFilters.upsert(updated)
                 ToastCenter.shared.show("Scene removed")

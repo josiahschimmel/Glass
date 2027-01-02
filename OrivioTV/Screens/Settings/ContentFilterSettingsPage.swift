@@ -13,11 +13,13 @@ struct ContentFilterSettingsPage: View {
 
     @State private var pinSheet: PINSheet?
     @State private var showPhoneReset = false
+    /// Set while a cover closes; the next one opens from its `onDismiss`.
+    @State private var forgotPIN = false
+    @State private var verifiedOwner: (id: String, email: String?)?
 
     private enum PINSheet: Identifiable {
         case firstEnable
         case toggle(targetOn: Bool)
-        case changeLevel(ProfanityLevel)
         case changePIN
         case resetNewPIN(verifiedUserID: String, verifiedEmail: String?)
 
@@ -25,7 +27,6 @@ struct ContentFilterSettingsPage: View {
             switch self {
             case .firstEnable: return "firstEnable"
             case .toggle(let on): return "toggle:\(on)"
-            case .changeLevel(let l): return "level:\(l.rawValue)"
             case .changePIN: return "changePIN"
             case .resetNewPIN(let uid, _): return "resetNewPIN:\(uid)"
             }
@@ -57,13 +58,7 @@ struct ContentFilterSettingsPage: View {
                     chevron: true
                 ) {
                     nav.push("Swearing level") {
-                        SwearingLevelPickerPage(current: contentFilter.level) { picked in
-                            guard picked != contentFilter.level else {
-                                nav.pop()
-                                return
-                            }
-                            pinSheet = .changeLevel(picked)
-                        }
+                        SwearingLevelPickerPage()
                     }
                 }
 
@@ -88,13 +83,19 @@ struct ContentFilterSettingsPage: View {
                 }
             }
         }
-        .fullScreenCover(item: $pinSheet) { sheet in
+        .fullScreenCover(item: $pinSheet, onDismiss: {
+            guard forgotPIN else { return }
+            forgotPIN = false
+            startForgottenPINReset()
+        }) { sheet in
             switch sheet {
             case .firstEnable:
                 ContentFilterPINPad(
                     mode: .create(
                         title: "Create Content Filter PIN",
-                        detail: "Required to change filter settings on this Apple TV. Never required to watch."
+                        detail: account.isSignedIn
+                            ? "Required to change filter settings on this Apple TV. Never required to watch."
+                            : "Required to change filter settings on this Apple TV. Never required to watch. Sign in to your Glass account first if you want to be able to reset a forgotten PIN."
                     ) { pin in
                         pinSheet = nil
                         if contentFilter.enableFirstTime(pin: pin) {
@@ -118,28 +119,8 @@ struct ContentFilterSettingsPage: View {
                             }
                         },
                         onForgot: {
+                            forgotPIN = true
                             pinSheet = nil
-                            startForgottenPINReset()
-                        }
-                    ),
-                    onCancel: { pinSheet = nil }
-                )
-
-            case .changeLevel(let newLevel):
-                ContentFilterPINPad(
-                    mode: .verify(
-                        title: "Change Swearing Level",
-                        detail: "Enter your PIN to switch to \"\(newLevel.label)\".",
-                        onVerified: { pin in
-                            pinSheet = nil
-                            if contentFilter.setLevel(newLevel, pin: pin) {
-                                nav.pop()
-                                ToastCenter.shared.show("Swearing level updated")
-                            }
-                        },
-                        onForgot: {
-                            pinSheet = nil
-                            startForgottenPINReset()
                         }
                     ),
                     onCancel: { pinSheet = nil }
@@ -157,8 +138,8 @@ struct ContentFilterSettingsPage: View {
                             }
                         },
                         onForgot: {
+                            forgotPIN = true
                             pinSheet = nil
-                            startForgottenPINReset()
                         }
                     ),
                     onCancel: { pinSheet = nil }
@@ -185,21 +166,29 @@ struct ContentFilterSettingsPage: View {
                 )
             }
         }
-        .fullScreenCover(isPresented: $showPhoneReset) {
+        .fullScreenCover(isPresented: $showPhoneReset, onDismiss: {
+            guard let owner = verifiedOwner else { return }
+            verifiedOwner = nil
+            pinSheet = .resetNewPIN(verifiedUserID: owner.id, verifiedEmail: owner.email)
+        }) {
             AccountPINResetSheet(
                 expectedUserID: contentFilter.ownerAccountID ?? "",
                 onVerified: { userID, email in
+                    verifiedOwner = (id: userID, email: email)
                     showPhoneReset = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        pinSheet = .resetNewPIN(verifiedUserID: userID, verifiedEmail: email)
-                    }
                 },
                 onCancel: { showPhoneReset = false }
             )
         }
+        .onAppear {
+            if contentFilter.keychainUnreadable { contentFilter.reload() }
+        }
     }
 
     private var mainFooter: String {
+        if contentFilter.recordMissing {
+            return "The saved PIN is no longer on this Apple TV, so the filter stays on and locked. Use Forgot PIN? to set a new one."
+        }
         if contentFilter.keychainUnreadable {
             return "The device Keychain record for Content Filter couldn't be read. Settings changes are locked until it is readable."
         }
@@ -210,7 +199,7 @@ struct ContentFilterSettingsPage: View {
     }
 
     private func startForgottenPINReset() {
-        guard !contentFilter.keychainUnreadable else {
+        guard !contentFilter.keychainUnreadable || contentFilter.recordMissing else {
             ToastCenter.shared.show("Keychain is unavailable right now", systemImage: "exclamationmark.triangle")
             return
         }
@@ -235,18 +224,19 @@ struct ContentFilterSettingsPage: View {
 }
 
 private struct SwearingLevelPickerPage: View {
-    let current: ProfanityLevel
-    let onPick: (ProfanityLevel) -> Void
+    @EnvironmentObject private var contentFilter: ContentFilterStore
+    @EnvironmentObject private var nav: SettingsNav
+    @State private var pinRequest: FilterPINRequest?
     @FocusState private var focused: ProfanityLevel?
 
     var body: some View {
         SettingsGroup(footer: "Changing the swearing level requires your Content Filter PIN.") {
             ForEach(ProfanityLevel.allCases) { level in
-                Button { onPick(level) } label: {
+                Button { pick(level) } label: {
                     HStack(spacing: 18) {
                         Text(level.label).font(.system(size: 26, weight: .semibold))
                         Spacer()
-                        if level == current {
+                        if level == contentFilter.level {
                             Image(systemName: "checkmark").font(.system(size: 24, weight: .bold))
                         }
                     }
@@ -256,7 +246,30 @@ private struct SwearingLevelPickerPage: View {
             }
         }
         .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { focused = current }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { focused = contentFilter.level }
+        }
+        .filterPINGate($pinRequest)
+    }
+
+    private func pick(_ level: ProfanityLevel) {
+        guard level != contentFilter.level else {
+            nav.pop()
+            return
+        }
+        guard !contentFilter.keychainUnreadable else {
+            ToastCenter.shared.show("Filter settings can't be changed right now", systemImage: "exclamationmark.triangle")
+            return
+        }
+        pinRequest = FilterPINRequest(
+            title: "Change Swearing Level",
+            detail: "Enter your PIN to switch to \"\(level.label)\"."
+        ) { pin in
+            guard contentFilter.setLevel(level, pin: pin) else {
+                ToastCenter.shared.show("Couldn't save the swearing level", systemImage: "exclamationmark.triangle")
+                return
+            }
+            nav.pop()
+            ToastCenter.shared.show("Swearing level updated")
         }
     }
 }

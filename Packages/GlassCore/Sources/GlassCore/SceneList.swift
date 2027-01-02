@@ -158,19 +158,24 @@ public struct SceneList: Codable, Equatable, Sendable {
         }
     }
 
-    /// Parses a standalone Glass JSON scene list (for phone import without a pre-selected file).
-    public static func parseStandaloneJSON(_ input: String) throws -> SceneList {
+    /// Parses a standalone Glass JSON export (for phone import without a pre-selected file):
+    /// one scene list, or the array "Export All Lists" writes.
+    public static func parseStandaloneJSON(_ input: String) throws -> [SceneList] {
         guard input.utf8.count <= 1_000_000 else { throw Invalid.format }
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("WEBVTT") else { throw Invalid.format }
-        let list: SceneList
+        let lists: [SceneList]
         do {
-            list = try JSONDecoder().decode(SceneList.self, from: Data(trimmed.utf8))
+            let data = Data(trimmed.utf8)
+            lists = trimmed.hasPrefix("[")
+                ? try JSONDecoder().decode([SceneList].self, from: data)
+                : [try JSONDecoder().decode(SceneList.self, from: data)]
         } catch {
             throw Invalid.format
         }
-        try list.validate()
-        return list
+        guard !lists.isEmpty else { throw Invalid.format }
+        for list in lists { try list.validate() }
+        return lists
     }
 
     /// Parses either a Glass JSON or MovieContentFilter (`.mcf` 1.0.0 / 1.1.0) scene list
@@ -245,7 +250,9 @@ public struct SceneList: Codable, Equatable, Sendable {
         var list = file
         list.scenes = []
         list.metadata = meta
-        list.release = meta["RELEASE"] ?? file.release
+        // Without a file name or hash the release label is the only thing that can match playback.
+        let labelOnly = (file.filename ?? "").isEmpty && (file.videoHash ?? "").isEmpty
+        list.release = labelOnly ? file.release : (meta["RELEASE"] ?? file.release)
         if list.title == nil { list.title = meta["TITLE"] }
         for block in blocks where !block.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var lines = block.split(separator: "\n")[...]

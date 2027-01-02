@@ -14,8 +14,14 @@ final class ContentFilterStore: ObservableObject {
     @Published private(set) var hasPIN: Bool = false
     @Published private(set) var isLockedOut: Bool = false
     @Published private(set) var lockoutSecondsRemaining: Int = 0
+    /// Settings can't be changed: the Keychain record can't be read, or it is gone
+    /// while the mirror says the filter was on (see `recordMissing`).
     @Published private(set) var keychainUnreadable: Bool = false
+    /// The record is gone for good (an install signed by another team can't see it).
+    /// The filter stays on; only the PIN owner's account, verified on a phone, can set a new PIN.
+    @Published private(set) var recordMissing: Bool = false
 
+    private var mirrorOwner: String?
     private var policy: FilterPolicy?
     private var lockoutTimer: Timer?
 
@@ -27,17 +33,19 @@ final class ContentFilterStore: ObservableObject {
         var enabled: Bool
         var level: ProfanityLevel
         var hasPIN: Bool
+        /// Account ID only, so a lost record can still be recovered by its owner.
+        var owner: String?
     }
 
     init() {
         load()
     }
 
-    var ownerAccountID: String? { policy?.owner }
+    var ownerAccountID: String? { policy?.owner ?? (recordMissing ? mirrorOwner : nil) }
     var ownerEmail: String? { policy?.ownerEmail }
 
     var canRecoverWithSignedInAccount: Bool {
-        guard let owner = policy?.owner, !owner.isEmpty,
+        guard let owner = ownerAccountID, !owner.isEmpty,
               let signedIn = OrivioAccount.shared.userID else { return false }
         return owner == signedIn
     }
@@ -116,6 +124,9 @@ final class ContentFilterStore: ObservableObject {
 
     /// Resets the local PIN after Josiah verifies his signed-in Glass account on his phone.
     func resetPINAfterAccountVerification(verifiedAccountID: String, verifiedEmail: String?, newPIN: String) -> Bool {
+        if recordMissing {
+            return replaceMissingRecord(verifiedAccountID: verifiedAccountID, verifiedEmail: verifiedEmail, newPIN: newPIN)
+        }
         guard !keychainUnreadable, var current = policy else { return false }
         guard current.canRecover(account: OrivioAccount.shared.userID, verified: verifiedAccountID) else {
             return false
@@ -138,8 +149,24 @@ final class ContentFilterStore: ObservableObject {
 
     // MARK: - Private
 
+    /// Same account check as a normal reset; enabled state and level come from the mirror.
+    private func replaceMissingRecord(verifiedAccountID: String, verifiedEmail: String?, newPIN: String) -> Bool {
+        guard canRecoverWithSignedInAccount, verifiedAccountID == mirrorOwner,
+              let created = FilterPolicy(pin: newPIN, owner: verifiedAccountID, ownerEmail: verifiedEmail,
+                                         enabled: isEnabled, level: level),
+              saveToKeychain(created) else { return false }
+        policy = created
+        recordMissing = false
+        keychainUnreadable = false
+        applyPublished(created)
+        saveMirror(created)
+        return true
+    }
+
     private func load() {
         let mirror = Persistence.load(Mirror.self, key: Self.mirrorKey)
+        recordMissing = false
+        mirrorOwner = mirror?.owner
         switch readFromKeychain() {
         case .found(let loaded):
             keychainUnreadable = false
@@ -152,6 +179,7 @@ final class ContentFilterStore: ObservableObject {
             // but the Keychain record disappeared unexpectedly.
             if let mirror, mirror.enabled {
                 keychainUnreadable = true
+                recordMissing = true
                 isEnabled = true
                 level = mirror.level
                 hasPIN = mirror.hasPIN
@@ -197,7 +225,7 @@ final class ContentFilterStore: ObservableObject {
     }
 
     private func saveMirror(_ current: FilterPolicy) {
-        let mirror = Mirror(enabled: current.enabled, level: current.level, hasPIN: true)
+        let mirror = Mirror(enabled: current.enabled, level: current.level, hasPIN: true, owner: current.owner)
         Persistence.save(mirror, key: Self.mirrorKey, compressed: false)
     }
 

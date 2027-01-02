@@ -285,6 +285,49 @@ struct ContentFilterPINPad: View {
     }
 }
 
+/// One change waiting for the PIN. `run` gets the verified PIN after the pad has closed.
+struct FilterPINRequest: Identifiable {
+    let id = UUID()
+    let title: String
+    let detail: String
+    let run: (String) -> Void
+}
+
+/// Asks for the PIN over the page that shows it. Settings mounts only the top page of
+/// its stack, so every page that changes something hosts its own gate; state set on a
+/// page underneath never presents anything.
+private struct FilterPINGate: ViewModifier {
+    @Binding var request: FilterPINRequest?
+    @State private var verified: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(item: $request, onDismiss: {
+            let run = verified
+            verified = nil
+            run?()
+        }) { pending in
+            ContentFilterPINPad(
+                mode: .verify(
+                    title: pending.title,
+                    detail: pending.detail,
+                    onVerified: { pin in
+                        verified = { pending.run(pin) }
+                        request = nil
+                    },
+                    onForgot: nil
+                ),
+                onCancel: { request = nil }
+            )
+        }
+    }
+}
+
+extension View {
+    func filterPINGate(_ request: Binding<FilterPINRequest?>) -> some View {
+        modifier(FilterPINGate(request: request))
+    }
+}
+
 private struct PINKeyButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Chrome(configuration: configuration)
