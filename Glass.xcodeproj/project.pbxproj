@@ -111,6 +111,12 @@
 		EC9C125790D1AE2EF90D8729 /* CollectionScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC54ACBD0BF52D002B8B6DC9 /* CollectionScreen.swift */; };
 		ED3763B077234AA4D910C452 /* SettingsPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7BB5728C5491C9AE395B6C /* SettingsPages.swift */; };
 		F4B866ED391140B973AF09FD /* PhoneInputServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3D34D1DC8CE4D519E5D5F0 /* PhoneInputServer.swift */; };
+		CF7027A00000000000000201 /* ContentFilterStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7027A00000000000000101 /* ContentFilterStore.swift */; };
+		CF7027A00000000000000202 /* SceneFilterStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7027A00000000000000102 /* SceneFilterStore.swift */; };
+		CF7027A00000000000000203 /* ContentFilterController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7027A00000000000000103 /* ContentFilterController.swift */; };
+		CF7027A00000000000000204 /* ContentFilterPINPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7027A00000000000000104 /* ContentFilterPINPad.swift */; };
+		CF7027A00000000000000205 /* ContentFilterSettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7027A00000000000000105 /* ContentFilterSettingsPage.swift */; };
+		CF7027A00000000000000206 /* SceneFilterSettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7027A00000000000000106 /* SceneFilterSettingsPage.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -252,6 +258,12 @@
 		FCFA2825558CA220574B1C49 /* HoldMenus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HoldMenus.swift; sourceTree = "<group>"; };
 		FE83B4D2A6714FAA1BC9427D /* TrackerSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackerSync.swift; sourceTree = "<group>"; };
 		FFAB3C2417CA644C7796F720 /* FocusArtView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusArtView.swift; sourceTree = "<group>"; };
+		CF7027A00000000000000101 /* ContentFilterStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentFilterStore.swift; sourceTree = "<group>"; };
+		CF7027A00000000000000102 /* SceneFilterStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneFilterStore.swift; sourceTree = "<group>"; };
+		CF7027A00000000000000103 /* ContentFilterController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentFilterController.swift; sourceTree = "<group>"; };
+		CF7027A00000000000000104 /* ContentFilterPINPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentFilterPINPad.swift; sourceTree = "<group>"; };
+		CF7027A00000000000000105 /* ContentFilterSettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentFilterSettingsPage.swift; sourceTree = "<group>"; };
+		CF7027A00000000000000106 /* SceneFilterSettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneFilterSettingsPage.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -518,9 +530,11 @@
 				285A91AA0C04B3710E0CEB16 /* AddonManager.swift */,
 				CF6B4FE51F082F7219EB76C1 /* AvatarCatalog.swift */,
 				8826335B0F662FFD241215C6 /* CollectionsStore.swift */,
+				CF7027A00000000000000101 /* ContentFilterStore.swift */,
 				B20DE55BED1C8AF607748E5C /* LibraryStore.swift */,
 				B96F5D49FDC345BF1F4E75F8 /* ProfileStore.swift */,
 				9E2DC49EA6B5B64599DED7A1 /* ProgressStore.swift */,
+				CF7027A00000000000000102 /* SceneFilterStore.swift */,
 				8545E4DDA913FC87E62C910F /* SettingsModels.swift */,
 				40D7ED6D37E4E871F02AACF3 /* SettingsStores.swift */,
 				A4EE682CE1734DF464D61103 /* StreamBadges.swift */,
@@ -568,11 +582,20 @@
 				3591C2BCF8189D614DECE1A8 /* PlayerViewModel+Flow.swift */,
 				A8DCE70635C3C65E8553BFE1 /* RemoteInput.swift */,
 				388B1E00D3FF9FF3C623E607 /* ScrubThumbnailer.swift */,
+				CF7027A00000000000000301 /* ContentFilter */,
 				3F5A15028A47979F922E09B6 /* Engine */,
 				07361DDC54931859A08FD467 /* Subtitles */,
 				077AAAED1514FCD03C7037CB /* UI */,
 			);
 			path = Player;
+			sourceTree = "<group>";
+		};
+		CF7027A00000000000000301 /* ContentFilter */ = {
+			isa = PBXGroup;
+			children = (
+				CF7027A00000000000000103 /* ContentFilterController.swift */,
+			);
+			path = ContentFilter;
 			sourceTree = "<group>";
 		};
 		CADA30BFE88ACB250DD59CD5 /* Home */ = {
@@ -646,6 +669,9 @@
 		F695AD57B4AA4A9A34662B17 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				CF7027A00000000000000104 /* ContentFilterPINPad.swift */,
+				CF7027A00000000000000105 /* ContentFilterSettingsPage.swift */,
+				CF7027A00000000000000106 /* SceneFilterSettingsPage.swift */,
 				E9D1F1ABD475AF49DF5597EF /* SettingsComponents.swift */,
 				AF7BB5728C5491C9AE395B6C /* SettingsPages.swift */,
 				41049A0ABB73B5499DECFC16 /* SettingsView.swift */,
@@ -927,6 +953,12 @@
 				E0ED26E492E200877F00934C /* TraktService.swift in Sources */,
 				4BAF519B59F8C3831E4A9359 /* WatchedStore.swift in Sources */,
 				B7B4E2E365DCC42D24CADF92 /* WelcomeFlow.swift in Sources */,
+				CF7027A00000000000000201 /* ContentFilterStore.swift in Sources */,
+				CF7027A00000000000000202 /* SceneFilterStore.swift in Sources */,
+				CF7027A00000000000000203 /* ContentFilterController.swift in Sources */,
+				CF7027A00000000000000204 /* ContentFilterPINPad.swift in Sources */,
+				CF7027A00000000000000205 /* ContentFilterSettingsPage.swift in Sources */,
+				CF7027A00000000000000206 /* SceneFilterSettingsPage.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

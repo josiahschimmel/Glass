@@ -115,7 +115,7 @@ final class SubtitleLayerView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func render(parts: [SubtitlePart], settings s: PlayerSettings, bottomInset: CGFloat) {
-        let key = parts.map { "\($0.start)-\($0.text?.string ?? "img")" }.joined(separator: "|") + "\(s.subtitleSize)\(s.subtitleColor)\(s.subtitleVerticalOffset)\(bottomInset)\(s.subtitleBackground)\(s.subtitleOutline)\(s.subtitleFont)\(s.subtitleBold)\(s.subtitleBackgroundOpacity)\(bounds.size)"
+        let key = parts.map { "\($0.start)-\($0.end)-\($0.text?.string ?? "img")-\($0.textPosition?.verticalAlign == .top ? 0 : ($0.textPosition?.verticalAlign == .center ? 1 : 2))" }.joined(separator: "|") + "\(s.subtitleSize)\(s.subtitleColor)\(s.subtitleVerticalOffset)\(bottomInset)\(s.subtitleBackground)\(s.subtitleOutline)\(s.subtitleFont)\(s.subtitleBold)\(s.subtitleBackgroundOpacity)\(bounds.size)"
         guard key != lastKey else { return }
         lastKey = key
         labels.values.forEach { $0.removeFromSuperview() }
@@ -213,9 +213,20 @@ final class SubtitleController: ObservableObject {
     @Published private(set) var choices: [SubtitleChoice] = [.none]
     @Published private(set) var selected: SubtitleChoice = .none
     @Published private(set) var parts: [SubtitlePart] = []
-    @Published var delay: Double = 0
+    @Published var delay: Double = 0 {
+        didSet {
+            if oldValue != delay { onChoicesOrSelectionChanged?() }
+        }
+    }
     @Published private(set) var addonSubtitles: [AddonSubtitle] = []
     @Published private(set) var addonsLoaded = false
+
+    /// Content filter display hooks.
+    var filterEnabled = false
+    var filterLevel: ProfanityLevel = .strong
+    var filterCovered = false
+    var filterCaptionsProvider: ((_ time: Double) -> [FilterLine])?
+    var onChoicesOrSelectionChanged: (() -> Void)?
 
     private var urlInfos: [String: SidecarSubtitle] = [:]
     private var selection = SubtitleSelection()
@@ -236,6 +247,7 @@ final class SubtitleController: ObservableObject {
         addonSubtitles = []
         addonsLoaded = false
         urlInfos = [:]
+        onChoicesOrSelectionChanged?()
     }
 
     func loadAddonSubtitles(meta: MetaItem, video: MetaVideo?, filename: String?) {
@@ -253,6 +265,7 @@ final class SubtitleController: ObservableObject {
                let current = self.choices.first(where: { $0.id == self.selected.id }) {
                 self.select(current)
             }
+            self.onChoicesOrSelectionChanged?()
         }
     }
 
@@ -274,6 +287,7 @@ final class SubtitleController: ObservableObject {
         }
         choices = list
         needsAutoPick = true
+        onChoicesOrSelectionChanged?()
     }
 
     /// The player tick retries when tracks arrive. Never latch a failed pick.
@@ -313,6 +327,21 @@ final class SubtitleController: ObservableObject {
             urlInfos[s.url] = info
             info.isEnabled = true
         }
+        onChoicesOrSelectionChanged?()
+    }
+
+    /// Shares a downloaded add-on sidecar with the content filter without altering visible selection.
+    func ensureSidecarLoaded(for addon: AddonSubtitle, onStateChange: @escaping @MainActor () -> Void) -> SidecarSubtitle? {
+        guard let url = URL(string: addon.url) else { return nil }
+        let info = urlInfos[addon.url] ?? SidecarSubtitle(subtitleID: addon.url, name: addon.lang, url: url, userAgent: HTTP.userAgent)
+        urlInfos[addon.url] = info
+        info.addStateObserver(onStateChange)
+        info.ensureLoaded()
+        return info
+    }
+
+    func sidecar(for url: String) -> SidecarSubtitle? {
+        urlInfos[url]
     }
 
     /// A track (embedded or add-on) is selected: the player runs its 0.1 s clock.
@@ -321,20 +350,70 @@ final class SubtitleController: ObservableObject {
         return true
     }
 
-    /// Called on the player tick. Selecting None stops querying (and clears the cue).
+    /// Called on the player tick. Composes visible subtitles and temporary masked
+    /// filter captions (even when visible subtitles are Off).
     func tick(time: Double) {
+        if filterEnabled && filterCovered {
+            if !parts.isEmpty { parts = [] }
+            return
+        }
+
         let t = time - delay
         var newParts: [SubtitlePart]
         switch selected.source {
         case .none:
-            if !parts.isEmpty { parts = [] }
-            return
+            if filterEnabled, let lines = filterCaptionsProvider?(time), !lines.isEmpty {
+                newParts = lines.map { SubtitlePart($0.start, $0.end, attributedString: NSAttributedString(string: $0.text)) }
+            } else {
+                newParts = []
+            }
         case .embedded:
-            newParts = engine?.subtitleParts(at: t) ?? []
+            let raw = engine?.subtitleParts(at: t) ?? []
+            newParts = filterEnabled ? composeFilteredVisible(raw, at: time) : raw
         case .addon(let s):
-            newParts = urlInfos[s.url]?.search(for: t) ?? []
+            let raw = urlInfos[s.url]?.search(for: t) ?? []
+            newParts = filterEnabled ? composeFilteredVisible(raw, at: time) : raw
         }
-        if newParts.map(\.start) != parts.map(\.start) || newParts.count != parts.count { parts = newParts }
+
+        if Self.displaySignature(newParts) != Self.displaySignature(parts) {
+            parts = newParts
+        }
+    }
+
+    private func composeFilteredVisible(_ raw: [SubtitlePart], at time: Double) -> [SubtitlePart] {
+        // Mask every visible text part and suppress unmaskable image parts (PGS/VobSub) while filtering.
+        var composed: [SubtitlePart] = []
+        for part in raw {
+            if part.image != nil { continue }
+            guard let attr = part.text else { continue }
+            let masked = FilterSpeech.mask(attr.string, level: filterLevel)
+            if masked.matched {
+                let copy = SubtitlePart(part.start, part.end, attributedString: NSAttributedString(string: masked.text))
+                copy.textPosition = part.textPosition
+                composed.append(copy)
+            } else {
+                composed.append(part)
+            }
+        }
+        // If no visible dialogue cue is on screen (e.g. forced-only or suppressed image track),
+        // supply the temporary masked filter caption during a word mute without duplicating text.
+        if composed.isEmpty, let filterLines = filterCaptionsProvider?(time), !filterLines.isEmpty {
+            composed = filterLines.map {
+                SubtitlePart($0.start, $0.end, attributedString: NSAttributedString(string: $0.text))
+            }
+        }
+        return composed
+    }
+
+    private struct PartSignature: Equatable {
+        let start: Double
+        let end: Double
+        let text: String
+        let isImage: Bool
+    }
+
+    private static func displaySignature(_ list: [SubtitlePart]) -> [PartSignature] {
+        list.map { PartSignature(start: $0.start, end: $0.end, text: $0.text?.string ?? "", isImage: $0.image != nil) }
     }
 
     /// Re-fetch add-on tracks and restore the selection (replacing failed downloads).
@@ -345,32 +424,33 @@ final class SubtitleController: ObservableObject {
     }
 }
 
-/// OpenSubtitles / add-on sidecar (.srt, .vtt). Downloads once when enabled and
-/// answers `search(for:)` from the parsed cues. Embedded cues stay on AetherEngine.
+/// OpenSubtitles / add-on sidecar (.srt, .vtt). Downloads once when enabled or
+/// requested by the content filter, and answers `search(for:)` and `lines`.
+@MainActor
 final class SidecarSubtitle {
+    enum LoadState: Equatable {
+        case idle
+        case loading
+        case loaded
+        case empty
+        case failed
+    }
+
     var isEnabled: Bool = false {
         didSet {
-            guard isEnabled, parts.isEmpty, !loading else { return }
-            loading = true
-            let url = downloadURL
-            let agent = userAgent
-            Task {
-                let parsed = await Self.load(url: url, userAgent: agent)
-                await MainActor.run {
-                    self.parts = parsed
-                    self.cueIndex = SubtitleCueIndex(cues: parsed.map { (start: $0.start, end: $0.end) })
-                    self.loading = false
-                }
-            }
+            if isEnabled { ensureLoaded() }
         }
     }
+
+    private(set) var state: LoadState = .idle
+    private(set) var lines: [FilterLine] = []
 
     private let downloadURL: URL
     private let userAgent: String?
     private var parts: [SubtitlePart] = []
     /// Sorted cue lookup (perf item 3): no full scan on each 0.1 s tick.
     private var cueIndex = SubtitleCueIndex(cues: [])
-    private var loading = false
+    private var observers: [@MainActor () -> Void] = []
 
     init(subtitleID: String, name: String, url: URL, userAgent: String?) {
         self.downloadURL = url
@@ -379,76 +459,57 @@ final class SidecarSubtitle {
         _ = name
     }
 
+    func addStateObserver(_ observer: @escaping @MainActor () -> Void) {
+        observers.append(observer)
+    }
+
+    func ensureLoaded() {
+        guard state == .idle else { return }
+        state = .loading
+        let url = downloadURL
+        let agent = userAgent
+        Task { [weak self] in
+            let outcome = await Self.load(url: url, userAgent: agent)
+            await MainActor.run {
+                guard let self else { return }
+                switch outcome {
+                case .failed:
+                    self.state = .failed
+                case .parsed(let parsedLines):
+                    self.lines = parsedLines
+                    let builtParts = parsedLines.map {
+                        SubtitlePart($0.start, $0.end, attributedString: NSAttributedString(string: $0.text))
+                    }
+                    self.parts = builtParts
+                    self.cueIndex = SubtitleCueIndex(cues: builtParts.map { (start: $0.start, end: $0.end) })
+                    self.state = parsedLines.isEmpty ? .empty : .loaded
+                }
+                let callbacks = self.observers
+                self.observers.removeAll()
+                for cb in callbacks { cb() }
+            }
+        }
+    }
+
     func search(for time: TimeInterval) -> [SubtitlePart] {
         // Same cues, same order as filtering every part by `start <= time < end`.
         guard cueIndex.count == parts.count else { return parts.filter { $0.start <= time && time < $0.end } }
         return cueIndex.active(at: time).map { parts[$0] }
     }
 
-    private static func load(url: URL, userAgent: String?) async -> [SubtitlePart] {
+    private enum FetchOutcome: Sendable {
+        case failed
+        case parsed([FilterLine])
+    }
+
+    private nonisolated static func load(url: URL, userAgent: String?) async -> FetchOutcome {
         var request = URLRequest(url: url)
         if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
         // P8: UTF-16 (BOM or not) decoded as UTF-8 full of NULs and showed nothing.
-        guard let data = try? await URLSession.shared.data(for: request).0,
-              let text = SubtitleTextDecoder.decode(data) else { return [] }
-        if text.contains("-->") { return parseTimed(text) }
-        return []
-    }
-
-    /// SRT and WebVTT. Times are `hh:mm:ss,mmm` or `hh:mm:ss.mmm`.
-    private static func parseTimed(_ text: String) -> [SubtitlePart] {
-        let body = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        var parts: [SubtitlePart] = []
-        var start: TimeInterval?
-        var end: TimeInterval?
-        var lines: [String] = []
-        func flush() {
-            guard let start, let end, end > start else { lines = []; return }
-            let cue = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cue.isEmpty {
-                parts.append(SubtitlePart(start, end, attributedString: NSAttributedString(string: stripTags(cue))))
-            }
-            lines = []
-        }
-        for raw in body.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(raw)
-            if line.hasPrefix("WEBVTT") || line.hasPrefix("NOTE") || line.hasPrefix("STYLE") || line.hasPrefix("X-TIMESTAMP") { continue }
-            if let times = times(in: line) {
-                flush()
-                start = times.0
-                end = times.1
-                lines = []
-            } else if line.isEmpty {
-                flush()
-                start = nil
-                end = nil
-            } else if start != nil, Int(line) == nil {
-                lines.append(line)
-            }
-        }
-        flush()
-        return parts
-    }
-
-    private static func times(in line: String) -> (TimeInterval, TimeInterval)? {
-        let pieces = line.components(separatedBy: "-->")
-        guard pieces.count == 2, let a = stamp(pieces[0]), let b = stamp(pieces[1]) else { return nil }
-        return (a, b)
-    }
-
-    private static func stamp(_ raw: String) -> TimeInterval? {
-        let token = raw.trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
-        let clock = token.replacingOccurrences(of: ",", with: ".")
-        let bits = clock.split(separator: ":").map(String.init)
-        guard bits.count == 2 || bits.count == 3 else { return nil }
-        let seconds = Double(bits.last ?? "") ?? -1
-        let minutes = Double(bits[bits.count - 2]) ?? -1
-        let hours = bits.count == 3 ? (Double(bits[0]) ?? -1) : 0
-        guard hours >= 0, minutes >= 0, seconds >= 0 else { return nil }
-        return hours * 3600 + minutes * 60 + seconds
-    }
-
-    private static func stripTags(_ text: String) -> String {
-        text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return .failed }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return .failed }
+        guard let text = SubtitleTextDecoder.decode(data) else { return .failed }
+        if text.contains("-->") { return .parsed(SubtitleFileParser.parse(text)) }
+        return .parsed([])
     }
 }

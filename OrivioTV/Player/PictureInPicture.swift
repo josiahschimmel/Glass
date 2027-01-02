@@ -141,6 +141,18 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
 
     func stop() { controller?.stopPictureInPicture() }
 
+    /// Restores the parked session back to full screen without tearing it down
+    /// when Content Filter is enabled while PiP is active.
+    func restoreAndStop() {
+        guard let vm, vm.isActive else { stop(); return }
+        restoring = true
+        routeViewHome()
+        if PlayerPresenter.shared.parkedModel === vm {
+            PlayerPresenter.shared.request = vm.currentRequest
+        }
+        controller?.stopPictureInPicture()
+    }
+
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
         // The window is about to take the picture: on the generic route, hand it the view.
         Task { @MainActor in

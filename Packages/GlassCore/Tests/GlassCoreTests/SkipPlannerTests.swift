@@ -1,0 +1,104 @@
+import XCTest
+@testable import GlassCore
+
+final class SkipPlannerTests: XCTestCase {
+    private let scene1 = SceneInterval(id: 1, rawStart: 100, rawEnd: 120, protectedStart: 99.5, protectedEnd: 120.5)
+    private let scene2 = SceneInterval(id: 2, rawStart: 122, rawEnd: 130, protectedStart: 121.5, protectedEnd: 130.5)
+
+    func testNormalSkipAndLateLandingVerification() {
+        var planner = SkipPlanner(scenes: [scene1])
+        let step = planner.evaluate(displayTime: 99.35, renderedTime: 99.35, duration: 1000,
+                                    canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 10)
+        XCTAssertEqual(step, .coverAndSkip(sceneID: 1, target: 120.75))
+        XCTAssertTrue(planner.isCovered(at: 100))
+
+        // Engine reports `.landed(118)` (within 5 s of target, still inside scene) -> stays covered in blackout.
+        XCTAssertTrue(planner.handleFilterSeekResult(.landed(118), sceneID: 1, renderedTime: 118))
+        XCTAssertTrue(planner.blackoutScenes.contains(1))
+
+        // Once confirmed past the scene, cover lifts.
+        let clear = planner.evaluate(displayTime: 121.0, renderedTime: 121.0, duration: 1000,
+                                     canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 15)
+        XCTAssertEqual(clear, .clear)
+    }
+
+    func testTimeoutEntersBlackoutAndHoldsRecoveryWatchdog() {
+        var planner = SkipPlanner(scenes: [scene1])
+        _ = planner.evaluate(displayTime: 99.4, renderedTime: 99.4, duration: 1000,
+                             canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 10)
+
+        XCTAssertTrue(planner.handleFilterSeekResult(.timedOut, sceneID: 1, renderedTime: 105))
+        XCTAssertTrue(planner.filterRecoveryActive)
+        XCTAssertTrue(planner.blackoutScenes.contains(1))
+        XCTAssertTrue(planner.isCovered(at: 105))
+
+        // Late landing outside scene clears recovery and cover.
+        let clear = planner.evaluate(displayTime: 122.0, renderedTime: 122.0, duration: 1000,
+                                     canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 20)
+        XCTAssertEqual(clear, .clear)
+        XCTAssertFalse(planner.filterRecoveryActive)
+    }
+
+    func testEOFFallbackAndStartZeroFallback() {
+        let eofScene = SceneInterval(id: 1, rawStart: 990, rawEnd: 999, protectedStart: 989.5, protectedEnd: 999.5)
+        var planner = SkipPlanner(scenes: [eofScene])
+        let step = planner.evaluate(displayTime: 989.4, renderedTime: 989.4, duration: 1000,
+                                    canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 10)
+        XCTAssertEqual(step, .coverBlackout(sceneID: 1))
+
+        let zeroScene = SceneInterval(id: 2, rawStart: 0, rawEnd: 15, protectedStart: 0, protectedEnd: 15.5)
+        var zeroPlanner = SkipPlanner(scenes: [zeroScene])
+        let zeroStep = zeroPlanner.evaluate(displayTime: 0.1, renderedTime: 0.1, duration: 1000,
+                                            canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 1)
+        XCTAssertEqual(zeroStep, .coverBlackout(sceneID: 2))
+    }
+
+    func testSoftwareRouteBlackoutAndSingleSameSourceReopen() {
+        var planner = SkipPlanner(scenes: [scene1])
+        // Software route defaults to blackout (`allowSkip: false`).
+        let swStep = planner.evaluate(displayTime: 99.4, renderedTime: 99.4, duration: 1000,
+                                      canSeek: true, allowSkip: false, isSeeking: false, isRestoring: false, now: 10)
+        XCTAssertEqual(swStep, .coverBlackout(sceneID: 1))
+
+        // If a skip was active and software pipeline failed, reopen same source at target ONCE.
+        var planner2 = SkipPlanner(scenes: [scene1])
+        _ = planner2.evaluate(displayTime: 99.4, renderedTime: 99.4, duration: 1000,
+                              canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 10)
+        XCTAssertEqual(planner2.shouldReopenSameSourceOnSoftwareFailure(), 120.75)
+        XCTAssertNil(planner2.shouldReopenSameSourceOnSoftwareFailure())
+    }
+
+    func testBackwardSeekLandsThreeSecondsBeforeAndReconnectStaysSafe() {
+        var planner = SkipPlanner(scenes: [scene1])
+        // Backward seek from 150 into scene (110) lands ~3 s before protectedStart (96.5).
+        let back = planner.planSeek(requested: 110, from: 150, purpose: .user,
+                                    duration: 1000, canSeek: true, allowSkip: true)
+        XCTAssertEqual(back, .seek(target: 96.5, adjusted: true, sceneID: 1))
+        XCTAssertEqual(planner.backwardArmedScene, 1)
+
+        // Forward seek from 50 into scene (110) lands past scene end (120.75).
+        let fwd = planner.planSeek(requested: 110, from: 50, purpose: .user,
+                                   duration: 1000, canSeek: true, allowSkip: true)
+        XCTAssertEqual(fwd, .seek(target: 120.75, adjusted: true, sceneID: 1))
+
+        // 1 s reconnect rewind from 121.0 -> 120.0 (inside scene) redirects safely past scene.
+        let reconnect = planner.planSeek(requested: 120.0, from: 121.0, purpose: .reconnect,
+                                         duration: 1000, canSeek: true, allowSkip: true)
+        XCTAssertEqual(reconnect, .seek(target: 120.75, adjusted: true, sceneID: 1))
+    }
+
+    func testSkipIntroMergesWithOverlappingSceneAndAudioSyncUnion() {
+        var planner = SkipPlanner(scenes: [scene1, scene2])
+        // Intro ends at 105 (inside scene1); merged seek lands past scene1 (120.75, before scene2 at 121.5).
+        let intro = planner.planSeek(requested: 105, from: 10, purpose: .intro,
+                                     duration: 1000, canSeek: true, allowSkip: true)
+        XCTAssertEqual(intro, .seek(target: 120.75, adjusted: true, sceneID: 1))
+
+        // Audio Sync +1.0 s keeps scene audio muted until 121.5 s.
+        XCTAssertTrue(scene1.mutesAudio(at: 121.0, effectiveAudioSync: 1.0))
+        XCTAssertFalse(scene1.mutesAudio(at: 121.6, effectiveAudioSync: 1.0))
+
+        // Negative Audio Sync -1.0 s mutes scene audio 1 s earlier.
+        XCTAssertTrue(scene1.mutesAudio(at: 98.6, effectiveAudioSync: -1.0))
+    }
+}

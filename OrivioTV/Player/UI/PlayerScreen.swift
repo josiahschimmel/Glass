@@ -59,6 +59,12 @@ struct PlayerScreen: View {
             catcher
             // 6. Black cover while re-syncing after background.
             if vm.resyncCover { Color.black }
+            // 6b. Non-animated opaque cover for nudity scene skipping / blackout fallback.
+            if vm.filterSceneCover {
+                Color.black
+                    .allowsHitTesting(false)
+                    .transaction { $0.animation = nil }
+            }
             // 7. Initial loading backdrop / rebuffer spinner.
             if !vm.firstFrameShown { PlayerLoadingBackdrop(vm: vm) }
             else if vm.showRebuffer { ProgressView().scaleEffect(1.6).allowsHitTesting(false) }

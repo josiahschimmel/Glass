@@ -13,6 +13,7 @@ struct SettingsCategoryPage: View {
             case .appearance: AppearanceSettingsPage()
             case .playback: PlaybackSettings()
             case .subtitles: SubtitlesAudioSettings()
+            case .contentFilter: ContentFilterSettingsPage()
             case .trackers: TrackerSettings()
             case .about: AboutSettings()
             }

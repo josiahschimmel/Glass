@@ -22,6 +22,10 @@ final class AppStores {
     let collections = CollectionsStore()
     let trakt = TraktStore()
     let badges = StreamBadgeStore()
+    /// Device-local content filter policy (Keychain) and scene lists.
+    /// Deliberately excluded from `profileScoped`, `OrivioSync`, and `LocalBackup`.
+    let contentFilter = ContentFilterStore()
+    let sceneFilters = SceneFilterStore()
     let toasts = ToastCenter.shared
 
     private init() {
@@ -48,7 +52,7 @@ final class AppStores {
         // the app is backgrounded right after it is changed.
         let savers: [() -> Void] = [appearance.saveNow, home.saveNow, player.saveNow, tmdb.saveNow,
                                    debrid.saveNow, torrent.saveNow,
-                                   traktFlags.saveNow]
+                                   traktFlags.saveNow, sceneFilters.saveNow]
         for saver in savers { saver() }
     }
 }
@@ -73,6 +77,8 @@ extension View {
             .environmentObject(s.collections)
             .environmentObject(s.trakt)
             .environmentObject(s.badges)
+            .environmentObject(s.contentFilter)
+            .environmentObject(s.sceneFilters)
             .environmentObject(s.toasts)
     }
 }

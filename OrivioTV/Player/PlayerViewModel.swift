@@ -97,6 +97,8 @@ final class PlayerViewModel: ObservableObject {
     @Published var isSwitchingSource = false
     @Published private(set) var exitCover = false
     @Published private(set) var resyncCover = false
+    /// Non-animated black cover while skipping or blacking out a nudity scene.
+    @Published private(set) var filterSceneCover = false
 
     // MARK: UI state
     @Published var overlay: PlayerOverlay = .none {
@@ -143,6 +145,7 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var pipActive = false
 
     let subtitles = SubtitleController()
+    let contentFilter = ContentFilterController()
     /// Optional cached stills for the scrubber.
     let decisions = PlaybackDecisionLog()
     let settings: PlayerSettingsStore
@@ -369,7 +372,6 @@ final class PlayerViewModel: ObservableObject {
         // still releases the display (`exit()` -> `releaseForExit()`).
         engine?.stop(resetDisplayCriteria: false)
         let e = AetherPlaybackEngine(isLive: false)
-        playback.reopen(at: startAt)
         e.pictureInPictureActive = pipActive
         returnedFromHome = false
         suspendedAt = nil
@@ -380,6 +382,21 @@ final class PlayerViewModel: ObservableObject {
         subtitles.engine = e
         subtitles.reset(showPreference: subtitleShowKey.flatMap { PlaybackMemory.get($0).subtitlesEnabled })
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
+        contentFilter.onRequestFilterSeek = { [weak self, weak e] sceneID, target in
+            guard let self, self.isActive, let e, self.engine === e else { return }
+            self.seek(to: target, keepPaused: nil, purpose: .filterScene(sceneID))
+        }
+        contentFilter.onWarning = { [weak self] message in
+            self?.showToast(message, duration: 5.0)
+        }
+        contentFilter.onSceneCoverChanged = { [weak self] covered in
+            self?.filterSceneCover = covered
+        }
+        contentFilter.attach(engine: e, meta: meta, video: video, entry: entry, subtitles: subtitles,
+                             audioSync: audioSync, speed: speed)
+        let knownDuration = duration > 0 ? duration : (stores.progress.progress(for: titleKey)?.duration ?? 0)
+        let safeStart = contentFilter.safeStartPosition(startAt, duration: knownDuration)
+        playback.reopen(at: safeStart)
         firstFrameShown = false
         audioSelection = AudioTrackSelection()
         keptEngineAudio = false
@@ -429,14 +446,16 @@ final class PlayerViewModel: ObservableObject {
         e.preferredAudioLanguages = languages
         if !languages.isEmpty { decisions.log("audio", languages.joined(separator: ", "), "languages handed to the open") }
         e.audioDelay = audioSync
-        e.start(url: playbackURL, headers: headers, startAt: startAt, autoplay: !isPaused)
+        e.start(url: playbackURL, headers: headers, startAt: safeStart, autoplay: !isPaused)
         armWatchdog()
         objectWillChange.send()
     }
 
     /// Cues land within 0.1 s of their time instead of up to 0.25 s late.
+    /// Runs whenever visible subtitles are selected OR the content filter is active
+    /// (so blanked captions pop up cleanly even when visible subtitles are Off).
     private func syncSubtitleTimer() {
-        let wanted = isActive && subtitles.hasSelection
+        let wanted = isActive && (subtitles.hasSelection || contentFilter.isActive)
         if wanted, subtitleTimer == nil {
             let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
                 Task { @MainActor in
@@ -600,9 +619,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// Stall 20 s (re-arms after pause/failover). A paused viewer is not a stall.
+    /// Held off while a content-filter scene skip is recovering so it cannot trigger failover.
     private func checkStall() {
-        guard !playback.seeking, firstFrameShown, !isPaused, engineState == .buffering,
-              engine?.isReopening != true else { stallSince = nil; return }
+        guard !playback.seeking, !contentFilter.isFilterRecoveryActive, firstFrameShown, !isPaused,
+              engineState == .buffering, engine?.isReopening != true else { stallSince = nil; return }
         // No network path: the clock waits with it (20 s once it is back).
         guard NetworkPathWatch.shared.isSatisfied else {
             if stallSince != nil { decisions.log("watchdog", "stall", "network path down — waiting, not failing over") }
@@ -797,6 +817,7 @@ final class PlayerViewModel: ObservableObject {
             e.pause()
             isPaused = true
             pausedAt = Date()
+            contentFilter.notePaused(true)
             saveProgress(transient: false)
             scrobble("pause")
             // Pausing raises the transport and it stays.
@@ -816,7 +837,8 @@ final class PlayerViewModel: ObservableObject {
             suspendedAt = nil
             returnedFromHome = false
             seekPlayWatch?.cancel()
-            let position = playback.wanted
+            contentFilter.noteForegroundRestoreStarted()
+            let position = contentFilter.safeStartPosition(playback.wanted, duration: duration)
             seekCount += 1
             stalledSeek = false
             playback.reopen(at: position)
@@ -837,6 +859,7 @@ final class PlayerViewModel: ObservableObject {
                 }
                 guard let self, self.isActive, !Task.isCancelled, self.engine === e,
                       let play = self.restore.finish(token) else { return }
+                self.contentFilter.noteForegroundRestoreFinished()
                 if play { self.resume() }
             }
             return true
@@ -850,12 +873,13 @@ final class PlayerViewModel: ObservableObject {
         isPaused = false
         pausedAt = nil
         suspendedAt = nil
+        contentFilter.notePaused(false)
         let reconnect = !returnedFromHome && (longIdle || suspended)
         returnedFromHome = false
         if reconnect, e.isReady {
-            // Stale socket: reconnect-rewind (seek back 1 s with autoplay).
+            // Stale socket: reconnect-rewind (aimed safely outside any filtered scene).
             decisions.log("resume", "reconnect-rewind", suspended ? "after suspension" : "after long idle")
-            seek(to: max(0, playback.wanted - 1), keepPaused: false)
+            seek(to: max(0, playback.wanted - 1), keepPaused: false, purpose: .reconnect)
         }
         e.play()
         scrobble("start")
@@ -867,11 +891,26 @@ final class PlayerViewModel: ObservableObject {
 
     /// Every seek keeps the transport state (a skip while paused stays paused).
     /// Never `play()` inside a seek: a seek-play watchdog starts the picture if it didn't move.
-    func seek(to time: Double, keepPaused: Bool? = nil) {
+    func seek(to time: Double, keepPaused: Bool? = nil, purpose: SeekPurpose = .user) {
         guard isActive, let e = engine else { return }
-        let target = max(0, duration > 0 ? min(time, duration - 1) : time)
-        nudgeTask?.cancel()
-        nudgeDelta = nil
+        let plannedTarget: Double
+        if contentFilter.isActive {
+            switch contentFilter.planSeek(requested: time, from: playback.wanted, purpose: purpose,
+                                          duration: duration, canSeek: e.canSeek) {
+            case .blackout:
+                return
+            case .seek(let resolved, _, _):
+                plannedTarget = resolved
+            }
+        } else {
+            plannedTarget = time
+        }
+        let target = max(0, duration > 0 ? min(plannedTarget, duration - 1) : plannedTarget)
+        // Preserve the viewer's queued skip presses when an automatic filter skip runs.
+        if !purpose.isFilterOwned {
+            nudgeTask?.cancel()
+            nudgeDelta = nil
+        }
         stalledSeek = false
         stallSince = nil
         playback.seek(to: target)
@@ -886,12 +925,39 @@ final class PlayerViewModel: ObservableObject {
         let route = cacheRoute == .proxy ? "proxy" : "direct"
         let seekStarted = CFAbsoluteTimeGetCurrent()
         if cacheRoute == .proxy { MediaCacheServer.shared.noteSeek(id: seekID) }
-        e.seek(to: target) { [weak self, weak e] result in
+        e.seek(to: target, exact: purpose.isFilterOwned, retainLateLanding: purpose.isFilterOwned) { [weak self, weak e] result in
             let ms = Int((CFAbsoluteTimeGetCurrent() - seekStarted) * 1000)
-            PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route) result=\(result)")
+            PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route) purpose=\(purpose) result=\(result)")
             guard let self, self.isActive, let e, self.engine === e else { return }
             guard self.seekCount == seekID else { return }
             self.stalledSeek = result == .stalled
+
+            // Filter-owned seeks never trigger `handleFailure` / source failover on timeout.
+            if case .filterScene(let sceneID) = purpose {
+                self.contentFilter.handleFilterSeekResult(result, sceneID: sceneID)
+                switch result {
+                case .stalled:
+                    return
+                case .timedOut:
+                    // Keep coherent tracking without advancing watched history or failing over.
+                    self.playback.rejected()
+                    return
+                case .superseded:
+                    let wanted = self.playback.wanted
+                    self.playback.reopen(at: wanted)
+                    return
+                case .rejected:
+                    self.playback.rejected()
+                    return
+                case .landed(let rendered):
+                    self.playback.landed(at: rendered)
+                }
+                let stayPaused = self.pauseRevision == revision ? (keepPaused ?? self.isPaused) : self.isPaused
+                if stayPaused { e.pause() }
+                self.armSeekPlayWatch(for: e, expectPlaying: !stayPaused, from: self.playback.wanted)
+                return
+            }
+
             switch result {
             case .stalled:
                 return
@@ -919,6 +985,7 @@ final class PlayerViewModel: ObservableObject {
                 return
             case .landed(let rendered):
                 self.playback.landed(at: rendered)
+                self.contentFilter.noteNonFilterSeekLanded(at: rendered)
             }
             let stayPaused = self.pauseRevision == revision ? (keepPaused ?? self.isPaused) : self.isPaused
             if stayPaused { e.pause() }
@@ -989,12 +1056,14 @@ final class PlayerViewModel: ObservableObject {
     func setSpeed(_ s: Float) {
         speed = s
         engine?.rate = s
+        contentFilter.updatePlaybackParameters(speed: s, audioSync: audioSync)
         PlaybackMemory.update(titleKey) { $0.speed = s }
     }
 
     func setAudioSync(_ v: Double) {
         audioSync = v
         engine?.audioDelay = v
+        contentFilter.updatePlaybackParameters(speed: speed, audioSync: v)
         PlaybackMemory.update(titleKey) { $0.audioSync = v }
     }
 
@@ -1075,10 +1144,10 @@ final class PlayerViewModel: ObservableObject {
         if overlay.transportVisible { scheduleAutoHide() }
     }
 
-    func showToast(_ s: String) {
+    func showToast(_ s: String, duration: TimeInterval = 2.6) {
         toast = s
         Task {
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(max(0.5, duration) * 1_000_000_000))
             if toast == s { toast = nil }
         }
     }
@@ -1198,10 +1267,10 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Skip intro / credits
 
     private func checkIntroAndCredits(_ t: Double) {
-        guard firstFrameShown, let r = introRange else { return }
+        guard firstFrameShown, let r = introRange, !contentFilter.isFilterRecoveryActive else { return }
         if r.contains(t), !introDismissed, settings.value.autoSkipIntros {
             introDismissed = true
-            seek(to: r.upperBound)
+            seek(to: r.upperBound, purpose: .intro)
             showToast("Skipped intro")
         }
     }
@@ -1222,7 +1291,7 @@ final class PlayerViewModel: ObservableObject {
     func skipIntro() {
         guard let r = introRange else { return }
         introDismissed = true
-        seek(to: r.upperBound)
+        seek(to: r.upperBound, purpose: .intro)
         showToast("Skipped intro")
     }
 
@@ -1350,19 +1419,32 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Picture in Picture
 
     /// Native: the AVPlayerLayer route. Others: the generic-view route, when AVKit offers it.
+    /// Disabled on all routes while the content filter is active.
     var canPiP: Bool {
-        guard let e = engine else { return false }
+        guard !contentFilter.isActive, let e = engine else { return false }
         return e.avPlayerLayer != nil ? PiPCoordinator.isSupported : PiPCoordinator.supportsGeneric
     }
 
     func startPiP() {
-        guard isActive, let e = engine else { return }
+        guard isActive, !contentFilter.isActive, let e = engine else { return }
         overlay = .none
         if let layer = e.avPlayerLayer {
             pip.start(layer: layer)
         } else if PiPCoordinator.supportsGeneric {
             pip.start(genericView: e.view)
         }
+    }
+
+    /// Safely exits PiP if the user turns Content Filter on while a session is parked in PiP.
+    func handleFilterEnabledWhileInPiP() {
+        guard isActive, pipActive else { return }
+        if !isPaused {
+            engine?.pause()
+            isPaused = true
+            pausedAt = Date()
+            contentFilter.notePaused(true)
+        }
+        pipIfCreated?.restoreAndStop()
     }
 
     /// The PiP window is hosting this render view (the player's host must leave it be).
@@ -1401,6 +1483,7 @@ final class PlayerViewModel: ObservableObject {
         subtitleTimer?.invalidate()
         subtitleTimer = nil
         hideTask?.cancel()
+        contentFilter.detach()
         engine?.stop()
         engine = nil
         subtitles.engine = nil
@@ -1437,6 +1520,7 @@ final class PlayerViewModel: ObservableObject {
             engine?.pause()
             isPaused = true
             pausedAt = Date()
+            contentFilter.notePaused(true)
             // P4: an error, Up Next, Still Watching or post-play card stays;
             // the pause screen replaced it (an error came back as the pause
             // screen of a dead engine).
@@ -1491,6 +1575,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
             e.rate = speed
             applyAudioLanguagePolicy()
             subtitles.rebuild()
+            contentFilter.noteReady(duration: e.duration)
             detectChapters()
             refreshInfo()
         case .buffering:
@@ -1515,6 +1600,13 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 handleEnded()
             }
         case .failed(let msg):
+            // Software-route skip failure: reopen the same source once at the safe target before failover.
+            if e.lastFailureKind == .softwarePipelineFailed,
+               let target = contentFilter.softwareReopenTargetIfNeeded() {
+                decisions.log("filter", "software reopen", "reopening same source once after skip failure")
+                reopen(startAt: target)
+                return
+            }
             decisions.log("engine", e.kind.label, "failed: \(msg)")
             handleFailure(msg)
         case .preparing:
@@ -1532,6 +1624,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         if cacheRoute == .proxy { MediaCacheServer.shared.noteFirstFrame(owner: cacheOwner) }
         loadingStatus = ""
         if isPaused { e.pause() }
+        contentFilter.noteFirstFrameRendered()
         if isNoticeClip { decisions.log("notice", "clip", "\(Int(duration)) s — no progress saved") }
         scrobble("start")
         refreshInfo()
@@ -1605,6 +1698,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
     func engineTracksChanged(_ e: PlaybackEngine) {
         guard isActive, e === engine else { return }
         subtitles.rebuild()
+        contentFilter.noteTracksChanged()
         applyAudioLanguagePolicy()
         refreshInfo()
     }

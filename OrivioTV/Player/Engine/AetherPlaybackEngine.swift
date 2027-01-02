@@ -62,6 +62,11 @@ final class AetherPlaybackEngine: PlaybackEngine {
     /// Ordered audio languages for the next load's single probe, so the first
     /// frame opens on the right track instead of reloading after `.ready`.
     var preferredAudioLanguages: [String] = []
+    private(set) var lastFailureKind: EngineFailureKind = .general
+    var onFilterClockSample: ((_ currentTime: Double, _ sourceTime: Double, _ followsPicture: Bool) -> Void)?
+    var onPrimarySubtitleCuesChanged: (([FilterLine]) -> Void)?
+    var onSecondarySubtitleCuesChanged: (([FilterLine]) -> Void)?
+    var onHDMIRecovered: (() -> Void)?
 
     init(isLive: Bool) {
         self.live = isLive
@@ -123,7 +128,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
             }
             .store(in: &bag)
         core.$audioDelivery.map { _ in () }
-            .merge(with: core.$videoFormat.map { _ in () }, core.$dolbyVisionConversion.map { _ in () })
+            .merge(with: core.$videoFormat.map { _ in () },
+                   core.$dolbyVisionConversion.map { _ in () },
+                   core.$videoRoute.map { _ in () })
             .sink { [weak self] in self?.formatChanged() }
             .store(in: &bag)
         NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
@@ -136,6 +143,30 @@ final class AetherPlaybackEngine: PlaybackEngine {
         core.$subtitleTracks
             .sink { [weak self] tracks in
                 Task { @MainActor in self?.publishSubtitles(tracks) }
+            }
+            .store(in: &bag)
+        core.clock.$sourceTime
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let core = self.core, let cb = self.onFilterClockSample else { return }
+                    cb(core.currentTime, core.sourceTime, core.sourceTimeFollowsPicture)
+                }
+            }
+            .store(in: &bag)
+        core.$subtitleCues
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let cb = self.onPrimarySubtitleCuesChanged else { return }
+                    cb(self.primarySubtitleFilterLines())
+                }
+            }
+            .store(in: &bag)
+        core.$secondarySubtitleCues
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let cb = self.onSecondarySubtitleCuesChanged else { return }
+                    cb(self.secondarySubtitleFilterLines())
+                }
             }
             .store(in: &bag)
     }
@@ -159,11 +190,29 @@ final class AetherPlaybackEngine: PlaybackEngine {
     // MARK: PlaybackEngine
 
     var currentTime: Double { core?.currentTime ?? 0 }
+    var sourceTime: Double { core?.sourceTime ?? currentTime }
+    var sourceTimeFollowsPicture: Bool { core?.sourceTimeFollowsPicture ?? true }
     var duration: Double { core?.duration ?? 0 }
     var bufferedTime: Double { core?.bufferedPosition ?? 0 }
     var isSeeking: Bool { core?.isSeeking == true }
     var isPlaying: Bool { core?.state == .playing }
     var isReady: Bool { ready }
+    var canSeek: Bool { core?.canSeek == true }
+    var videoRoute: EngineVideoRoute {
+        switch core?.videoRoute ?? .none {
+        case .none: return .none
+        case .loopback: return .loopback
+        case .software: return .software
+        case .remoteBypass: return .remoteBypass
+        case .audio: return .audio
+        }
+    }
+    var volume: Float {
+        get { core?.volume ?? 1.0 }
+        set { core?.volume = newValue }
+    }
+    var activePrimarySubtitleTrackIndex: Int? { core?.activeSubtitleTrackIndex }
+    var activeSecondarySubtitleTrackIndex: Int? { core?.activeSecondarySubtitleTrackIndex }
     var naturalSize: CGSize {
         guard let core, core.sourceVideoWidth > 0, core.sourceVideoHeight > 0 else { return .zero }
         return CGSize(width: CGFloat(core.sourceVideoWidth), height: CGFloat(core.sourceVideoHeight))
@@ -537,8 +586,11 @@ final class AetherPlaybackEngine: PlaybackEngine {
     private var seekReport: ((SeekTracker.Result) -> Void)?
     private var seekRequest = 0
     private var seekTracker = SeekTracker()
+    private var seekRetainLateLanding = false
+    private var lastSeekEventID: UInt64?
+    private var lateLandingTicketID: UInt64?
 
-    func seek(to time: Double, report: @escaping (SeekTracker.Result) -> Void) {
+    func seek(to time: Double, exact: Bool, retainLateLanding: Bool, report: @escaping (SeekTracker.Result) -> Void) {
         guard let core else { report(.rejected(noSession: true)); return }
         // A reopening after an HDMI drop goes where the viewer last asked.
         opening?.startAt = time
@@ -550,6 +602,9 @@ final class AetherPlaybackEngine: PlaybackEngine {
         seekObservation = nil
         seekReport?(.superseded)
         seekReport = report
+        seekRetainLateLanding = retainLateLanding
+        lastSeekEventID = nil
+        lateLandingTicketID = nil
         seekRequest += 1
         let request = seekRequest
         Task { [weak self] in
@@ -561,15 +616,34 @@ final class AetherPlaybackEngine: PlaybackEngine {
                 guard let self, self.seekRequest == request else { return }
                 self.receiveSeek(event)
             }
-            await core.seek(to: time)
+            await core.seek(to: time, exact: exact)
         }
     }
 
     private func receiveSeek(_ event: SeekEvent) {
         guard event.origin == .programmatic || event.origin == .deferred else { return }
+        // Watch for a late landing after a filter-owned timeout on the same Aether ticket.
+        if let lateID = lateLandingTicketID, event.id == lateID {
+            switch event.outcome {
+            case .landed(let time):
+                lateLandingTicketID = nil
+                let report = seekReport
+                seekReport = nil
+                seekObservation = nil
+                report?(.landed(time))
+            case .superseded, .rejected:
+                lateLandingTicketID = nil
+                seekReport = nil
+                seekObservation = nil
+            default:
+                break
+            }
+            return
+        }
         let outcome: SeekTracker.Result
         switch event.outcome {
         case .began:
+            lastSeekEventID = event.id
             seekTracker.began(id: event.id, deferred: event.origin == .deferred)
             return
         case .stalled: outcome = .stalled
@@ -598,7 +672,14 @@ final class AetherPlaybackEngine: PlaybackEngine {
 
     private func reportSeek(_ result: SeekTracker.Result) {
         let report = seekReport
+        if result == .timedOut, seekRetainLateLanding, let ticket = lastSeekEventID {
+            // Keep observing this Aether ticket so a late landing still notifies the filter.
+            lateLandingTicketID = ticket
+            report?(result)
+            return
+        }
         if result != .stalled {
+            lateLandingTicketID = nil
             seekReport = nil
             seekObservation = nil
         }
@@ -614,6 +695,36 @@ final class AetherPlaybackEngine: PlaybackEngine {
             core?.selectSubtitleTrack(index: track.index)
         } else {
             core?.clearSubtitle()
+        }
+    }
+
+    /// Idempotent hidden secondary subtitle selection for the content filter.
+    /// Avoids re-selecting an already-active index (which resets cues/decoding state in Aether).
+    func selectSecondarySubtitle(index: Int?) {
+        guard let core else { return }
+        if let index {
+            guard core.activeSecondarySubtitleTrackIndex != index else { return }
+            core.selectSecondarySubtitleTrack(index: index)
+        } else {
+            guard core.activeSecondarySubtitleTrackIndex != nil || core.isSecondarySubtitleActive else { return }
+            core.clearSecondarySubtitle()
+        }
+    }
+
+    func primarySubtitleFilterLines() -> [FilterLine] {
+        guard let core else { return [] }
+        return Self.filterLines(from: core.subtitleCues)
+    }
+
+    func secondarySubtitleFilterLines() -> [FilterLine] {
+        guard let core else { return [] }
+        return Self.filterLines(from: core.secondarySubtitleCues)
+    }
+
+    private static func filterLines(from cues: [SubtitleCue]) -> [FilterLine] {
+        cues.compactMap { cue in
+            guard let text = cue.text, !text.isEmpty else { return nil }
+            return FilterLine(cue.startTime, cue.endTime, text)
         }
     }
 
@@ -647,8 +758,13 @@ final class AetherPlaybackEngine: PlaybackEngine {
         firstFrameFallback?.cancel()
         firstFrameFallback = nil
         seekRequest += 1
+        lateLandingTicketID = nil
         seekObservation = nil
         seekReport = nil
+        onFilterClockSample = nil
+        onPrimarySubtitleCuesChanged = nil
+        onSecondarySubtitleCuesChanged = nil
+        onHDMIRecovered = nil
         bag.removeAll()
         core?.stop(resetDisplayCriteria: resetDisplayCriteria)
         registeredSecrets.forEach { EngineLog.unregisterSecret($0) }
@@ -675,7 +791,10 @@ final class AetherPlaybackEngine: PlaybackEngine {
                         language: track.language, codec: track.codec, channels: nil,
                         isDefault: track.isDefault, isForced: track.isForced,
                         isImage: track.codec == "hdmv_pgs_subtitle" || track.codec == "dvd_subtitle" || track.codec == "dvb_subtitle",
-                        isAtmos: false)
+                        isAtmos: false,
+                        isHearingImpaired: track.isHearingImpaired,
+                        isCommentary: track.isCommentary,
+                        isNativelyRenderedSubtitle: track.isNativelyRenderedSubtitle)
         }
         delegate?.engineTracksChanged(self)
     }
@@ -689,6 +808,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
         if reopeningAfterHDMI {
             endReopening()
             PlayerProbe.event("hdmi", "picture is back")
+            onHDMIRecovered?()
         }
         trace?.mark(presenting ? "first frame (presenting)" : "first frame (clock moved)")
         delegate?.engineDidRenderFirstFrame(self)
@@ -734,6 +854,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
             endReopening()
             delegate?.engine(self, state: .ended)
         case .error(let message):
+            lastFailureKind = core?.errorInfo?.kind == .softwarePipelineFailed ? .softwarePipelineFailed : .general
             endReopening()
             delegate?.engine(self, state: .failed(message))
         }

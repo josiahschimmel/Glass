@@ -203,14 +203,76 @@ final class OrivioAccount: ObservableObject {
         if let userID { onSignedIn?(userID, interactive) }
     }
 
+    // MARK: Phone account verification (for forgotten Content Filter PIN reset)
+
+    /// Starts a QR login session on the phone strictly for identity verification
+    /// without altering the Apple TV's signed-in session.
+    func startOwnerVerificationSession() async throws -> QRLogin {
+        guard isConfigured else {
+            throw OrivioAuthError.message("Glass account verification isn't configured in this build.")
+        }
+        let nonce = Self.nonce()
+        let data = try await post("/rest/v1/rpc/start_tv_login_session", body: [
+            "p_device_nonce": nonce,
+            "p_redirect_base_url": Secrets.tvLoginWebBaseURL,
+            "p_device_name": Self.deviceLabel,
+        ])
+        guard let row = Self.firstRow(data),
+              let code = row["code"] as? String,
+              let web = row["web_url"] as? String,
+              !code.isEmpty, !web.isEmpty else {
+            throw OrivioAuthError.message("The server returned an incomplete verification session.")
+        }
+        return QRLogin(
+            code: code,
+            webURL: web,
+            nonce: nonce,
+            status: "Scan with your phone and approve using your Glass account",
+            pollInterval: max(row["poll_interval_seconds"] as? Int ?? 3, 2)
+        )
+    }
+
+    /// Polls a phone verification session once and returns its lowercase status.
+    func pollOwnerVerification(_ state: QRLogin) async throws -> String {
+        let data = try await post("/rest/v1/rpc/poll_tv_login_session", body: [
+            "p_code": state.code,
+            "p_device_nonce": state.nonce,
+        ])
+        guard let row = Self.firstRow(data),
+              let status = (row["status"] as? String)?.lowercased() else {
+            return "pending"
+        }
+        return status
+    }
+
+    /// Exchanges an approved verification code and extracts the verified account's
+    /// user ID and email without modifying the active session.
+    func completeOwnerVerification(_ state: QRLogin) async throws -> (userID: String, email: String?) {
+        let data = try await post("/functions/v1/tv-logins-exchange", body: [
+            "code": state.code,
+            "device_nonce": state.nonce,
+        ])
+        let (access, _) = try Self.parseTokens(data)
+        guard let claims = Self.decodeClaims(access),
+              let sub = claims["sub"] as? String, !sub.isEmpty else {
+            throw OrivioAuthError.message("Could not read the verified account identity.")
+        }
+        return (sub, claims["email"] as? String)
+    }
+
     private func applyClaims(_ jwt: String) {
-        let parts = jwt.split(separator: ".")
-        guard parts.count >= 2 else { return }
-        var b64 = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        while b64.count % 4 != 0 { b64 += "=" }
-        guard let data = Data(base64Encoded: b64), let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard let claims = Self.decodeClaims(jwt) else { return }
         userID = claims["sub"] as? String
         email = claims["email"] as? String
+    }
+
+    private static func decodeClaims(_ jwt: String) -> [String: Any]? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var b64 = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
     // MARK: Refresh (serialized — the refresh token rotates on use)

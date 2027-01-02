@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case account, streams, appearance, playback, subtitles, trackers, about
+    case account, streams, appearance, playback, subtitles, contentFilter, trackers, about
     var id: String { rawValue }
 
     var title: String {
@@ -11,6 +11,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .appearance: return "Appearance"
         case .playback: return "Playback"
         case .subtitles: return "Subtitles & Audio"
+        case .contentFilter: return "Content Filter"
         case .trackers: return "Trakt"
         case .about: return "About"
         }
@@ -23,6 +24,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .appearance: return "circle.lefthalf.filled"
         case .playback: return "play.fill"
         case .subtitles: return "captions.bubble"
+        case .contentFilter: return "shield"
         case .trackers: return "checkmark.circle"
         case .about: return "info.circle"
         }

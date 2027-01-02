@@ -64,6 +64,9 @@ struct EngineTrack: Identifiable, Hashable {
     let isForced: Bool
     let isImage: Bool
     var isAtmos: Bool = false
+    var isHearingImpaired: Bool = false
+    var isCommentary: Bool = false
+    var isNativelyRenderedSubtitle: Bool = false
 
     var displayName: String {
         var parts: [String] = []
@@ -123,6 +126,21 @@ enum SourceByteState {
     case received
 }
 
+/// Active AetherEngine video route, used by the content filter for skip safety and Audio Sync arithmetic.
+enum EngineVideoRoute: Equatable {
+    case none
+    case loopback
+    case software
+    case remoteBypass
+    case audio
+}
+
+/// Failure category reported by the engine so software-route skip failures can reopen once.
+enum EngineFailureKind: Equatable {
+    case general
+    case softwarePipelineFailed
+}
+
 @MainActor
 protocol PlaybackEngineDelegate: AnyObject {
     func engine(_ e: PlaybackEngine, state: EngineState)
@@ -139,18 +157,27 @@ protocol PlaybackEngine: AnyObject {
     var delegate: PlaybackEngineDelegate? { get set }
     var view: UIView { get }
     var currentTime: Double { get }
+    var sourceTime: Double { get }
+    var sourceTimeFollowsPicture: Bool { get }
     var duration: Double { get }
     /// Seconds buffered ahead of the playhead (absolute time).
     var bufferedTime: Double { get }
     var isPlaying: Bool { get }
     var isSeeking: Bool { get }
     var isReady: Bool { get }
+    var canSeek: Bool { get }
+    var videoRoute: EngineVideoRoute { get }
+    var lastFailureKind: EngineFailureKind { get }
     var naturalSize: CGSize { get }
     var chapters: [Chapter] { get }
     var rate: Float { get set }
+    /// Output gain (0.0–1.0). The content filter writes true zero (0.0) and restores baseline.
+    var volume: Float { get set }
     var audioTracks: [EngineTrack] { get }
     var selectedAudio: EngineTrack? { get }
     var subtitleTracks: [EngineTrack] { get }
+    var activePrimarySubtitleTrackIndex: Int? { get }
+    var activeSecondarySubtitleTrackIndex: Int? { get }
     var videoInfo: VideoFormatInfo { get }
     var audioInfo: AudioFormatInfo { get }
     var supportsAudioDelay: Bool { get }
@@ -167,15 +194,24 @@ protocol PlaybackEngine: AnyObject {
 
     var needsForegroundVideoRestore: Bool { get }
     var pictureInPictureActive: Bool { get set }
+    var onFilterClockSample: ((_ currentTime: Double, _ sourceTime: Double, _ followsPicture: Bool) -> Void)? { get set }
+    var onPrimarySubtitleCuesChanged: (([FilterLine]) -> Void)? { get set }
+    var onSecondarySubtitleCuesChanged: (([FilterLine]) -> Void)? { get set }
+    var onHDMIRecovered: (() -> Void)? { get set }
+
     func restoreVideo() async throws
     func start(url: URL, headers: [String: String], startAt: Double, autoplay: Bool)
     func play()
     func pause()
-    func seek(to time: Double, report: @escaping (SeekTracker.Result) -> Void)
+    func seek(to time: Double, exact: Bool, retainLateLanding: Bool, report: @escaping (SeekTracker.Result) -> Void)
     func checkStalledSeek(paused: Bool, online: Bool)
     func select(audio: EngineTrack)
     /// Embedded subtitle selection (nil = none). Text cues are fetched with `subtitleParts(at:)`.
     func select(subtitle: EngineTrack?)
+    /// Idempotent hidden secondary embedded subtitle selection for the content filter.
+    func selectSecondarySubtitle(index: Int?)
+    func primarySubtitleFilterLines() -> [FilterLine]
+    func secondarySubtitleFilterLines() -> [FilterLine]
     func subtitleParts(at time: Double) -> [SubtitlePart]
     func setContentMode(_ mode: UIView.ContentMode)
     /// `resetDisplayCriteria: false` between items (episode advance, source
@@ -187,6 +223,10 @@ protocol PlaybackEngine: AnyObject {
 extension PlaybackEngine {
     /// The final stop, after the exit path has released the display.
     func stop() { stop(resetDisplayCriteria: true) }
+
+    func seek(to time: Double, report: @escaping (SeekTracker.Result) -> Void) {
+        seek(to: time, exact: false, retainLateLanding: false, report: report)
+    }
 }
 
 /// Every engine-selection branch logs a line here; shown in the info panel.
