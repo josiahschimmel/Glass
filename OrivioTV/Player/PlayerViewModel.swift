@@ -991,8 +991,14 @@ final class PlayerViewModel: ObservableObject {
                     let wanted = self.playback.wanted
                     self.playback.reopen(at: wanted)
                     return
-                case .rejected:
-                    self.playback.rejected()
+                case .rejected(let noSession):
+                    // As below: a dying session keeps the target for the reopen.
+                    if noSession {
+                        let wanted = self.playback.wanted
+                        self.playback.reopen(at: wanted)
+                    } else {
+                        self.playback.rejected()
+                    }
                     return
                 case .landed(let rendered):
                     self.playback.landed(at: rendered)
@@ -1648,7 +1654,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
             }
         case .failed(let msg):
             // Either host can publish a terminal failure after the seek callback.
-            if let target = contentFilter.sameSourceReopenTarget() {
+            // A source switch or foreground restore under way already owns the next open.
+            if !isSwitchingSource, !restore.loading, let target = contentFilter.sameSourceReopenTarget() {
                 decisions.log("filter", "reopen", "same source after skip failure (\(e.lastFailureKind))")
                 reopenAfterFailedSkip(at: target)
                 return

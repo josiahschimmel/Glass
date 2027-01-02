@@ -11,8 +11,10 @@ workflows:
         script: cp Secrets.example.swift OrivioTV/Secrets.swift
       - name: Configure Trakt and Glass account
         # TRAKT_CLIENT_ID / TRAKT_CLIENT_SECRET come from the `trakt` group
-        # (secure variables). Values are never printed; unset leaves them blank
-        # and the build goes on with Trakt off.
+        # (secure variables). SUPABASE_URL / SUPABASE_ANON_KEY (the anon key, never
+        # the service role key: it ships in the app) go in the same group and turn on
+        # the Glass account. Values are never printed; unset leaves them blank and the
+        # build goes on with Trakt, or the account and its phone PIN reset, off.
         script: |
           set -euo pipefail
           python3 - <<'PY'

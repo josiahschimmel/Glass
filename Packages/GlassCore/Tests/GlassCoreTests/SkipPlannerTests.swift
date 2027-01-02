@@ -193,4 +193,57 @@ final class SkipPlannerTests: XCTestCase {
         XCTAssertEqual(planner.evaluate(displayTime: 121, renderedTime: 121, duration: 1000,
             canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 2), .clear)
     }
+
+    private func step(_ planner: inout SkipPlanner, display: Double, rendered: Double?, canSeek: Bool = true,
+                      allowSkip: Bool = true) -> SkipPlanner.PlaybackStep {
+        planner.evaluate(displayTime: display, renderedTime: rendered, duration: 1000, canSeek: canSeek,
+                         allowSkip: allowSkip, isSeeking: false, isRestoring: false, now: 1)
+    }
+
+    func testFailedSeekFromFarBeforeTheSceneDoesNotHideTheFilm() {
+        // The viewer is at 50 s, seeks into the scene at 100 s, and the seek never lands.
+        for result in [SeekTracker.Result.timedOut, .superseded, .landed(50)] {
+            var planner = SkipPlanner(scenes: [scene1])
+            planner.trackForwardSkip(sceneID: 1, target: 120.75, now: 1)
+            XCTAssertTrue(planner.handleFilterSeekResult(result, sceneID: 1, renderedTime: 50))
+            // Frozen: still recovering, so the same source can be reopened.
+            XCTAssertEqual(step(&planner, display: 50, rendered: 50), .coverBlackout(sceneID: 1))
+            XCTAssertEqual(step(&planner, display: 50, rendered: 50), .coverBlackout(sceneID: 1))
+            XCTAssertTrue(planner.filterRecoveryActive)
+            // Playing on from where it was: shown again, and the scene's skip is available again.
+            XCTAssertEqual(step(&planner, display: 50.6, rendered: 50.6), .clear)
+            XCTAssertFalse(planner.filterRecoveryActive)
+            XCTAssertEqual(step(&planner, display: 99.4, rendered: 99.4), .coverAndSkip(sceneID: 1, target: 120.75))
+        }
+    }
+
+    func testRefusedSeekFromFarBeforeTheSceneUncoversAtOnce() {
+        var planner = SkipPlanner(scenes: [scene1])
+        planner.trackForwardSkip(sceneID: 1, target: 120.75, now: 1)
+        XCTAssertFalse(planner.handleFilterSeekResult(.rejected(noSession: false), sceneID: 1, renderedTime: 50))
+        XCTAssertEqual(step(&planner, display: 50, rendered: 50), .clear)
+
+        // A dead session keeps the skip so the same source can be reopened past the scene.
+        planner.trackForwardSkip(sceneID: 1, target: 120.75, now: 1)
+        XCTAssertTrue(planner.handleFilterSeekResult(.rejected(noSession: true), sceneID: 1, renderedTime: 50))
+        XCTAssertEqual(planner.shouldReopenSameSourceOnSoftwareFailure(), 120.75)
+    }
+
+    func testSourceStillOpeningDoesNotSpendTheSkip() {
+        // Resuming inside a scene: the route is unknown until the source has opened.
+        var planner = SkipPlanner(scenes: [scene1])
+        XCTAssertEqual(step(&planner, display: 110, rendered: nil, canSeek: false, allowSkip: false), .coverBlackout(sceneID: 1))
+        XCTAssertEqual(step(&planner, display: 110, rendered: 110), .coverAndSkip(sceneID: 1, target: 120.75))
+
+        // The software route plays the scene out under cover.
+        var software = SkipPlanner(scenes: [scene1])
+        XCTAssertEqual(step(&software, display: 110, rendered: 110, allowSkip: false), .coverBlackout(sceneID: 1))
+        XCTAssertTrue(software.blackoutScenes.contains(1))
+    }
+
+    func testLandingInsideASceneIsCoveredBeforeItsPictureArrives() {
+        var planner = SkipPlanner(scenes: [scene1])
+        XCTAssertEqual(step(&planner, display: 110, rendered: 50), .coverBlackout(sceneID: 1))
+        XCTAssertFalse(planner.attemptedScenes.contains(1))
+    }
 }

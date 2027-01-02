@@ -85,6 +85,8 @@ public struct SkipPlanner: Equatable, Sendable {
     /// The last issued skip, kept until playback is confirmed past it, so a skip that
     /// broke the source (`pendingSkip` is already gone by then) can still reopen it.
     private var unfinishedSkip: PendingSkip?
+    /// Where playback carried on, before the scene, after its skip ended without landing.
+    private var resumedBefore: Double?
 
     public struct PendingSkip: Equatable, Sendable {
         public let sceneID: Int
@@ -168,9 +170,7 @@ public struct SkipPlanner: Equatable, Sendable {
         // Any viewer or intro seek supersedes a pending automatic filter skip.
         if !purpose.isFilterOwned {
             backwardArmedScene = nil
-            pendingSkip = nil
-            unfinishedSkip = nil
-            filterRecoveryActive = false
+            finishSkip()
         }
 
         switch purpose {
@@ -252,6 +252,7 @@ public struct SkipPlanner: Equatable, Sendable {
         let skip = PendingSkip(sceneID: sceneID, target: target, issuedAt: now)
         pendingSkip = skip
         unfinishedSkip = skip
+        resumedBefore = nil
     }
 
     /// The viewer's own seek is never dropped: with no safe way past the scene it
@@ -287,7 +288,8 @@ public struct SkipPlanner: Equatable, Sendable {
         // A timeout, refusal or short landing spends the attempt but keeps the
         // original scene protected until a frame beyond its end arrives.
         if let skip = unfinishedSkip {
-            guard !isSeeking, !isRestoring, hasCleared(skip, renderedTime: renderedTime) else {
+            guard !isSeeking, !isRestoring,
+                  hasCleared(skip, renderedTime: renderedTime) || hasResumedBefore(skip, renderedTime: renderedTime) else {
                 return .coverBlackout(sceneID: skip.sceneID)
             }
             finishSkip()
@@ -301,7 +303,9 @@ public struct SkipPlanner: Equatable, Sendable {
         guard let hit = scenes.first(where: {
             checkTime + config.approachLead >= $0.protectedStart && checkTime < $0.protectedEnd
         }) else {
-            return .clear
+            // The clock reaches a landing before its picture does. Cover it already,
+            // without spending the scene's one skip.
+            return scene(at: displayTime).map { .coverBlackout(sceneID: $0.id) } ?? .clear
         }
 
         // Conditions that require blackout fallback instead of an automatic skip:
@@ -312,13 +316,14 @@ public struct SkipPlanner: Equatable, Sendable {
         // A seek or restore in flight (or a source not ready to seek) only holds the
         // cover: it must not spend the scene's one skip.
         let startsAtZero = hit.protectedStart <= config.startZeroThreshold
-        if startsAtZero || !allowSkip || attemptedScenes.contains(hit.id) || blackoutScenes.contains(hit.id) {
+        if startsAtZero || attemptedScenes.contains(hit.id) || blackoutScenes.contains(hit.id) {
             blackoutScenes.insert(hit.id)
             return .coverBlackout(sceneID: hit.id)
         }
+        // The route isn't settled either while a source opens, so this comes before `allowSkip`.
         guard canSeek, !isSeeking, !isRestoring else { return .coverBlackout(sceneID: hit.id) }
 
-        guard let target = safeForwardTarget(past: hit, duration: duration) else {
+        guard allowSkip, let target = safeForwardTarget(past: hit, duration: duration) else {
             blackoutScenes.insert(hit.id)
             return .coverBlackout(sceneID: hit.id)
         }
@@ -342,6 +347,11 @@ public struct SkipPlanner: Equatable, Sendable {
             finishSkip()
             return false
         }
+        // Refused with the session intact: the picture never left where it was.
+        if result == .rejected(noSession: false), isWellBefore(skip, renderedTime) {
+            finishSkip()
+            return false
+        }
         if result != .stalled {
             pendingSkip = nil
             blackoutScenes.insert(sceneID)
@@ -356,9 +366,32 @@ public struct SkipPlanner: Equatable, Sendable {
         return time >= scene.protectedEnd && self.scene(at: time) == nil
     }
 
+    private func isWellBefore(_ skip: PendingSkip, _ renderedTime: Double?) -> Bool {
+        guard let time = renderedTime, time.isFinite,
+              let scene = scenes.first(where: { $0.id == skip.sceneID }) else { return false }
+        return time <= scene.protectedStart - config.rearmClearance
+    }
+
+    /// A viewer's seek past a scene can start minutes before it. If that seek ends without
+    /// landing and playback carries on from there, the picture is safe: covering it all the
+    /// way to the scene would hide the film. Needs real progress, since a frozen picture is
+    /// still a failed skip that may have to reopen the source.
+    private mutating func hasResumedBefore(_ skip: PendingSkip, renderedTime: Double?) -> Bool {
+        guard pendingSkip == nil, let time = renderedTime, isWellBefore(skip, time) else {
+            resumedBefore = nil
+            return false
+        }
+        guard let from = resumedBefore, time >= from else {
+            resumedBefore = time
+            return false
+        }
+        return time - from >= 0.5
+    }
+
     private mutating func finishSkip() {
         pendingSkip = nil
         unfinishedSkip = nil
+        resumedBefore = nil
         filterRecoveryActive = false
     }
 
