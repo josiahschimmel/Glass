@@ -6,8 +6,8 @@ import GlassPlayback
 import Combine
 
 /// §7.13 swipe-down info sheet: Info · Video · Audio · Subtitles pills over one
-/// wide glass card. Rows become focusable on Down from a pill; Up from any row
-/// returns to the open tab's pill; a row with a value opens a full-screen picker.
+/// wide glass card. Rows sit directly below the pills; Up from any row returns
+/// to the open tab's pill; a row with a value opens a full-screen picker.
 struct PlayerInfoSheet: View {
     @ObservedObject var vm: PlayerViewModel
     @ObservedObject private var subs: SubtitleController
@@ -16,7 +16,7 @@ struct PlayerInfoSheet: View {
     @ObservedObject private var clock: PlayerClock
     var focus: FocusState<PlayerFocus?>.Binding
 
-    @State private var rowsEnabled = false
+    @State private var inRows = false
     @State private var picker: InfoPicker?
     @State private var lastRow: String?
 
@@ -42,17 +42,18 @@ struct PlayerInfoSheet: View {
             }
         }
         .frame(width: 1920, height: 1080)
-        .onChange(of: focus.wrappedValue) { old, new in
+        .onChange(of: focus.wrappedValue) { _, new in
             guard picker == nil else { return }
             switch new {
             case .pill(let t)?:
-                if case .row? = old {
-                    rowsEnabled = false
+                if inRows {
+                    inRows = false
                     if t != vm.infoTab { focus.wrappedValue = .pill(vm.infoTab) }
                 } else if t != vm.infoTab {
                     vm.infoTab = t
                 }
             case .row(let id)?:
+                inRows = true
                 lastRow = id
             default: break
             }
@@ -61,6 +62,7 @@ struct PlayerInfoSheet: View {
             if !open, picker != nil { closePicker() }
         }
         .onAppear {
+            inRows = false
             DispatchQueue.main.async { focus.wrappedValue = .pill(vm.infoTab) }
         }
     }
@@ -93,7 +95,6 @@ struct PlayerInfoSheet: View {
                 case .subtitles: subtitlesTab
                 }
             }
-            .disabled(!rowsEnabled)
             .focusSection()
         }
         .padding(.top, 30)
@@ -111,19 +112,20 @@ struct PlayerInfoSheet: View {
     private var pills: some View {
         HStack(spacing: 14) {
             ForEach(InfoTab.allCases) { t in
-                Button { } label: { Text(t.rawValue) }
+                Button {
+                    if vm.infoTab == t {
+                        if let first = firstRow(of: t) { focus.wrappedValue = .row(first) }
+                    } else {
+                        vm.infoTab = t
+                    }
+                } label: { Text(t.rawValue) }
                     .buttonStyle(InfoPillStyle(selected: vm.infoTab == t))
                     .focused(focus, equals: .pill(t))
-                    .onMoveCommand { dir in
-                        guard dir == .down else { return }
-                        rowsEnabled = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            if let first = firstRow(of: vm.infoTab) { focus.wrappedValue = .row(first) }
-                        }
-                    }
             }
         }
+        .frame(maxWidth: .infinity)
         .focusSection()
+        .defaultFocus(focus, .pill(vm.infoTab), priority: .userInitiated)
     }
 
     private func firstRow(of tab: InfoTab) -> String? {
@@ -286,7 +288,8 @@ struct PlayerInfoSheet: View {
                         }
                         .padding(.vertical, 6)
                     }
-                    .frame(maxHeight: 520)
+                    .frame(minHeight: 380, maxHeight: 520, alignment: .top)
+                    .focusSection()
                 }
             }
             column("Options", width: 520) {
@@ -297,6 +300,8 @@ struct PlayerInfoSheet: View {
                     AudioRoute.presentPicker()
                 }
             }
+            .frame(minHeight: 420, alignment: .topLeading)
+            .focusSection()
             column("Format", width: 520) {
                 let a = vm.audioInfo
                 ReadRow(label: "Codec", value: a.codec.map(AudioRoute.codecName))
@@ -335,7 +340,8 @@ struct PlayerInfoSheet: View {
                     }
                     .padding(.vertical, 6)
                 }
-                .frame(maxHeight: 600)
+                .frame(minHeight: 560, maxHeight: 600, alignment: .top)
+                .focusSection()
             }
             column("Options", width: 760) {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -368,7 +374,8 @@ struct PlayerInfoSheet: View {
                     }
                     .padding(.vertical, 6)
                 }
-                .frame(maxHeight: 600)
+                .frame(minHeight: 560, maxHeight: 600, alignment: .top)
+                .focusSection()
             }
         }
     }
