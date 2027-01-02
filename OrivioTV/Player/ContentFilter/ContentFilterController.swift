@@ -479,6 +479,11 @@ final class ContentFilterController {
             displayedAddonURL = nil
         }
 
+        // Reload Subtitles discards the sidecars. Retry failed URLs from the
+        // refreshed list even when the viewer keeps visible subtitles off.
+        if !subtitles.addonsLoaded && subtitles.addonSubtitles.isEmpty {
+            failedAddonURLs.removeAll()
+        }
         // Choosing the track again retries its download, so it is a candidate again.
         if let url = displayedAddonURL, let state = subtitles.sidecar(for: url)?.state,
            state == .loading || state == .loaded {
