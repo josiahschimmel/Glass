@@ -13,6 +13,8 @@ Based on `f7dbb46`. **The app target is not compiled**: written on Linux. GlassC
 | `f706b2e` | `PlayerInfoSheet.swift`, GlassCore `InfoSheetNavigation.swift` | Moves the focus engine refuses are carried out. |
 | `d97e3b3` | `ContentFilterController.swift`, `PlayerViewModel.swift`, `Subtitles.swift`, `RemoteInput.swift`, `PlayerInfoSheet.swift`, `ContentFilterStore.swift`, GlassCore `SkipPlanner.swift`, both build configs | Review fixes: skip recovery, caption masking, lost-PIN lock, info sheet clicks. Builds can turn on the Glass account. |
 | `3ec4cc4` | GlassCore `SkipPlanner.swift`, `PlayerViewModel.swift`, `codemagic.yaml` | A failed seek past a scene no longer blacks out the film before it. |
+| `d333173` | `ContentFilterController.swift`, GlassCore `SkipPlanner.swift`, `FilterTimeline.swift`, `SubtitleFileParser.swift` | Review fixes: a failed rewind into a scene recovers on the same source, captions start with an early mute, slow add-on subtitles get a startup warning. |
+| `fc23004` | `ContentFilterController.swift` | No false subtitle warning on a film that opens without dialogue. |
 
 - [ ] Run Codemagic `glass-ipa` and `glass-tests`. Only the IPA build compiles the app.
 - [ ] Phone PIN reset needs `SUPABASE_URL` and `SUPABASE_ANON_KEY` in the Codemagic `trakt` group (or the GitHub Actions secrets). Without them the build works but Forgot PIN? says it isn't configured.
