@@ -19,6 +19,9 @@ struct PlayerInfoSheet: View {
     @State private var inRows = false
     @State private var picker: InfoPicker?
     @State private var lastRow: String?
+    /// The row last focused in each column, so Left/Right returns to it.
+    @State private var usedRows: Set<String> = []
+    @State private var lastFailedMove = Date.distantPast
 
     init(vm: PlayerViewModel, focus: FocusState<PlayerFocus?>.Binding) {
         self.vm = vm
@@ -55,8 +58,17 @@ struct PlayerInfoSheet: View {
             case .row(let id)?:
                 inRows = true
                 lastRow = id
+                let column = columns(of: vm.infoTab).first { $0.contains(id) } ?? []
+                usedRows = usedRows.subtracting(column).union([id])
             default: break
             }
+        }
+        // The focus engine carries most moves. One it can't (a click or a swipe)
+        // posts this and is carried out here, so Left/Right always works.
+        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.movementDidFailNotification)) { note in
+            guard let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+            let heading = context.focusHeading
+            DispatchQueue.main.async { carryOut(heading) }
         }
         .onChange(of: vm.infoPickerOpen) { _, open in
             if !open, picker != nil { closePicker() }
@@ -65,6 +77,37 @@ struct PlayerInfoSheet: View {
             inRows = false
             DispatchQueue.main.async { focus.wrappedValue = .pill(vm.infoTab) }
         }
+    }
+
+    /// Moves focus for a press or swipe the focus engine refused.
+    private func carryOut(_ heading: UIFocusHeading) {
+        guard picker == nil, vm.overlay == .info else { return }
+        // One move per swipe: a long swipe can fail several times in a row.
+        let now = Date()
+        guard now.timeIntervalSince(lastFailedMove) > 0.2 else { return }
+        let step = heading.contains(.left) ? -1 : (heading.contains(.right) ? 1 : 0)
+        let rows = columns(of: vm.infoTab)
+        let target: PlayerFocus?
+        if case .row(let id)? = focus.wrappedValue {
+            if step != 0 {
+                target = InfoSheetNavigation.target(from: id, step: step, columns: rows, lastInColumn: usedRows)
+                    .map { PlayerFocus.row($0) }
+            } else if heading.contains(.up), InfoSheetNavigation.isTop(id, columns: rows) {
+                target = .pill(vm.infoTab)
+            } else {
+                target = nil
+            }
+        } else if step != 0 {
+            target = GlyphRowNavigation.target(from: vm.infoTab.rawValue, step: step, in: InfoTab.allCases.map(\.rawValue))
+                .flatMap { InfoTab(rawValue: $0) }.map { PlayerFocus.pill($0) }
+        } else if heading.contains(.down) {
+            target = firstRow(of: vm.infoTab).map { PlayerFocus.row($0) }
+        } else {
+            target = nil
+        }
+        guard let target, target != focus.wrappedValue else { return }
+        lastFailedMove = now
+        focus.wrappedValue = target
     }
 
     private func openPicker(_ p: InfoPicker, from row: String) {
@@ -129,11 +172,18 @@ struct PlayerInfoSheet: View {
     }
 
     private func firstRow(of tab: InfoTab) -> String? {
+        columns(of: tab).first { !$0.isEmpty }?.first
+    }
+
+    /// The focusable row ids of each column, left to right, as the tabs lay them out.
+    private func columns(of tab: InfoTab) -> [[String]] {
         switch tab {
-        case .info: return "source"
-        case .video: return "zoom"
-        case .audio: return vm.audioTracks.first.map { "audio:\($0.id)" } ?? "sync"
-        case .subtitles: return "sub:\(subs.choices.first?.id ?? "none")"
+        case .info: return [["source"] + (vm.meta.isSeries ? ["episodes"] : []) + ["speed", "pip"]]
+        case .video: return [["zoom", "aspect", "shift", "chapters", "vspeed"]]
+        case .audio: return [vm.audioTracks.map { "audio:\($0.id)" }, ["sync", "speaker"]]
+        case .subtitles:
+            return [subs.choices.map { "sub:\($0.id)" },
+                    ["reload", "font", "size", "color", "weight", "outline", "background", "opacity", "vertical", "delay"]]
         }
     }
 
