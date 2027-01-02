@@ -11,8 +11,11 @@ Based on `f7dbb46`. **The app target is not compiled**: written on Linux. GlassC
 | `d04a571` | `ContentFilterController.swift`, `PlayerViewModel.swift`, `Subtitles.swift`, GlassCore `SkipPlanner.swift`, `FilterSpeech.swift` | Review fixes: stuck mute after a failed seek, dropped seeks, word matching. |
 | `4ee3f67` | Filter Settings pages, `ContentFilterStore.swift`, GlassCore `SceneList.swift` | Review fixes: PIN prompts that never appeared, lost-PIN recovery, scene list import. |
 | `f706b2e` | `PlayerInfoSheet.swift`, GlassCore `InfoSheetNavigation.swift` | Moves the focus engine refuses are carried out. |
+| `d97e3b3` | `ContentFilterController.swift`, `PlayerViewModel.swift`, `Subtitles.swift`, `RemoteInput.swift`, `PlayerInfoSheet.swift`, `ContentFilterStore.swift`, GlassCore `SkipPlanner.swift`, both build configs | Review fixes: skip recovery, caption masking, lost-PIN lock, info sheet clicks. Builds can turn on the Glass account. |
+| `3ec4cc4` | GlassCore `SkipPlanner.swift`, `PlayerViewModel.swift`, `codemagic.yaml` | A failed seek past a scene no longer blacks out the film before it. |
 
 - [ ] Run Codemagic `glass-ipa` and `glass-tests`. Only the IPA build compiles the app.
+- [ ] Phone PIN reset needs `SUPABASE_URL` and `SUPABASE_ANON_KEY` in the Codemagic `trakt` group (or the GitHub Actions secrets). Without them the build works but Forgot PIN? says it isn't configured.
 - [ ] Settings: create a PIN, change the swearing level, import a list for a recent title, make one on TV, change its offset, reset the PIN from the phone.
 - [ ] Info sheet: click and swipe Left/Right across the tabs and between the Audio and Subtitles columns; Up, Down, Menu and Select still work.
 - [ ] Play a TrueHD Atmos film with the filter on. The Sonos app must still show Atmos before, during and after a mute.
