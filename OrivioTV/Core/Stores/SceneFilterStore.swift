@@ -27,6 +27,8 @@ final class SceneFilterStore: ObservableObject {
     func match(meta: MetaItem, video: MetaVideo?, entry: StreamEntry, duration: Double) -> SceneList? {
         guard duration.isFinite, duration > 0 else { return nil }
         let candidateIDs = Array(Set([meta.imdbID, meta.id].compactMap { $0 }.filter { !$0.isEmpty }))
+        let episode = meta.isSeries ? video : nil
+        guard !meta.isSeries || episode != nil else { return nil }
         let hints = entry.stream.behaviorHints
         let filename = hints?.filename
         let videoHash = hints?.videoHash
@@ -41,9 +43,9 @@ final class SceneFilterStore: ObservableObject {
                 filename: filename,
                 videoHash: videoHash,
                 videoSize: videoSize,
-                season: video?.season,
-                episode: video?.episode,
-                episodeID: video?.id,
+                season: episode?.season,
+                episode: episode?.episode,
+                episodeID: episode?.id,
                 release: release
             )
             if let found = lists.first(where: { $0.matches(descriptor) }) {

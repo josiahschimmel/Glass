@@ -61,4 +61,15 @@ final class FilterSourceSelectionTests: XCTestCase {
             .unavailable
         )
     }
+
+    func testPrimaryOnlyClosedCaptionsAndBitmapAliases() {
+        XCTAssertTrue(FilterSourceSelection.requiresPrimaryChannel("eia_608"))
+        XCTAssertTrue(FilterSourceSelection.requiresPrimaryChannel("CEA_708"))
+        XCTAssertFalse(FilterSourceSelection.requiresPrimaryChannel("subrip"))
+        for codec in ["PGS", "hdmv_pgs_subtitle", "vobsub", "dvdsub", "dvb_subtitle", "xsub"] {
+            XCTAssertTrue(FilterSourceSelection.isBitmap(codec))
+        }
+        XCTAssertFalse(FilterSourceSelection.isBitmap("webvtt"))
+        XCTAssertFalse(FilterSourceSelection.AddonCandidate(url: "bad link", language: "en").isUsableForFilter)
+    }
 }

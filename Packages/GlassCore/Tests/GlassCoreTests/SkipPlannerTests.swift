@@ -141,4 +141,56 @@ final class SkipPlannerTests: XCTestCase {
         XCTAssertFalse(landed.handleFilterSeekResult(.landed(120.75), sceneID: 1, renderedTime: 120.75))
         XCTAssertNil(landed.shouldReopenSameSourceOnSoftwareFailure())
     }
+
+    func testUnconfirmedAndEarlyFramesDoNotEndRecovery() {
+        for result in [SeekTracker.Result.timedOut, .rejected(noSession: false), .landed(120.75)] {
+            var planner = SkipPlanner(scenes: [scene1])
+            planner.trackForwardSkip(sceneID: 1, target: 120.75, now: 1)
+            XCTAssertTrue(planner.handleFilterSeekResult(result, sceneID: 1, renderedTime: nil))
+            for frame: Double? in [nil, 99.35, 118, 120.49] {
+                XCTAssertEqual(planner.evaluate(displayTime: 120.75, renderedTime: frame, duration: 1000,
+                    canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 2),
+                    .coverBlackout(sceneID: 1))
+                XCTAssertTrue(planner.filterRecoveryActive)
+            }
+            XCTAssertEqual(planner.evaluate(displayTime: 121, renderedTime: 121, duration: 1000,
+                canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 3), .clear)
+            XCTAssertFalse(planner.filterRecoveryActive)
+            XCTAssertNil(planner.shouldReopenSameSourceOnSoftwareFailure())
+        }
+    }
+
+    func testRearmNeedsAnEarlierRenderedFrame() {
+        var planner = SkipPlanner(scenes: [scene1])
+        _ = planner.planSeek(requested: 110, from: 150, purpose: .user, duration: 1000, canSeek: true, allowSkip: true)
+        _ = planner.evaluate(displayTime: 96.5, renderedTime: 96.5, duration: 1000,
+                             canSeek: true, allowSkip: true, isSeeking: true, isRestoring: false, now: 1)
+        XCTAssertTrue(planner.attemptedScenes.contains(1))
+        planner.noteConfirmedSafePosition(96.5)
+        XCTAssertFalse(planner.attemptedScenes.contains(1))
+        XCTAssertNil(planner.backwardArmedScene)
+    }
+
+    func testSimultaneousIntroAndSceneSkipUseLaterSafeDestination() {
+        var planner = SkipPlanner(scenes: [scene1, scene2])
+        XCTAssertEqual(planner.planSeek(requested: 125, from: 99.4, purpose: .filterScene(1),
+            duration: 1000, canSeek: true, allowSkip: true), .seek(target: 130.75, adjusted: true, sceneID: 1))
+    }
+
+    func testZeroSceneIsCoveredEvenOnLateFirstFrame() {
+        let scene = SceneInterval(id: 1, rawStart: 0, rawEnd: 10, protectedStart: 0, protectedEnd: 10.5)
+        var planner = SkipPlanner(scenes: [scene])
+        XCTAssertEqual(planner.safeStartPosition(0, duration: 1000, allowSkip: true), 0)
+        XCTAssertEqual(planner.evaluate(displayTime: 1, renderedTime: 1, duration: 1000, canSeek: true,
+            allowSkip: true, isSeeking: false, isRestoring: false, now: 1), .coverBlackout(sceneID: 1))
+    }
+
+    func testSameSourceReopenLandingShortDoesNotLoop() {
+        var planner = SkipPlanner(scenes: [scene1])
+        planner.resumeAfterFailedSkip(at: 119)
+        XCTAssertEqual(planner.evaluate(displayTime: 119, renderedTime: 119, duration: 1000,
+            canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 0), .coverBlackout(sceneID: 1))
+        XCTAssertEqual(planner.evaluate(displayTime: 121, renderedTime: 121, duration: 1000,
+            canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 2), .clear)
+    }
 }

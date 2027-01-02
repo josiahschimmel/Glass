@@ -63,12 +63,19 @@ struct PlayerInfoSheet: View {
             default: break
             }
         }
-        // The focus engine carries most moves. One it can't (a click or a swipe)
-        // posts this and is carried out here, so Left/Right always works.
+        // Like the transport glyphs, handle clicks even if UIKit never attempted a move.
+        .onReceive(vm.infoArrow) { move in
+            guard move.0 == focus.wrappedValue else { return }
+            carryOut(move.1 == .leading ? .left : .right, click: true)
+        }
+        // A swipe can still reach the focus engine without generating an arrow press.
         .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.movementDidFailNotification)) { note in
             guard let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
             let heading = context.focusHeading
-            DispatchQueue.main.async { carryOut(heading) }
+            let origin = focus.wrappedValue
+            DispatchQueue.main.async {
+                if origin == focus.wrappedValue { carryOut(heading) }
+            }
         }
         .onChange(of: vm.infoPickerOpen) { _, open in
             if !open, picker != nil { closePicker() }
@@ -80,11 +87,11 @@ struct PlayerInfoSheet: View {
     }
 
     /// Moves focus for a press or swipe the focus engine refused.
-    private func carryOut(_ heading: UIFocusHeading) {
-        guard picker == nil, vm.overlay == .info else { return }
+    private func carryOut(_ heading: UIFocusHeading, click: Bool = false) {
+        guard picker == nil, !vm.infoPickerOpen, vm.overlay == .info else { return }
         // One move per swipe: a long swipe can fail several times in a row.
         let now = Date()
-        guard now.timeIntervalSince(lastFailedMove) > 0.2 else { return }
+        guard click || now.timeIntervalSince(lastFailedMove) > 0.2 else { return }
         let step = heading.contains(.left) ? -1 : (heading.contains(.right) ? 1 : 0)
         let rows = columns(of: vm.infoTab)
         let target: PlayerFocus?

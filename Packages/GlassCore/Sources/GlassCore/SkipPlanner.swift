@@ -150,7 +150,7 @@ public struct SkipPlanner: Equatable, Sendable {
     /// does not start inside a scene. If EOF makes skipping unsafe, returns original
     /// `startAt` (caller keeps cover up until confirmed safe).
     public func safeStartPosition(_ startAt: Double, duration: Double, allowSkip: Bool) -> Double {
-        guard allowSkip, let hit = scene(at: startAt) else { return startAt }
+        guard allowSkip, let hit = scene(at: startAt), hit.protectedStart > config.startZeroThreshold else { return startAt }
         return safeForwardTarget(past: hit, duration: duration) ?? startAt
     }
 
@@ -167,6 +167,7 @@ public struct SkipPlanner: Equatable, Sendable {
 
         // Any viewer or intro seek supersedes a pending automatic filter skip.
         if !purpose.isFilterOwned {
+            backwardArmedScene = nil
             pendingSkip = nil
             unfinishedSkip = nil
             filterRecoveryActive = false
@@ -183,7 +184,13 @@ public struct SkipPlanner: Equatable, Sendable {
                 unfinishedSkip = nil
                 return .blackout(sceneID: id)
             }
-            return .seek(target: safe, adjusted: true, sceneID: id)
+            // An automatic intro may start on the same tick. Carry its end in this
+            // ticket, unless that would put the landing inside another unsafe scene.
+            var target = max(safe, clampedReq)
+            if let next = scene(at: target) {
+                target = safeForwardTarget(past: next, duration: duration) ?? safe
+            }
+            return .seek(target: target, adjusted: true, sceneID: id)
 
         case .reconnect:
             // Keep the reconnect seek running (it refreshes stale sockets),
@@ -213,15 +220,13 @@ public struct SkipPlanner: Equatable, Sendable {
 
         case .user:
             guard let hit = scene(at: clampedReq) else {
-                // If user deliberately sought earlier than an attempted scene, re-arm it.
-                rearmScenes(afterConfirmedPosition: clampedReq)
                 return .seek(target: clampedReq, adjusted: false, sceneID: nil)
             }
             let isBackward = requested < current
             if isBackward {
                 if let before = safeBackwardTarget(before: hit) {
                     backwardArmedScene = hit.id
-                    rearmScenes(afterConfirmedPosition: before)
+                    attemptedScenes.insert(hit.id)
                     return .seek(target: before, adjusted: true, sceneID: hit.id)
                 }
                 // Scene starts at 0:00: go past it if allowed, else stay at 0 under cover.
@@ -240,11 +245,30 @@ public struct SkipPlanner: Equatable, Sendable {
         }
     }
 
+    /// A forward seek redirected past a scene (including Skip Intro) has the
+    /// same landing and failure rules as an automatic skip.
+    public mutating func trackForwardSkip(sceneID: Int, target: Double, now: Double) {
+        attemptedScenes.insert(sceneID)
+        let skip = PendingSkip(sceneID: sceneID, target: target, issuedAt: now)
+        pendingSkip = skip
+        unfinishedSkip = skip
+    }
+
     /// The viewer's own seek is never dropped: with no safe way past the scene it
     /// runs as asked and the scene plays out under blackout.
     private mutating func coveredSeek(to target: Double, inside scene: SceneInterval) -> PlannedAction {
         blackoutScenes.insert(scene.id)
         return .seek(target: target, adjusted: false, sceneID: scene.id)
+    }
+
+    /// A same-source recovery may open on an earlier keyframe. Play out
+    /// that encounter under cover instead of starting another seek loop.
+    public mutating func resumeAfterFailedSkip(at time: Double) {
+        if let hit = scenes.first(where: {
+            time + config.approachLead >= $0.protectedStart && time < $0.protectedEnd
+        }) {
+            blackoutScenes.insert(hit.id)
+        }
     }
 
     /// Evaluates continuous playback position and decides whether to stay clear,
@@ -259,63 +283,35 @@ public struct SkipPlanner: Equatable, Sendable {
         isRestoring: Bool,
         now: Double
     ) -> PlaybackStep {
+        // currentTime can already show the target while the picture is frozen.
+        // A timeout, refusal or short landing spends the attempt but keeps the
+        // original scene protected until a frame beyond its end arrives.
+        if let skip = unfinishedSkip {
+            guard !isSeeking, !isRestoring, hasCleared(skip, renderedTime: renderedTime) else {
+                return .coverBlackout(sceneID: skip.sceneID)
+            }
+            finishSkip()
+        }
         guard displayTime.isFinite else { return .clear }
-
-        // If a filter skip or late-landing recovery is active, never uncover until
-        // the rendered position is confirmed outside every protected scene.
-        if let pending = pendingSkip {
-            if let rendered = renderedTime, rendered.isFinite, !isSeeking, !isRestoring,
-               rendered >= pending.target - 0.5, scene(at: rendered) == nil {
-                pendingSkip = nil
-                unfinishedSkip = nil
-                filterRecoveryActive = false
-                return .clear
-            }
-            return .coverBlackout(sceneID: pending.sceneID)
-        }
-
-        if filterRecoveryActive {
-            let check = renderedTime ?? displayTime
-            if check.isFinite, !isSeeking, !isRestoring, scene(at: check) == nil {
-                filterRecoveryActive = false
-                return .clear
-            }
-            return .coverBlackout(sceneID: scene(at: check)?.id ?? 0)
-        }
-
-        // Re-arm attempted scenes once playback is confirmed well before them.
-        if let rendered = renderedTime, rendered.isFinite {
+        if let rendered = renderedTime, rendered.isFinite, !isSeeking, !isRestoring {
             rearmScenes(afterConfirmedPosition: rendered)
         }
 
-        // Check whether we are inside or approaching a scene.
-        let checkTime = displayTime
-        if let skip = unfinishedSkip, !isSeeking, !isRestoring, checkTime >= skip.target, scene(at: checkTime) == nil {
-            unfinishedSkip = nil
-        }
+        let checkTime = renderedTime.flatMap { $0.isFinite ? $0 : nil } ?? displayTime
         guard let hit = scenes.first(where: {
             checkTime + config.approachLead >= $0.protectedStart && checkTime < $0.protectedEnd
         }) else {
             return .clear
         }
 
-        // If a backward seek landed ~3 s before this scene, wait until normal
-        // forward playback actually enters the approach window.
-        if backwardArmedScene == hit.id {
-            if checkTime < hit.protectedStart - config.approachLead {
-                return .clear
-            }
-            backwardArmedScene = nil
-        }
-
         // Conditions that require blackout fallback instead of an automatic skip:
-        // - scene starts at 0:00 (no pre-roll) and we are at the very start
+        // - scene starts at 0:00 (no pre-roll)
         // - route doesn't allow automatic skip (e.g. software route default)
         // - scene already used its one automatic skip attempt or is marked blackout
         // - target would be clamped into the scene near EOF
         // A seek or restore in flight (or a source not ready to seek) only holds the
         // cover: it must not spend the scene's one skip.
-        let startsAtZero = hit.protectedStart <= config.startZeroThreshold && checkTime <= config.startZeroThreshold
+        let startsAtZero = hit.protectedStart <= config.startZeroThreshold
         if startsAtZero || !allowSkip || attemptedScenes.contains(hit.id) || blackoutScenes.contains(hit.id) {
             blackoutScenes.insert(hit.id)
             return .coverBlackout(sceneID: hit.id)
@@ -327,10 +323,7 @@ public struct SkipPlanner: Equatable, Sendable {
             return .coverBlackout(sceneID: hit.id)
         }
 
-        attemptedScenes.insert(hit.id)
-        let skip = PendingSkip(sceneID: hit.id, target: target, issuedAt: now)
-        pendingSkip = skip
-        unfinishedSkip = skip
+        trackForwardSkip(sceneID: hit.id, target: target, now: now)
         return .coverAndSkip(sceneID: hit.id, target: target)
     }
 
@@ -341,41 +334,32 @@ public struct SkipPlanner: Equatable, Sendable {
         sceneID: Int,
         renderedTime: Double?
     ) -> Bool {
-        switch result {
-        case .stalled:
-            filterRecoveryActive = true
-            return true
-        case .timedOut:
-            pendingSkip = nil
-            blackoutScenes.insert(sceneID)
-            filterRecoveryActive = true
-            return true
-        case .rejected:
-            pendingSkip = nil
-            blackoutScenes.insert(sceneID)
-            filterRecoveryActive = false
-            return true
-        case .superseded:
-            pendingSkip = nil
-            filterRecoveryActive = false
-            return false
-        case .landed(let reported):
-            // Never trust `.landed` alone: Aether can report recovery within 5 s of target.
-            // Confirm rendered position is past the scene before clearing cover.
-            let actual = renderedTime ?? reported
-            if actual.isFinite, scene(at: actual) == nil,
-               let pending = pendingSkip, actual >= pending.target - 0.5 {
-                pendingSkip = nil
-                unfinishedSkip = nil
-                filterRecoveryActive = false
-                return false
-            }
-            // Landed short or rendered clock still inside scene -> stay covered under blackout.
-            pendingSkip = nil
-            blackoutScenes.insert(sceneID)
-            filterRecoveryActive = false
-            return true
+        guard let skip = unfinishedSkip, skip.sceneID == sceneID else {
+            return unfinishedSkip != nil
         }
+        if case .landed(let reported) = result,
+           hasCleared(skip, renderedTime: reported), hasCleared(skip, renderedTime: renderedTime) {
+            finishSkip()
+            return false
+        }
+        if result != .stalled {
+            pendingSkip = nil
+            blackoutScenes.insert(sceneID)
+        }
+        filterRecoveryActive = true
+        return true
+    }
+
+    private func hasCleared(_ skip: PendingSkip, renderedTime: Double?) -> Bool {
+        guard let time = renderedTime, time.isFinite,
+              let scene = scenes.first(where: { $0.id == skip.sceneID }) else { return false }
+        return time >= scene.protectedEnd && self.scene(at: time) == nil
+    }
+
+    private mutating func finishSkip() {
+        pendingSkip = nil
+        unfinishedSkip = nil
+        filterRecoveryActive = false
     }
 
     /// On the software route, a stalled reposition triggers `.softwarePipelineFailed`
@@ -395,12 +379,9 @@ public struct SkipPlanner: Equatable, Sendable {
 
     public mutating func noteConfirmedSafePosition(_ time: Double) {
         guard time.isFinite, scene(at: time) == nil else { return }
-        if let pending = pendingSkip, time >= pending.target - 0.5 {
-            pendingSkip = nil
-            unfinishedSkip = nil
-            filterRecoveryActive = false
-        } else if filterRecoveryActive {
-            filterRecoveryActive = false
+        if let skip = unfinishedSkip {
+            guard hasCleared(skip, renderedTime: time) else { return }
+            finishSkip()
         }
         rearmScenes(afterConfirmedPosition: time)
     }
@@ -417,6 +398,7 @@ public struct SkipPlanner: Equatable, Sendable {
 
     private mutating func rearmScenes(afterConfirmedPosition pos: Double) {
         for s in scenes where pos <= s.protectedStart - config.rearmClearance {
+            if backwardArmedScene == s.id { backwardArmedScene = nil }
             attemptedScenes.remove(s.id)
             blackoutScenes.remove(s.id)
         }

@@ -104,7 +104,7 @@ private func importRequest(_ parse: () throws -> [SceneList]) -> FilterPINReques
     do {
         let lists = try parse()
         let count = lists.reduce(0) { $0 + $1.scenes.filter(\.visual).count }
-        let name = lists.count == 1 ? (lists[0].title ?? lists[0].titleID) : "\(lists.count) titles"
+        let name = lists.count == 1 ? "\(lists[0].title ?? lists[0].titleID) (\(lists[0].release))" : "\(lists.count) titles"
         return FilterPINRequest(
             title: "Confirm Scene Import",
             detail: "Enter your PIN to save \(count) scenes for \(name)."
@@ -424,7 +424,7 @@ private struct SceneListDetailPage: View {
             PhoneInputSheet(
                 title: "Export Scene List",
                 prompt: "Download the JSON scene list for \(current.title ?? current.titleID).",
-                exportFilename: "\(current.titleID)-scenes.json",
+                exportFilename: "glass-scenes.json",
                 exportText: sceneFilters.exportJSON(for: current)
             ) { showExport = false }
         }

@@ -790,7 +790,7 @@ final class AetherPlaybackEngine: PlaybackEngine {
             EngineTrack(id: "s\(track.id)", index: track.id, name: track.name,
                         language: track.language, codec: track.codec, channels: nil,
                         isDefault: track.isDefault, isForced: track.isForced,
-                        isImage: track.codec == "hdmv_pgs_subtitle" || track.codec == "dvd_subtitle" || track.codec == "dvb_subtitle",
+                        isImage: FilterSourceSelection.isBitmap(track.codec),
                         isAtmos: false,
                         isHearingImpaired: track.isHearingImpaired,
                         isCommentary: track.isCommentary,

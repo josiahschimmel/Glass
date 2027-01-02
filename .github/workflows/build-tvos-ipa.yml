@@ -13,8 +13,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure Trakt
+      - name: Configure Trakt and Glass account
         env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
         run: |
           python3 - <<'PYTHON'
@@ -22,15 +24,17 @@ jobs:
           from pathlib import Path
 
           source = Path("Secrets.example.swift").read_text()
-          value = os.environ.get("TRAKT_CLIENT_ID", "").strip()
-          if not value:
-              print("::warning::TRAKT_CLIENT_ID missing, leaving traktClientID blank")
-          else:
+          for name, env in (("traktClientID", "TRAKT_CLIENT_ID"),
+                            ("supabaseURL", "SUPABASE_URL"), ("supabaseAnonKey", "SUPABASE_ANON_KEY")):
+              value = os.environ.get(env, "").strip()
+              if not value:
+                  print(f"::warning::{env} missing, leaving {name} blank")
+                  continue
               if not value.isprintable():
-                  raise SystemExit("Invalid control character in TRAKT_CLIENT_ID")
-              placeholder = 'static let traktClientID = ""'
+                  raise SystemExit(f"Invalid control character in {env}")
+              placeholder = f'static let {name} = ""'
               if source.count(placeholder) != 1:
-                  raise SystemExit("Expected one blank traktClientID in Secrets.example.swift")
+                  raise SystemExit(f"Expected one blank {name} in Secrets.example.swift")
               escaped = value.replace('\\', '\\\\').replace('"', '\\"')
               source = source.replace(placeholder, placeholder[:-1] + escaped + '"')
           Path("OrivioTV/Secrets.swift").write_text(source)

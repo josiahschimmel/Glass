@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AVFoundation
 import GlassCore
 
@@ -113,6 +114,7 @@ final class PlayerViewModel: ObservableObject {
     }
     @Published private(set) var controlsSession = 0
     @Published var focusArea: PlayerFocusArea = .video
+    let infoArrow = PassthroughSubject<(PlayerFocus, Edge), Never>()
     @Published var infoTab: InfoTab = .info
     @Published var showWallClock = false
     @Published var scrub: ScrubState?
@@ -159,6 +161,8 @@ final class PlayerViewModel: ObservableObject {
     var displayResyncTask: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var stallSince: Date?
+    private var reopeningFilterSkip = false
+    private var filterStall: (sourceTime: Double, since: TimeInterval)?
     private var rebufferTask: Task<Void, Never>?
     private var nudgeTask: Task<Void, Never>?
     private var seekPlayWatch: Task<Void, Never>?
@@ -335,6 +339,7 @@ final class PlayerViewModel: ObservableObject {
         restoreTask = nil
         restore.cancel()
         stalledSeek = false
+        filterStall = nil
         bufferingSpinner = false
         displayResyncTask?.cancel()
         displayResyncTask = nil
@@ -362,14 +367,16 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func openEngine(_ kind: EngineKind, url: URL, headers: [String: String], startAt: Double,
-                            trace: PlaybackTrace? = nil) {
+                            trace: PlaybackTrace? = nil, afterFailedSkip: Bool = false) {
         guard isActive else { return }
         cancelPlaybackWork()
+        reopeningFilterSkip = afterFailedSkip
         // P5: a replacement, never an exit. AetherEngine's default stop resets
         // preferredDisplayCriteria, so every episode advance, source switch,
         // failover and retry bounced the TV DV/24p -> menu mode -> DV/24p (two
         // HDMI handshakes, black, a possible Arc audio drop). The real exit
         // still releases the display (`exit()` -> `releaseForExit()`).
+        contentFilter.detach()
         engine?.stop(resetDisplayCriteria: false)
         let e = AetherPlaybackEngine(isLive: false)
         e.pictureInPictureActive = pipActive
@@ -384,7 +391,13 @@ final class PlayerViewModel: ObservableObject {
         subtitles.loadAddonSubtitles(meta: meta, video: video, filename: entry.stream.behaviorHints?.filename)
         contentFilter.onRequestFilterSeek = { [weak self, weak e] sceneID, target in
             guard let self, self.isActive, let e, self.engine === e else { return }
-            self.seek(to: target, keepPaused: nil, purpose: .filterScene(sceneID))
+            var destination = target
+            if let intro = self.introRange, !self.introDismissed, self.settings.value.autoSkipIntros,
+               intro.contains(e.currentTime) {
+                self.introDismissed = true
+                destination = max(destination, intro.upperBound)
+            }
+            self.seek(to: destination, purpose: .filterScene(sceneID))
         }
         contentFilter.onWarning = { [weak self] message in
             self?.showToast(message, duration: 5.0)
@@ -394,9 +407,9 @@ final class PlayerViewModel: ObservableObject {
         }
         contentFilter.attach(engine: e, meta: meta, video: video, entry: entry, subtitles: subtitles,
                              audioSync: audioSync, speed: speed)
-        let knownDuration = duration > 0 ? duration : (stores.progress.progress(for: titleKey)?.duration ?? 0)
-        let safeStart = contentFilter.safeStartPosition(startAt, duration: knownDuration)
-        playback.reopen(at: safeStart)
+        // The previous episode or another cut may still own the stored runtime.
+        // Let the new engine confirm this release before redirecting any seek.
+        playback.reopen(at: startAt)
         firstFrameShown = false
         audioSelection = AudioTrackSelection()
         keptEngineAudio = false
@@ -446,7 +459,7 @@ final class PlayerViewModel: ObservableObject {
         e.preferredAudioLanguages = languages
         if !languages.isEmpty { decisions.log("audio", languages.joined(separator: ", "), "languages handed to the open") }
         e.audioDelay = audioSync
-        e.start(url: playbackURL, headers: headers, startAt: safeStart, autoplay: !isPaused)
+        e.start(url: playbackURL, headers: headers, startAt: startAt, autoplay: !isPaused)
         armWatchdog()
         objectWillChange.send()
     }
@@ -606,7 +619,7 @@ final class PlayerViewModel: ObservableObject {
                       !self.firstFrameShown, !self.isPaused, self.engine?.isReopening != true else { return }
                 // After .stalled the seek tracker owns the timeout, including
                 // its buffering and offline holds. Keep checking for a picture.
-                if self.stalledSeek { continue }
+                if self.stalledSeek || self.contentFilter.isFilterRecoveryActive { continue }
                 if self.playback.seeking && !gaveSeekExtraTime {
                     gaveSeekExtraTime = true
                     continue
@@ -619,9 +632,25 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// Stall 20 s (re-arms after pause/failover). A paused viewer is not a stall.
-    /// A content-filter scene skip that is still recovering gets 60 s, then one
-    /// reopen of the same source past the scene before the usual failover.
     private func checkStall() {
+        // The ordinary watchdog may switch sources. Watch the actual frame
+        // clock separately even if Aether is still seeking or reports playing.
+        if contentFilter.isFilterRecoveryActive, let engine {
+            stallSince = nil
+            guard !isPaused, !isSwitchingSource, !engine.isReopening, !restore.loading,
+                  NetworkPathWatch.shared.isSatisfied else { filterStall = nil; return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let sample = filterStall, abs(engine.sourceTime - sample.sourceTime) < 0.02 {
+                if now - sample.since >= 60, let target = contentFilter.sameSourceReopenTarget() {
+                    decisions.log("watchdog", "filter skip", "picture frozen for 60 s, reopening same source")
+                    reopenAfterFailedSkip(at: target)
+                }
+            } else {
+                filterStall = (engine.sourceTime, now)
+            }
+            return
+        }
+        filterStall = nil
         guard !playback.seeking, firstFrameShown, !isPaused,
               engineState == .buffering, engine?.isReopening != true else { stallSince = nil; return }
         // No network path: the clock waits with it (20 s once it is back).
@@ -631,23 +660,28 @@ final class PlayerViewModel: ObservableObject {
             return
         }
         if stallSince == nil { stallSince = Date() }
-        let recovering = contentFilter.isFilterRecoveryActive
-        if let s = stallSince, Date().timeIntervalSince(s) > (recovering ? 60 : 20) {
+        if let s = stallSince, Date().timeIntervalSince(s) > 20 {
             stallSince = nil
-            if recovering, let target = contentFilter.sameSourceReopenTarget() {
-                decisions.log("watchdog", "filter skip", "still buffering after 60 s: reopening the same source once")
-                reopen(startAt: target)
-                return
-            }
-            decisions.log("watchdog", "stall", "buffering \(recovering ? 60 : 20) s")
+            decisions.log("watchdog", "stall", "buffering 20 s")
             handleFailure("The stream stalled.")
         }
     }
 
     // MARK: - Failure / failover
 
+    private func reopenAfterFailedSkip(at target: Double) {
+        loadingStatus = "Resuming…"
+        openEngine(chooseEngine(), url: request.url, headers: request.headers, startAt: target, afterFailedSkip: true)
+    }
+
     private func handleFailure(_ message: String) {
         guard isActive, !isSwitchingSource, !restore.loading else { return }
+        if reopeningFilterSkip {
+            // The single automatic retry failed. Back and Try Again remain
+            // available without silently switching to a different release.
+            overlay = .error(message)
+            return
+        }
         saveProgress(transient: false)
         let resumeAt = playback.wanted
         decisions.log("engine", "AetherEngine", "failed: \(message)")
@@ -915,9 +949,10 @@ final class PlayerViewModel: ObservableObject {
         } else {
             plannedTarget = time
         }
+        let filterSceneID = contentFilter.pendingSceneID
         let target = max(0, duration > 0 ? min(plannedTarget, duration - 1) : plannedTarget)
         // Preserve the viewer's queued skip presses when an automatic filter skip runs.
-        if !purpose.isFilterOwned {
+        if !purpose.isFilterOwned && (purpose == .user || filterSceneID == nil) {
             nudgeTask?.cancel()
             nudgeDelta = nil
         }
@@ -935,7 +970,7 @@ final class PlayerViewModel: ObservableObject {
         let route = cacheRoute == .proxy ? "proxy" : "direct"
         let seekStarted = CFAbsoluteTimeGetCurrent()
         if cacheRoute == .proxy { MediaCacheServer.shared.noteSeek(id: seekID) }
-        e.seek(to: target, exact: exact, retainLateLanding: purpose.isFilterOwned) { [weak self, weak e] result in
+        e.seek(to: target, exact: exact, retainLateLanding: filterSceneID != nil) { [weak self, weak e] result in
             let ms = Int((CFAbsoluteTimeGetCurrent() - seekStarted) * 1000)
             PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route) purpose=\(purpose) result=\(result)")
             guard let self, self.isActive, let e, self.engine === e else { return }
@@ -943,7 +978,7 @@ final class PlayerViewModel: ObservableObject {
             self.stalledSeek = result == .stalled
 
             // Filter-owned seeks never trigger `handleFailure` / source failover on timeout.
-            if case .filterScene(let sceneID) = purpose {
+            if let sceneID = filterSceneID {
                 self.contentFilter.handleFilterSeekResult(result, sceneID: sceneID)
                 switch result {
                 case .stalled:
@@ -997,7 +1032,7 @@ final class PlayerViewModel: ObservableObject {
                 return
             case .landed(let rendered):
                 self.playback.landed(at: rendered)
-                self.contentFilter.noteNonFilterSeekLanded(at: rendered)
+                self.contentFilter.noteNonFilterSeekLanded()
             }
             let stayPaused = self.pauseRevision == revision ? (keepPaused ?? self.isPaused) : self.isPaused
             if stayPaused { e.pause() }
@@ -1612,11 +1647,10 @@ extension PlayerViewModel: PlaybackEngineDelegate {
                 handleEnded()
             }
         case .failed(let msg):
-            // Software-route skip failure: reopen the same source once at the safe target before failover.
-            if e.lastFailureKind == .softwarePipelineFailed,
-               let target = contentFilter.sameSourceReopenTarget() {
-                decisions.log("filter", "software reopen", "reopening same source once after skip failure")
-                reopen(startAt: target)
+            // Either host can publish a terminal failure after the seek callback.
+            if let target = contentFilter.sameSourceReopenTarget() {
+                decisions.log("filter", "reopen", "same source after skip failure (\(e.lastFailureKind))")
+                reopenAfterFailedSkip(at: target)
                 return
             }
             decisions.log("engine", e.kind.label, "failed: \(msg)")
@@ -1636,7 +1670,8 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         if cacheRoute == .proxy { MediaCacheServer.shared.noteFirstFrame(owner: cacheOwner) }
         loadingStatus = ""
         if isPaused { e.pause() }
-        contentFilter.noteFirstFrameRendered()
+        contentFilter.noteFirstFrameRendered(afterFailedSkip: reopeningFilterSkip)
+        reopeningFilterSkip = false
         if isNoticeClip { decisions.log("notice", "clip", "\(Int(duration)) s — no progress saved") }
         scrobble("start")
         refreshInfo()

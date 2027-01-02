@@ -57,8 +57,6 @@ final class ContentFilterController {
     /// Settled `sourceTime - currentTime` offset for disc remuxes where source PTS != 0.
     private var sourceToDisplayOffset: Double = 0
     private var hasSettledClockOffset = false
-    private var lastDisplayTime: Double = 0
-    private var lastSourceTime: Double = 0
 
     private(set) var sceneCoverActive = false {
         didSet {
@@ -77,10 +75,9 @@ final class ContentFilterController {
         isActive && (skipPlanner.filterRecoveryActive || skipPlanner.pendingSkip != nil)
     }
 
-    init(store: ContentFilterStore = AppStores.shared.contentFilter,
-         sceneStore: SceneFilterStore = AppStores.shared.sceneFilters) {
-        self.store = store
-        self.sceneStore = sceneStore
+    init() {
+        store = AppStores.shared.contentFilter
+        sceneStore = AppStores.shared.sceneFilters
         observeStores()
     }
 
@@ -88,6 +85,7 @@ final class ContentFilterController {
     /// main-queue turn later, when `store` and `sceneStore` read as the new value.
     private func observeStores() {
         store.$isEnabled
+            .removeDuplicates()
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
@@ -148,9 +146,8 @@ final class ContentFilterController {
         self.activeSource = .none
 
         wireSubtitles(subtitles)
-        wireEngine(engine)
-
         guard isActive else { return }
+        wireEngine(engine)
 
         // Prepare known scene protection immediately if duration is already known.
         refreshSceneMatch()
@@ -218,12 +215,16 @@ final class ContentFilterController {
         refreshSubtitleSource()
     }
 
-    func noteFirstFrameRendered() {
+    func noteFirstFrameRendered(afterFailedSkip: Bool) {
         firstFrameSeen = true
         guard isActive else { return }
         refreshSceneMatch()
+        if afterFailedSkip, let engine {
+            skipPlanner.resumeAfterFailedSkip(at: engine.currentTime)
+        }
         refreshSubtitleSource()
         scheduleBoundedLoadingRelease()
+        reevaluate()
         // Resolved before the picture: the warning was held until there is one to show it over.
         if activeSource == .unavailable { emitNoSubtitlesWarningIfNeeded() }
     }
@@ -260,7 +261,7 @@ final class ContentFilterController {
         let d = duration > 0 ? duration : self.duration
         guard d > 0 else { return startAt }
         refreshSceneMatch(overrideDuration: d)
-        let allowSkip = (engine?.videoRoute ?? .loopback) != .software
+        let allowSkip = engine?.videoRoute == .loopback && engine?.sourceTimeFollowsPicture == true
         return skipPlanner.safeStartPosition(startAt, duration: d, allowSkip: allowSkip)
     }
 
@@ -275,7 +276,8 @@ final class ContentFilterController {
             return .seek(target: requested, adjusted: false, sceneID: nil)
         }
         let d = duration > 0 ? duration : self.duration
-        let allowSkip = (engine?.videoRoute ?? .loopback) != .software
+        let allowSkip = engine?.videoRoute == .loopback && engine?.sourceTimeFollowsPicture == true && hasSettledClockOffset
+        if !purpose.isFilterOwned { endLandingHold() }
         let plan = skipPlanner.planSeek(
             requested: requested,
             from: current,
@@ -288,7 +290,12 @@ final class ContentFilterController {
         case .blackout:
             sceneCoverActive = true
             applyMuteReasons(word: false, scene: true, landing: true, loading: loadingMuteActive)
-        case .seek(_, let adjusted, let sceneID):
+        case .seek(let target, let adjusted, let sceneID):
+            if adjusted, let sceneID, allowSkip, hasSettledClockOffset,
+               let scene = skipPlanner.scenes.first(where: { $0.id == sceneID }),
+               target >= scene.protectedEnd {
+                skipPlanner.trackForwardSkip(sceneID: sceneID, target: target, now: ProcessInfo.processInfo.systemUptime)
+            }
             if adjusted || purpose.isFilterOwned || sceneID != nil {
                 awaitingPostSeekLanding = true
                 if purpose.isFilterOwned || sceneID != nil {
@@ -301,10 +308,15 @@ final class ContentFilterController {
         return plan
     }
 
+    var pendingSceneID: Int? { skipPlanner.pendingSkip?.sceneID }
+
     func handleFilterSeekResult(_ result: SeekTracker.Result, sceneID: Int) {
         guard isActive, let engine else { return }
         let rendered = reconciledDisplayTime(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
-        let stayCovered = skipPlanner.handleFilterSeekResult(result, sceneID: sceneID, renderedTime: rendered)
+        let confirmed = engine.sourceTimeFollowsPicture && engine.sourceTime.isFinite
+            && hasSettledClockOffset && !engine.isSeeking
+        let stayCovered = skipPlanner.handleFilterSeekResult(result, sceneID: sceneID,
+                                                            renderedTime: confirmed ? rendered : nil)
         // Every result but `.stalled` is final. A hold left behind would mute the
         // rest of the title; the planner keeps its own cover and mute while it recovers.
         if result != .stalled { endLandingHold() }
@@ -313,10 +325,11 @@ final class ContentFilterController {
         evaluateAll(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
     }
 
-    func noteNonFilterSeekLanded(at time: Double) {
+    func noteNonFilterSeekLanded() {
         guard isActive else { return }
         endLandingHold()
-        skipPlanner.noteConfirmedSafePosition(time)
+        // The callback can precede the rendered frame. Only a settled frame
+        // in evaluateAll may re-arm a scene after a backwards seek.
         reevaluate()
     }
 
@@ -352,6 +365,11 @@ final class ContentFilterController {
         subtitles.filterEnabled = enabled
         subtitles.filterLevel = store.level
         if !enabled {
+            if case .primaryEmbedded = activeSource, !sharesVisibleSubtitleDelay { engine.select(subtitle: nil) }
+            engine.onFilterClockSample = nil
+            engine.onPrimarySubtitleCuesChanged = nil
+            engine.onSecondarySubtitleCuesChanged = nil
+            engine.onHDMIRecovered = nil
             analyzeTask?.cancel()
             boundaryTask?.cancel()
             loadingHoldTask?.cancel()
@@ -365,6 +383,7 @@ final class ContentFilterController {
             restoreAudioIfNeeded(on: engine)
             subtitles.tick(time: engine.currentTime)
         } else {
+            wireEngine(engine)
             failedAddonURLs = []
             warnedNoSubtitles = false
             loadingMuteActive = false
@@ -373,6 +392,7 @@ final class ContentFilterController {
             evaluateAll(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
             subtitles.tick(time: engine.currentTime)
         }
+        subtitles.rebuild()
     }
 
     private func handlePolicyChanged() {
@@ -428,8 +448,10 @@ final class ContentFilterController {
     private func refreshSubtitleSource(forceReselectSecondary: Bool = false) {
         guard isActive, let engine, let subtitles else { return }
 
-        let embeddedCandidates = engine.subtitleTracks.map { t in
-            FilterSourceSelection.EmbeddedCandidate(
+        let embeddedCandidates = engine.subtitleTracks.compactMap { t -> FilterSourceSelection.EmbeddedCandidate? in
+            if case .embedded(let visible) = subtitles.selected.source, visible.index != t.index,
+               FilterSourceSelection.requiresPrimaryChannel(t.codec) { return nil }
+            return FilterSourceSelection.EmbeddedCandidate(
                 index: t.index,
                 language: t.language,
                 name: t.name,
@@ -461,7 +483,9 @@ final class ContentFilterController {
             failedAddonURLs.remove(url)
         }
 
-        let addonCandidates = subtitles.addonSubtitles.map { addon in
+        let addonCandidates = subtitles.addonSubtitles.filter {
+            !FilterSourceSelection.isNonDialogueLabel($0.label ?? "")
+        }.map { addon in
             FilterSourceSelection.AddonCandidate(
                 url: addon.url,
                 language: addon.lang,
@@ -482,11 +506,23 @@ final class ContentFilterController {
         let nextSource: ActiveSubtitleSource
         switch choice {
         case .primaryEmbedded(let index): nextSource = .primaryEmbedded(index)
-        case .secondaryEmbedded(let index): nextSource = .secondaryEmbedded(index)
+        case .secondaryEmbedded(let index):
+            let track = engine.subtitleTracks.first { $0.index == index }
+            nextSource = FilterSourceSelection.requiresPrimaryChannel(track?.codec)
+                ? .primaryEmbedded(index) : .secondaryEmbedded(index)
         case .displayedAddon(let url): nextSource = .displayedAddon(url)
         case .backgroundAddon(let url): nextSource = .backgroundAddon(url)
         case .pending: nextSource = .pending
         case .unavailable: nextSource = .unavailable
+        }
+
+        if case .primaryEmbedded(let index) = nextSource,
+           engine.activePrimarySubtitleTrackIndex != index,
+           let track = engine.subtitleTracks.first(where: { $0.index == index }) {
+            engine.select(subtitle: track)
+        } else if case .primaryEmbedded(let index) = activeSource, primaryIndex == nil,
+                  nextSource != activeSource, engine.activePrimarySubtitleTrackIndex == index {
+            engine.select(subtitle: nil)
         }
 
         if nextSource == activeSource && !forceReselectSecondary {
@@ -497,17 +533,19 @@ final class ContentFilterController {
             return
         }
 
+        analyzeTask?.cancel()
+        timeline = FilterTimeline()
         activeSource = nextSource
         switch nextSource {
         case .primaryEmbedded:
             engine.selectSecondarySubtitle(index: nil)
-            releaseLoadingMute()
             ingestEmbeddedLines(engine.primarySubtitleFilterLines())
+            releaseLoadingMute()
 
         case .secondaryEmbedded(let idx):
             engine.selectSecondarySubtitle(index: idx)
-            releaseLoadingMute()
             ingestEmbeddedLines(engine.secondarySubtitleFilterLines())
+            releaseLoadingMute()
 
         case .displayedAddon(let url), .backgroundAddon(let url):
             engine.selectSecondarySubtitle(index: nil)
@@ -571,7 +609,8 @@ final class ContentFilterController {
     }
 
     private func handleAddonSidecarUpdate(url: String) {
-        guard let subtitles, let sidecar = subtitles.sidecar(for: url) else { return }
+        guard activeSource == .displayedAddon(url) || activeSource == .backgroundAddon(url),
+              let subtitles, let sidecar = subtitles.sidecar(for: url) else { return }
         switch sidecar.state {
         case .idle, .loading:
             return
@@ -584,17 +623,18 @@ final class ContentFilterController {
             let tuning = self.tuning
             let gen = sessionGeneration
             analyzeTask?.cancel()
-            analyzeTask = Task.detached(priority: .userInitiated) { [weak self] in
-                // Add-on subtitles have unconfirmed release sync -> whole-cue fallback (`synced: false`).
-                let analyzed = FilterSpeech.analyzeSequence(lines, level: level, synced: false, tuning: tuning)
-                await MainActor.run {
-                    guard let self, self.sessionGeneration == gen, self.isActive else { return }
-                    self.timeline.replace(with: analyzed)
-                    self.releaseLoadingMute()
-                    if let engine = self.engine {
-                        self.evaluateAll(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
-                    }
-                }
+            let source = activeSource
+            analyzeTask = Task { [weak self] in
+                // Only Sendable values cross to the worker. An old download or
+                // level change must never replace the current source's mutes.
+                let analyzed = await Task.detached(priority: .userInitiated) {
+                    FilterSpeech.analyzeSequence(lines, level: level, synced: false, tuning: tuning)
+                }.value
+                guard !Task.isCancelled, let self, self.sessionGeneration == gen, self.isActive,
+                      self.activeSource == source, self.store.level == level else { return }
+                self.timeline.replace(with: analyzed)
+                self.releaseLoadingMute()
+                self.reevaluate()
             }
         }
     }
@@ -606,9 +646,6 @@ final class ContentFilterController {
             try? await Task.sleep(nanoseconds: 750_000_000)
             guard let self, !Task.isCancelled, self.sessionGeneration == gen else { return }
             self.releaseLoadingMute()
-            if self.activeSource == .pending || self.activeSource == .unavailable {
-                self.emitNoSubtitlesWarningIfNeeded()
-            }
         }
     }
 
@@ -625,11 +662,7 @@ final class ContentFilterController {
     private func emitNoSubtitlesWarningIfNeeded() {
         guard isActive, firstFrameSeen, !warnedNoSubtitles else { return }
         warnedNoSubtitles = true
-        if activeSource == .pending {
-            onWarning?("English subtitles aren't ready. Swearing may be heard.")
-        } else {
-            onWarning?("No usable English subtitles. Swearing won't be muted.")
-        }
+        onWarning?("No usable English subtitles. Swearing won't be muted.")
     }
 
     // MARK: - Scene matching
@@ -667,7 +700,10 @@ final class ContentFilterController {
 
     private var sharesVisibleSubtitleDelay: Bool {
         switch activeSource {
-        case .primaryEmbedded, .displayedAddon: return true
+        case .primaryEmbedded(let index):
+            guard let subtitles, case .embedded(let visible) = subtitles.selected.source else { return false }
+            return visible.index == index
+        case .displayedAddon: return true
         default: return false
         }
     }
@@ -687,21 +723,19 @@ final class ContentFilterController {
 
     private func reconciledDisplayTime(displayTime: Double, sourceTime: Double, followsPicture: Bool) -> Double {
         if followsPicture, hasSettledClockOffset, sourceTime.isFinite {
-            let fromSource = sourceTime - sourceToDisplayOffset
-            if fromSource.isFinite, fromSource >= 0 {
-                return fromSource
-            }
+            return max(0, sourceTime - sourceToDisplayOffset)
         }
         return displayTime
     }
 
     private func evaluateAll(displayTime: Double, sourceTime: Double, followsPicture: Bool) {
         guard isActive, let engine else { return }
-        lastDisplayTime = displayTime
-        lastSourceTime = sourceTime
+        if duration <= 0 && engine.duration > 0 { refreshSceneMatch() }
 
         // Capture settled source-to-display offset only while playing steadily.
         if engine.isPlaying && !engine.isSeeking && followsPicture
+            && (!isFilterRecoveryActive || !hasSettledClockOffset)
+            && !awaitingPostSeekLanding && !engine.isReopening
             && displayTime.isFinite && sourceTime.isFinite && displayTime >= 0 {
             sourceToDisplayOffset = sourceTime - displayTime
             hasSettledClockOffset = true
@@ -713,14 +747,16 @@ final class ContentFilterController {
             followsPicture: followsPicture
         )
         let d = engine.duration > 0 ? engine.duration : duration
-        let allowSkip = engine.videoRoute != .software
+        // On remote HLS the item clock can lead the picture indefinitely.
+        // Software reposition failures can tear down the packet source.
+        let allowSkip = engine.videoRoute == .loopback && followsPicture
         let step = skipPlanner.evaluate(
             displayTime: displayTime,
-            renderedTime: followsPicture ? renderedDisplay : nil,
+            renderedTime: followsPicture && sourceTime.isFinite && hasSettledClockOffset ? renderedDisplay : nil,
             duration: d,
-            canSeek: engine.canSeek,
+            canSeek: firstFrameSeen && engine.canSeek && engine.isPlaying && hasSettledClockOffset,
             allowSkip: allowSkip,
-            isSeeking: engine.isSeeking,
+            isSeeking: engine.isSeeking || awaitingPostSeekLanding,
             isRestoring: engine.isReopening || engine.needsForegroundVideoRestore,
             now: ProcessInfo.processInfo.systemUptime
         )
@@ -736,10 +772,10 @@ final class ContentFilterController {
             triggerSkip = (sceneID, target)
         }
 
-        let wordTime = usesSourceAxisForWords ? sourceTime : displayTime
+        let wordTime = usesSourceAxisForWords ? sourceTime : renderedDisplay
         let wordMuted = timeline.isMuted(at: wordTime, audioOffset: wordAudioOffset, lead: schedulingLead)
         let sceneMuted = sceneCoverActive || skipPlanner.isSceneAudioMuted(
-            at: displayTime,
+            at: renderedDisplay,
             effectiveAudioSync: effectiveAudioSync,
             lead: schedulingLead
         )
@@ -803,7 +839,7 @@ final class ContentFilterController {
         guard isActive, !sceneCoverActive else { return [] }
         let queryTime: Double
         if usesSourceAxisForWords {
-            queryTime = hasSettledClockOffset ? (displayTime + sourceToDisplayOffset) : (engine?.sourceTime ?? displayTime)
+            queryTime = engine?.sourceTime ?? displayTime
         } else {
             queryTime = displayTime
         }

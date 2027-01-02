@@ -55,7 +55,7 @@ struct PlayerScreen: View {
                             bottomInset: 84 + (vm.overlay.transportVisible ? 240 : 0))
                 .allowsHitTesting(false)
             // 5. Remote catchers + the invisible focusable catcher button.
-            RemoteInputLayer(vm: vm).allowsHitTesting(false)
+            RemoteInputLayer(vm: vm, focus: $focus).allowsHitTesting(false)
             catcher
             // 6. Black cover while re-syncing after background.
             if vm.resyncCover { Color.black }

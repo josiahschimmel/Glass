@@ -187,4 +187,10 @@ final class FilterSpeechTests: XCTestCase {
             }
         }
     }
+
+    func testPreRollBeforeZeroCannotCreateAnInvertedWindow() {
+        XCTAssertNil(FilterSpeech.analyze(FilterLine(-2, -1, "Shit!"), level: .strong, synced: true))
+        XCTAssertTrue(FilterSpeech.analyzeSequence([FilterLine(-3, -2, "fu-"), FilterLine(-2, -1, "ck")],
+                                                  level: .strong, synced: true).isEmpty)
+    }
 }

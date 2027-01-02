@@ -134,4 +134,24 @@ final class SceneListTests: XCTestCase {
         """
         XCTAssertTrue(try SceneList.parse(mcf, for: played).matches(played))
     }
+
+    func testConflictingMCFFilenameIsNotReboundToTheSelectedRelease() {
+        let input = """
+        WEBVTT MovieContentFilter 1.1.0
+
+        NOTE
+        RELEASE Another.Cut.mkv
+
+        NOTE
+        START 00:00:00.000
+        END 01:59:50.000
+
+        00:10:00.000 --> 00:10:15.000
+        nudity=high
+        """
+        XCTAssertThrowsError(try SceneList.parse(input, for: releaseFile)) {
+            XCTAssertEqual($0 as? SceneList.Invalid, .release)
+        }
+        XCTAssertNil(SceneList.parseFlexibleTime("1::30"))
+    }
 }

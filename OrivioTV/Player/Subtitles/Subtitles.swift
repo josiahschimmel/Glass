@@ -272,7 +272,14 @@ final class SubtitleController: ObservableObject {
     func rebuild() {
         var list: [SubtitleChoice] = [.none]
         if let e = engine {
+            if filterEnabled, case .embedded(let track) = selected.source,
+               track.isNativelyRenderedSubtitle || track.isImage {
+                selected = .none
+                parts = []
+                e.select(subtitle: nil)
+            }
             for t in e.subtitleTracks where EnglishSubtitles.isEnglish(t.language, embeddedTitle: t.name) {
+                if filterEnabled && (t.isNativelyRenderedSubtitle || t.isImage) { continue }
                 list.append(SubtitleChoice(id: "e:\(t.id)", title: t.displayName, detail: t.isImage ? "Embedded · image" : "Embedded",
                                            language: "en", source: .embedded(t), isForced: t.isForced))
             }
@@ -335,7 +342,7 @@ final class SubtitleController: ObservableObject {
         guard let url = URL(string: addon.url) else { return nil }
         let info = urlInfos[addon.url] ?? SidecarSubtitle(subtitleID: addon.url, name: addon.lang, url: url, userAgent: HTTP.userAgent)
         urlInfos[addon.url] = info
-        info.addStateObserver(onStateChange)
+        if info.state == .idle || info.state == .loading { info.addStateObserver(onStateChange) }
         info.ensureLoaded()
         return info
     }
@@ -368,7 +375,8 @@ final class SubtitleController: ObservableObject {
                 newParts = []
             }
         case .embedded:
-            let raw = engine?.subtitleParts(at: t) ?? []
+            let embeddedTime = filterEnabled ? (engine?.sourceTime ?? time) - delay : t
+            let raw = engine?.subtitleParts(at: embeddedTime) ?? []
             newParts = filterEnabled ? composeFilteredVisible(raw, at: time) : raw
         case .addon(let s):
             let raw = urlInfos[s.url]?.search(for: t) ?? []
@@ -382,25 +390,25 @@ final class SubtitleController: ObservableObject {
 
     private func composeFilteredVisible(_ raw: [SubtitlePart], at time: Double) -> [SubtitlePart] {
         // Mask every visible text part and suppress unmaskable image parts (PGS/VobSub) while filtering.
+        let filterLines = filterCaptionsProvider?(time) ?? []
         var composed: [SubtitlePart] = []
         for part in raw {
             if part.image != nil { continue }
             guard let attr = part.text else { continue }
             let masked = FilterSpeech.mask(attr.string, level: filterLevel)
-            if masked.matched {
-                let copy = SubtitlePart(part.start, part.end, attributedString: NSAttributedString(string: masked.text))
+            // Sequence analysis also masks words split between two cues.
+            let line = filterLines.first { $0.start == part.start && $0.end == part.end }
+            if masked.matched || line != nil {
+                let copy = SubtitlePart(part.start, part.end, attributedString: NSAttributedString(string: line?.text ?? masked.text))
                 copy.textPosition = part.textPosition
                 composed.append(copy)
             } else {
                 composed.append(part)
             }
         }
-        // If no visible dialogue cue is on screen (e.g. forced-only or suppressed image track),
-        // supply the temporary masked filter caption during a word mute without duplicating text.
-        if composed.isEmpty, let filterLines = filterCaptionsProvider?(time), !filterLines.isEmpty {
-            composed = filterLines.map {
-                SubtitlePart($0.start, $0.end, attributedString: NSAttributedString(string: $0.text))
-            }
+        // A forced sign or another overlapping line must not hide the muted dialogue.
+        for line in filterLines where !composed.contains(where: { $0.text?.string == line.text }) {
+            composed.append(SubtitlePart(line.start, line.end, attributedString: NSAttributedString(string: line.text)))
         }
         return composed
     }
@@ -418,9 +426,11 @@ final class SubtitleController: ObservableObject {
 
     /// Re-fetch add-on tracks and restore the selection (replacing failed downloads).
     func reload(meta: MetaItem, video: MetaVideo?) {
+        if filterEnabled { addonSubtitles = [] }
         urlInfos = [:]
         AddonClient.subtitleCache.removeAll()
         loadAddonSubtitles(meta: meta, video: video, filename: nil)
+        onChoicesOrSelectionChanged?()
     }
 }
 

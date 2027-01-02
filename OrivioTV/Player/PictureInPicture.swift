@@ -125,7 +125,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     private func attemptStart(tries: Int) {
-        guard sourcePlayer != nil, let c = controller else { return }
+        guard let sourcePlayer, !sourcePlayer.contentFilter.isActive, let c = controller else { return }
         if c.isPictureInPicturePossible {
             c.startPictureInPicture()
         } else if tries < 10 {
@@ -157,6 +157,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
         // The window is about to take the picture: on the generic route, hand it the view.
         Task { @MainActor in
             guard controller === c, let sourcePlayer else { return }
+            guard !sourcePlayer.contentFilter.isActive else { c.stopPictureInPicture(); return }
             sourcePlayer.setPiPActive(true)
             routeViewIntoPiP()
         }
@@ -166,6 +167,7 @@ final class PiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
         Task { @MainActor in
             guard controller === c, let vm = sourcePlayer,
                   PlayerPresenter.shared.request?.id == vm.currentRequest.id else { return }
+            guard !vm.contentFilter.isActive else { c.stopPictureInPicture(); return }
             PlayerPresenter.shared.parkedModel = vm
             PlayerPresenter.shared.request = nil
         }

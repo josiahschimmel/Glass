@@ -219,7 +219,7 @@ public struct FilterSpeech: Equatable, Sendable {
         tuning: FilterTuning = FilterTuning()
     ) -> FilterSpeech? {
         let duration = line.end - line.start
-        guard line.start.isFinite, duration.isFinite, duration > 0 else { return nil }
+        guard line.start.isFinite, line.end > 0, duration.isFinite, duration > 0 else { return nil }
 
         let text = cleanText(line.text)
         let ns = text as NSString
@@ -275,7 +275,7 @@ public struct FilterSpeech: Equatable, Sendable {
             // Estimate B (Claude v2): independent speaking-speed estimate
             // B = S + 0.1 + syllablesBefore / 4.5 (offset from cue start S).
             let spokenStart = tuning.speechLeadSeconds + syllablesBefore / tuning.syllablesPerSecond
-            let spokenCenter = min(syllableCenter, spokenStart + (wordSyllables / 2) / tuning.syllablesPerSecond)
+            let spokenCenter = spokenStart + (wordSyllables / 2) / tuning.syllablesPerSecond
 
             let early = min(characterCenter, syllableCenter, spokenCenter)
             let late = max(characterCenter, syllableCenter, spokenCenter)
@@ -397,7 +397,7 @@ public struct FilterAnalyzer: Sendable {
         for i in lines.indices.dropLast() {
             let a = lines[i]
             let b = lines[i + 1]
-            guard b.start - a.end <= 1.0, b.start >= a.start,
+            guard a.end > 0, b.end > 0, a.end > a.start, b.end > b.start, b.start - a.end <= 1.0, b.start >= a.start,
                   let last = current[i].last, let first = current[i + 1].first else { continue }
             let key = last + "\n" + first
             let split = joins[key] ?? FilterSpeech.isSplitWord(last, first, level: level)

@@ -15,10 +15,10 @@ final class ContentFilterStore: ObservableObject {
     @Published private(set) var isLockedOut: Bool = false
     @Published private(set) var lockoutSecondsRemaining: Int = 0
     /// Settings can't be changed: the Keychain record can't be read, or it is gone
-    /// while the mirror says the filter was on (see `recordMissing`).
+    /// while the mirror says a PIN exists (see `recordMissing`).
     @Published private(set) var keychainUnreadable: Bool = false
     /// The record is gone for good (an install signed by another team can't see it).
-    /// The filter stays on; only the PIN owner's account, verified on a phone, can set a new PIN.
+    /// The settings stay locked; only the PIN owner's account, verified on a phone, can set a new PIN.
     @Published private(set) var recordMissing: Bool = false
 
     private var mirrorOwner: String?
@@ -175,12 +175,11 @@ final class ContentFilterStore: ObservableObject {
             saveMirror(loaded)
         case .notFound:
             policy = nil
-            // Fail closed if our local mirror knows a filter was previously enabled
-            // but the Keychain record disappeared unexpectedly.
-            if let mirror, mirror.enabled {
+            // Even an off filter requires its existing PIN before re-enabling.
+            if let mirror, mirror.hasPIN {
                 keychainUnreadable = true
                 recordMissing = true
-                isEnabled = true
+                isEnabled = mirror.enabled
                 level = mirror.level
                 hasPIN = mirror.hasPIN
             } else {
@@ -192,8 +191,8 @@ final class ContentFilterStore: ObservableObject {
         case .unreadable:
             policy = nil
             keychainUnreadable = true
-            // Fail closed: keep filter active if mirror says it was enabled.
-            isEnabled = mirror?.enabled ?? false
+            // Unknown policy is locked until Keychain is readable again.
+            isEnabled = mirror?.enabled ?? true
             level = mirror?.level ?? .strong
             hasPIN = mirror?.hasPIN ?? true
         }

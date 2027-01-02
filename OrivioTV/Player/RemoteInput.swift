@@ -16,10 +16,25 @@ final class RemoteInputView: UIView, UIGestureRecognizerDelegate {
     var onWheelEnd: (() -> Void)?
     var isScrubbing: () -> Bool = { false }
 
+    // Remember where the click began. If tvOS already moved focus, the sheet
+    // ignores the click instead of stepping twice.
+    var infoFocus: (() -> PlayerFocus?)?
+    var onInfoArrow: ((PlayerFocus, Edge) -> Void)?
+    private var pressOrigin: PlayerFocus?
+    private var swipeOrigin: PlayerFocus?
+    var capturesInfoArrows = false { didSet { updateArrows() } }
+
+    private func updateArrows() {
+        for (index, recognizer) in arrowRecognizers.enumerated() {
+            // The first two recognizers are Left and Right. Vertical moves stay native.
+            recognizer.isEnabled = capturesArrows || (capturesInfoArrows && index < 2)
+        }
+    }
+
     var capturesSelect = true { didSet { selectTap.isEnabled = capturesSelect } }
     var capturesArrows = true {
         didSet {
-            arrowRecognizers.forEach { $0.isEnabled = capturesArrows }
+            updateArrows()
             if capturesArrows != oldValue { PlayerProbe.event("input", "view \(instance) arrows \(capturesArrows ? "captured" : "released")") }
         }
     }
@@ -154,6 +169,18 @@ final class RemoteInputView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: Presses
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === pan { swipeOrigin = capturesInfoArrows ? infoFocus?() : nil }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive press: UIPress) -> Bool {
+        if capturesInfoArrows, press.type == .leftArrow || press.type == .rightArrow {
+            pressOrigin = infoFocus?()
+        }
+        return true
+    }
+
     @objc private func selectPressed() {
         lastPressAt = Date()
         // A click on the clickpad's edge (1st-gen remote) reports as Select; read where the finger was.
@@ -177,6 +204,11 @@ final class RemoteInputView: UIView, UIGestureRecognizerDelegate {
         lastPressAt = Date()
         // A catcher left on the window by an earlier player shows up here as a second view id.
         PlayerProbe.event("input", "view \(instance) caught \(edge) window=\(window != nil)")
+        if capturesInfoArrows {
+            if let origin = pressOrigin ?? infoFocus?() { onInfoArrow?(origin, edge) }
+            pressOrigin = nil
+            return
+        }
         onPress?(.edge(edge))
     }
 
@@ -198,7 +230,12 @@ final class RemoteInputView: UIView, UIGestureRecognizerDelegate {
             }
             lastPan = t
         case .ended:
-            if !isScrubbing() { onSwipe?(t.x, t.y) }
+            if capturesInfoArrows, let origin = swipeOrigin, abs(t.x) > 80, abs(t.x) > abs(t.y) * 2 {
+                onInfoArrow?(origin, t.x < 0 ? .leading : .trailing)
+            } else if !isScrubbing() {
+                onSwipe?(t.x, t.y)
+            }
+            swipeOrigin = nil
             lastPan = .zero
         default:
             lastPan = .zero
@@ -208,6 +245,7 @@ final class RemoteInputView: UIView, UIGestureRecognizerDelegate {
 
 struct RemoteInputLayer: UIViewRepresentable {
     @ObservedObject var vm: PlayerViewModel
+    let focus: FocusState<PlayerFocus?>.Binding
 
     func makeUIView(context: Context) -> RemoteInputView {
         let v = RemoteInputView()
@@ -222,6 +260,9 @@ struct RemoteInputLayer: UIViewRepresentable {
     }
 
     func updateUIView(_ v: RemoteInputView, context: Context) {
+        v.infoFocus = { [focus] in focus.wrappedValue }
+        v.onInfoArrow = { [weak vm] origin, edge in vm?.infoArrow.send((origin, edge)) }
+        v.capturesInfoArrows = vm.overlay == .info && !vm.infoPickerOpen
         v.capturesSelect = vm.capturesSelect
         v.capturesArrows = vm.capturesArrows
     }

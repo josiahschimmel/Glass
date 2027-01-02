@@ -247,6 +247,11 @@ public struct SceneList: Codable, Equatable, Sendable {
             throw Invalid.release
         }
 
+        if let declared = meta["RELEASE"], let filename = file.filename,
+           ["mkv", "mp4", "m4v", "avi", "ts"].contains((declared as NSString).pathExtension.lowercased()),
+           declared != filename {
+            throw Invalid.release
+        }
         var list = file
         list.scenes = []
         list.metadata = meta
@@ -291,7 +296,7 @@ public struct SceneList: Codable, Equatable, Sendable {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let secs = Double(trimmed), secs.isFinite, secs >= 0 { return secs }
-        let parts = trimmed.split(separator: ":").map(String.init)
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2 || parts.count == 3 else { return nil }
         let nums = parts.compactMap(Double.init)
         guard nums.count == parts.count, nums.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
@@ -305,7 +310,7 @@ public struct SceneList: Codable, Equatable, Sendable {
 
     public static func formatTime(_ seconds: Double) -> String {
         let clamped = max(0, seconds.isFinite ? seconds : 0)
-        let whole = Int(clamped)
+        let whole = Int(min(clamped, 86_400))
         let h = whole / 3600
         let m = (whole % 3600) / 60
         let s = whole % 60

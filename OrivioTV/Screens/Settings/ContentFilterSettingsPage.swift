@@ -187,7 +187,7 @@ struct ContentFilterSettingsPage: View {
 
     private var mainFooter: String {
         if contentFilter.recordMissing {
-            return "The saved PIN is no longer on this Apple TV, so the filter stays on and locked. Use Forgot PIN? to set a new one."
+            return "The saved PIN is no longer on this Apple TV, so its settings stay locked. Use Forgot PIN? to set a new one."
         }
         if contentFilter.keychainUnreadable {
             return "The device Keychain record for Content Filter couldn't be read. Settings changes are locked until it is readable."
@@ -203,12 +203,12 @@ struct ContentFilterSettingsPage: View {
             ToastCenter.shared.show("Keychain is unavailable right now", systemImage: "exclamationmark.triangle")
             return
         }
-        guard account.isSignedIn else {
-            ToastCenter.shared.show("Sign in to your Glass account in Settings → Account first", systemImage: "person.crop.circle.badge.exclamationmark")
-            return
-        }
         guard account.isConfigured else {
             ToastCenter.shared.show("Glass account verification isn't configured in this build", systemImage: "exclamationmark.triangle")
+            return
+        }
+        guard account.isSignedIn else {
+            ToastCenter.shared.show("Sign in to your Glass account in Settings → Account first", systemImage: "person.crop.circle.badge.exclamationmark")
             return
         }
         guard contentFilter.ownerAccountID != nil else {

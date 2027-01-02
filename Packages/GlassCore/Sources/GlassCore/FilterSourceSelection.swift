@@ -3,6 +3,17 @@ import Foundation
 /// Pure selection policy for choosing the content filter's English text subtitle source
 /// independently of whether visible subtitles are turned on or off.
 public enum FilterSourceSelection {
+    // Aether 7.85.0's CC tap mirrors into the primary channel only.
+    public static func requiresPrimaryChannel(_ codec: String?) -> Bool {
+        ["eia_608", "eia_708", "cea708", "cea_708"].contains(codec?.lowercased() ?? "")
+    }
+
+    public static func isBitmap(_ codec: String) -> Bool {
+        let key = codec.lowercased()
+        return ["pgs", "hdmv", "dvb_sub", "dvbsub", "dvd_sub", "dvdsub", "vobsub", "xsub"]
+            .contains { key.contains($0) }
+    }
+
     public struct EmbeddedCandidate: Equatable, Sendable {
         public let index: Int
         public let language: String?
@@ -52,7 +63,9 @@ public enum FilterSourceSelection {
         }
 
         public var isUsableForFilter: Bool {
-            !url.isEmpty && EnglishSubtitles.isEnglish(language)
+            guard EnglishSubtitles.isEnglish(language), let source = URL(string: url),
+                  ["http", "https"].contains(source.scheme?.lowercased() ?? "") else { return false }
+            return source.host?.isEmpty == false
         }
     }
 
