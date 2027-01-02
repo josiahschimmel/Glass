@@ -27,6 +27,17 @@ final class FilterTimelineTests: XCTestCase {
         XCTAssertFalse(timeline.isMuted(at: win.upperBound + 0.01, audioOffset: 0, lead: 0.15))
     }
 
+    func testCaptionStartsWithEarlyMuteEvenWithAudioSync() throws {
+        let speech = try XCTUnwrap(FilterSpeech.analyze(FilterLine(10, 11, "Oh shit!"), level: .strong, synced: true))
+        let timeline = FilterTimeline(entries: [speech])
+        for offset in [-2.0, 0, 2] {
+            let time = 9.5 + offset
+            XCTAssertTrue(timeline.isMuted(at: time, audioOffset: offset, lead: 0.3))
+            XCTAssertEqual(timeline.activeCaptions(at: time, audioOffset: offset, lead: 0.3).map(\.text), ["Oh ****!"])
+        }
+        XCTAssertTrue(timeline.activeCaptions(at: 9.3, lead: 0.3).isEmpty)
+    }
+
     func testNextBoundaryLookup() throws {
         let s1 = try XCTUnwrap(FilterSpeech.analyze(FilterLine(10, 11.5, "Fuck that"), level: .strong, synced: true))
         let s2 = try XCTUnwrap(FilterSpeech.analyze(FilterLine(20, 21.5, "Shit happens"), level: .strong, synced: true))

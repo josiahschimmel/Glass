@@ -66,16 +66,19 @@ public struct FilterTimeline: Equatable, Sendable {
     /// Returns masked caption lines active at `time` (accounting for `subtitleDelay`
     /// only when filtering from the displayed track, and extending to cover active mutes
     /// shifted by `audioOffset`).
-    public func activeCaptions(at time: Double, subtitleDelay: Double = 0, audioOffset: Double = 0) -> [FilterLine] {
+    public func activeCaptions(at time: Double, subtitleDelay: Double = 0, audioOffset: Double = 0, lead: Double = 0) -> [FilterLine] {
         guard !entries.isEmpty, time.isFinite else { return [] }
         let t = time - subtitleDelay
         var indices = Set(captionIndex.active(at: t))
-        if abs(audioOffset - subtitleDelay) > 0.01 {
-            let audioT = time - audioOffset
-            for idx in captionIndex.active(at: audioT) {
-                if entries[idx].muted(at: audioT, lead: 0) {
-                    indices.insert(idx)
-                }
+        // Include the same early mute interval used by isMuted, even when
+        // Audio Sync moves it entirely outside the displayed cue.
+        let audioT = time - audioOffset
+        let early = max(0, lead)
+        if audioT != t || early > 0 {
+            var candidates = Set(captionIndex.active(at: audioT))
+            if early > 0 { candidates.formUnion(captionIndex.active(at: audioT + early)) }
+            for idx in candidates where entries[idx].muted(at: audioT, lead: early) {
+                indices.insert(idx)
             }
         }
         return indices.sorted().map { entries[$0].caption }

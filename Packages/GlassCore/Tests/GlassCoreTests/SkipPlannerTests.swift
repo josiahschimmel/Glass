@@ -145,7 +145,7 @@ final class SkipPlannerTests: XCTestCase {
     func testUnconfirmedAndEarlyFramesDoNotEndRecovery() {
         for result in [SeekTracker.Result.timedOut, .rejected(noSession: false), .landed(120.75)] {
             var planner = SkipPlanner(scenes: [scene1])
-            planner.trackForwardSkip(sceneID: 1, target: 120.75, now: 1)
+            planner.trackSceneSeek(sceneID: 1, target: 120.75, now: 1)
             XCTAssertTrue(planner.handleFilterSeekResult(result, sceneID: 1, renderedTime: nil))
             for frame: Double? in [nil, 99.35, 118, 120.49] {
                 XCTAssertEqual(planner.evaluate(displayTime: 120.75, renderedTime: frame, duration: 1000,
@@ -204,7 +204,7 @@ final class SkipPlannerTests: XCTestCase {
         // The viewer is at 50 s, seeks into the scene at 100 s, and the seek never lands.
         for result in [SeekTracker.Result.timedOut, .superseded, .landed(50)] {
             var planner = SkipPlanner(scenes: [scene1])
-            planner.trackForwardSkip(sceneID: 1, target: 120.75, now: 1)
+            planner.trackSceneSeek(sceneID: 1, target: 120.75, now: 1)
             XCTAssertTrue(planner.handleFilterSeekResult(result, sceneID: 1, renderedTime: 50))
             // Frozen: still recovering, so the same source can be reopened.
             XCTAssertEqual(step(&planner, display: 50, rendered: 50), .coverBlackout(sceneID: 1))
@@ -219,12 +219,12 @@ final class SkipPlannerTests: XCTestCase {
 
     func testRefusedSeekFromFarBeforeTheSceneUncoversAtOnce() {
         var planner = SkipPlanner(scenes: [scene1])
-        planner.trackForwardSkip(sceneID: 1, target: 120.75, now: 1)
+        planner.trackSceneSeek(sceneID: 1, target: 120.75, now: 1)
         XCTAssertFalse(planner.handleFilterSeekResult(.rejected(noSession: false), sceneID: 1, renderedTime: 50))
         XCTAssertEqual(step(&planner, display: 50, rendered: 50), .clear)
 
         // A dead session keeps the skip so the same source can be reopened past the scene.
-        planner.trackForwardSkip(sceneID: 1, target: 120.75, now: 1)
+        planner.trackSceneSeek(sceneID: 1, target: 120.75, now: 1)
         XCTAssertTrue(planner.handleFilterSeekResult(.rejected(noSession: true), sceneID: 1, renderedTime: 50))
         XCTAssertEqual(planner.shouldReopenSameSourceOnSoftwareFailure(), 120.75)
     }
@@ -245,5 +245,27 @@ final class SkipPlannerTests: XCTestCase {
         var planner = SkipPlanner(scenes: [scene1])
         XCTAssertEqual(step(&planner, display: 110, rendered: 50), .coverBlackout(sceneID: 1))
         XCTAssertFalse(planner.attemptedScenes.contains(1))
+    }
+
+    func testBackwardRedirectOwnsRecoveryOnBothRoutes() {
+        for allowSkip in [true, false] {
+            var planner = SkipPlanner(scenes: [scene1])
+            let plan = planner.planSeek(requested: 110, from: 150, purpose: .user,
+                                        duration: 1000, canSeek: true, allowSkip: allowSkip)
+            XCTAssertEqual(plan, .seek(target: 96.5, adjusted: true, sceneID: 1))
+            planner.trackSceneSeek(sceneID: 1, target: 96.5, now: 1)
+            XCTAssertTrue(planner.handleFilterSeekResult(.stalled, sceneID: 1, renderedTime: 150))
+            XCTAssertTrue(planner.handleFilterSeekResult(.timedOut, sceneID: 1, renderedTime: 150))
+            XCTAssertEqual(step(&planner, display: 96.5, rendered: 150), .coverBlackout(sceneID: 1))
+            var failed = planner
+            XCTAssertEqual(failed.shouldReopenSameSourceOnSoftwareFailure(), 96.5)
+            XCTAssertNil(failed.shouldReopenSameSourceOnSoftwareFailure())
+            var resumed = planner
+            XCTAssertEqual(step(&resumed, display: 150.6, rendered: 150.6), .clear)
+            XCTAssertEqual(step(&planner, display: 96.5, rendered: 101), .coverBlackout(sceneID: 1))
+            XCTAssertEqual(step(&planner, display: 96.5, rendered: 96.5), .clear)
+            XCTAssertNil(planner.backwardArmedScene)
+            XCTAssertFalse(planner.filterRecoveryActive)
+        }
     }
 }

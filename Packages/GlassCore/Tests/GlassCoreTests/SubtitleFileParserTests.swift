@@ -32,6 +32,11 @@ final class SubtitleFileParserTests: XCTestCase {
         XCTAssertEqual(lines[1], FilterLine(3723.25, 3726.0, "Second WebVTT cue"))
     }
 
+    func testFormattingAloneDoesNotCountAsUsableText() {
+        XCTAssertTrue(SubtitleFileParser.parse("00:01.000 --> 00:03.000\n<i> </i>").isEmpty)
+        XCTAssertTrue(SubtitleFileParser.parse("0::01 --> 00:03.000\nHello").isEmpty)
+    }
+
     func testIgnoresMalformedTimestampsAndEmptyInput() {
         XCTAssertTrue(SubtitleFileParser.parse("").isEmpty)
         let malformed = "1\n00:05:00,000 --> 00:04:00,000\nReversed\n\n2\nbad --> line\nSkip\n"

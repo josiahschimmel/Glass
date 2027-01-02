@@ -85,8 +85,8 @@ public struct SkipPlanner: Equatable, Sendable {
     /// The last issued skip, kept until playback is confirmed past it, so a skip that
     /// broke the source (`pendingSkip` is already gone by then) can still reopen it.
     private var unfinishedSkip: PendingSkip?
-    /// Where playback carried on, before the scene, after its skip ended without landing.
-    private var resumedBefore: Double?
+    /// Where playback carried on after a redirected seek ended without landing.
+    private var resumedFrom: Double?
 
     public struct PendingSkip: Equatable, Sendable {
         public let sceneID: Int
@@ -245,14 +245,14 @@ public struct SkipPlanner: Equatable, Sendable {
         }
     }
 
-    /// A forward seek redirected past a scene (including Skip Intro) has the
+    /// A seek redirected to either side of a scene (including Skip Intro) has the
     /// same landing and failure rules as an automatic skip.
-    public mutating func trackForwardSkip(sceneID: Int, target: Double, now: Double) {
+    public mutating func trackSceneSeek(sceneID: Int, target: Double, now: Double) {
         attemptedScenes.insert(sceneID)
         let skip = PendingSkip(sceneID: sceneID, target: target, issuedAt: now)
         pendingSkip = skip
         unfinishedSkip = skip
-        resumedBefore = nil
+        resumedFrom = nil
     }
 
     /// The viewer's own seek is never dropped: with no safe way past the scene it
@@ -286,10 +286,10 @@ public struct SkipPlanner: Equatable, Sendable {
     ) -> PlaybackStep {
         // currentTime can already show the target while the picture is frozen.
         // A timeout, refusal or short landing spends the attempt but keeps the
-        // original scene protected until a frame beyond its end arrives.
+        // original scene protected until a safe frame arrives.
         if let skip = unfinishedSkip {
             guard !isSeeking, !isRestoring,
-                  hasCleared(skip, renderedTime: renderedTime) || hasResumedBefore(skip, renderedTime: renderedTime) else {
+                  hasCleared(skip, renderedTime: renderedTime) || hasResumedElsewhere(skip, renderedTime: renderedTime) else {
                 return .coverBlackout(sceneID: skip.sceneID)
             }
             finishSkip()
@@ -328,7 +328,7 @@ public struct SkipPlanner: Equatable, Sendable {
             return .coverBlackout(sceneID: hit.id)
         }
 
-        trackForwardSkip(sceneID: hit.id, target: target, now: now)
+        trackSceneSeek(sceneID: hit.id, target: target, now: now)
         return .coverAndSkip(sceneID: hit.id, target: target)
     }
 
@@ -348,7 +348,7 @@ public struct SkipPlanner: Equatable, Sendable {
             return false
         }
         // Refused with the session intact: the picture never left where it was.
-        if result == .rejected(noSession: false), isWellBefore(skip, renderedTime) {
+        if result == .rejected(noSession: false), isSafeDeparture(skip, renderedTime) {
             finishSkip()
             return false
         }
@@ -363,26 +363,32 @@ public struct SkipPlanner: Equatable, Sendable {
     private func hasCleared(_ skip: PendingSkip, renderedTime: Double?) -> Bool {
         guard let time = renderedTime, time.isFinite,
               let scene = scenes.first(where: { $0.id == skip.sceneID }) else { return false }
-        return time >= scene.protectedEnd && self.scene(at: time) == nil
+        guard self.scene(at: time) == nil else { return false }
+        // A backwards redirect must reach the earlier side. The frozen departure
+        // frame beyond the scene is not evidence that the seek landed.
+        return skip.target < scene.protectedStart ? time < scene.protectedStart : time >= scene.protectedEnd
     }
 
-    private func isWellBefore(_ skip: PendingSkip, _ renderedTime: Double?) -> Bool {
+    private func isSafeDeparture(_ skip: PendingSkip, _ renderedTime: Double?) -> Bool {
         guard let time = renderedTime, time.isFinite,
               let scene = scenes.first(where: { $0.id == skip.sceneID }) else { return false }
-        return time <= scene.protectedStart - config.rearmClearance
+        guard self.scene(at: time) == nil else { return false }
+        return skip.target < scene.protectedStart
+            ? time >= scene.protectedEnd
+            : time <= scene.protectedStart - config.rearmClearance
     }
 
-    /// A viewer's seek past a scene can start minutes before it. If that seek ends without
+    /// A viewer's seek can start minutes away from a scene. If that seek ends without
     /// landing and playback carries on from there, the picture is safe: covering it all the
     /// way to the scene would hide the film. Needs real progress, since a frozen picture is
     /// still a failed skip that may have to reopen the source.
-    private mutating func hasResumedBefore(_ skip: PendingSkip, renderedTime: Double?) -> Bool {
-        guard pendingSkip == nil, let time = renderedTime, isWellBefore(skip, time) else {
-            resumedBefore = nil
+    private mutating func hasResumedElsewhere(_ skip: PendingSkip, renderedTime: Double?) -> Bool {
+        guard pendingSkip == nil, let time = renderedTime, isSafeDeparture(skip, time) else {
+            resumedFrom = nil
             return false
         }
-        guard let from = resumedBefore, time >= from else {
-            resumedBefore = time
+        guard let from = resumedFrom, time >= from else {
+            resumedFrom = time
             return false
         }
         return time - from >= 0.5
@@ -391,7 +397,7 @@ public struct SkipPlanner: Equatable, Sendable {
     private mutating func finishSkip() {
         pendingSkip = nil
         unfinishedSkip = nil
-        resumedBefore = nil
+        resumedFrom = nil
         filterRecoveryActive = false
     }
 
@@ -423,9 +429,7 @@ public struct SkipPlanner: Equatable, Sendable {
         attemptedScenes.removeAll()
         blackoutScenes.removeAll()
         backwardArmedScene = nil
-        pendingSkip = nil
-        unfinishedSkip = nil
-        filterRecoveryActive = false
+        finishSkip()
         softwareReopenUsed = false
     }
 

@@ -20,9 +20,9 @@ public enum SubtitleFileParser {
                 lines = []
                 return
             }
-            let cue = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cue = stripTags(lines.joined(separator: "\n")).trimmingCharacters(in: .whitespacesAndNewlines)
             if !cue.isEmpty {
-                result.append(FilterLine(s, e, stripTags(cue)))
+                result.append(FilterLine(s, e, cue))
             }
             lines = []
         }
@@ -75,7 +75,7 @@ public enum SubtitleFileParser {
             .first
             .map(String.init) ?? ""
         let clock = token.replacingOccurrences(of: ",", with: ".")
-        let bits = clock.split(separator: ":").map(String.init)
+        let bits = clock.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
         guard bits.count == 2 || bits.count == 3 else { return nil }
         guard let seconds = Double(bits[bits.count - 1]),
               let minutes = Double(bits[bits.count - 2]) else { return nil }
