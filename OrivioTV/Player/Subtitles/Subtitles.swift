@@ -438,7 +438,10 @@ final class SidecarSubtitle {
 
     var isEnabled: Bool = false {
         didSet {
-            if isEnabled { ensureLoaded() }
+            guard isEnabled else { return }
+            // Choosing a track again retries a download that failed.
+            if state == .failed || state == .empty { state = .idle }
+            ensureLoaded()
         }
     }
 

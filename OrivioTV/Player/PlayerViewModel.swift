@@ -619,9 +619,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// Stall 20 s (re-arms after pause/failover). A paused viewer is not a stall.
-    /// Held off while a content-filter scene skip is recovering so it cannot trigger failover.
+    /// A content-filter scene skip that is still recovering gets 60 s, then one
+    /// reopen of the same source past the scene before the usual failover.
     private func checkStall() {
-        guard !playback.seeking, !contentFilter.isFilterRecoveryActive, firstFrameShown, !isPaused,
+        guard !playback.seeking, firstFrameShown, !isPaused,
               engineState == .buffering, engine?.isReopening != true else { stallSince = nil; return }
         // No network path: the clock waits with it (20 s once it is back).
         guard NetworkPathWatch.shared.isSatisfied else {
@@ -630,9 +631,15 @@ final class PlayerViewModel: ObservableObject {
             return
         }
         if stallSince == nil { stallSince = Date() }
-        if let s = stallSince, Date().timeIntervalSince(s) > 20 {
+        let recovering = contentFilter.isFilterRecoveryActive
+        if let s = stallSince, Date().timeIntervalSince(s) > (recovering ? 60 : 20) {
             stallSince = nil
-            decisions.log("watchdog", "stall", "buffering 20 s")
+            if recovering, let target = contentFilter.sameSourceReopenTarget() {
+                decisions.log("watchdog", "filter skip", "still buffering after 60 s: reopening the same source once")
+                reopen(startAt: target)
+                return
+            }
+            decisions.log("watchdog", "stall", "buffering \(recovering ? 60 : 20) s")
             handleFailure("The stream stalled.")
         }
     }
@@ -894,13 +901,16 @@ final class PlayerViewModel: ObservableObject {
     func seek(to time: Double, keepPaused: Bool? = nil, purpose: SeekPurpose = .user) {
         guard isActive, let e = engine else { return }
         let plannedTarget: Double
+        // A target moved off a scene must land exactly: a keyframe landing could fall back inside it.
+        var exact = purpose.isFilterOwned
         if contentFilter.isActive {
             switch contentFilter.planSeek(requested: time, from: playback.wanted, purpose: purpose,
                                           duration: duration, canSeek: e.canSeek) {
             case .blackout:
                 return
-            case .seek(let resolved, _, _):
+            case .seek(let resolved, let adjusted, _):
                 plannedTarget = resolved
+                if adjusted { exact = true }
             }
         } else {
             plannedTarget = time
@@ -925,7 +935,7 @@ final class PlayerViewModel: ObservableObject {
         let route = cacheRoute == .proxy ? "proxy" : "direct"
         let seekStarted = CFAbsoluteTimeGetCurrent()
         if cacheRoute == .proxy { MediaCacheServer.shared.noteSeek(id: seekID) }
-        e.seek(to: target, exact: purpose.isFilterOwned, retainLateLanding: purpose.isFilterOwned) { [weak self, weak e] result in
+        e.seek(to: target, exact: exact, retainLateLanding: purpose.isFilterOwned) { [weak self, weak e] result in
             let ms = Int((CFAbsoluteTimeGetCurrent() - seekStarted) * 1000)
             PlayerProbe.event("seek", "#\(seekID) from=\(Int(from)) target=\(Int(target)) ms=\(ms) route=\(route) purpose=\(purpose) result=\(result)")
             guard let self, self.isActive, let e, self.engine === e else { return }
@@ -972,6 +982,7 @@ final class PlayerViewModel: ObservableObject {
                 // Retain intent for the next open, without touching transport.
                 let wanted = self.playback.wanted
                 self.playback.reopen(at: wanted)
+                self.contentFilter.noteNonFilterSeekEnded()
                 return
             case .rejected(let noSession):
                 // A load dying under a deferred skip rejects the stash
@@ -982,6 +993,7 @@ final class PlayerViewModel: ObservableObject {
                 } else {
                     self.playback.rejected()
                 }
+                self.contentFilter.noteNonFilterSeekEnded()
                 return
             case .landed(let rendered):
                 self.playback.landed(at: rendered)
@@ -1602,7 +1614,7 @@ extension PlayerViewModel: PlaybackEngineDelegate {
         case .failed(let msg):
             // Software-route skip failure: reopen the same source once at the safe target before failover.
             if e.lastFailureKind == .softwarePipelineFailed,
-               let target = contentFilter.softwareReopenTargetIfNeeded() {
+               let target = contentFilter.sameSourceReopenTarget() {
                 decisions.log("filter", "software reopen", "reopening same source once after skip failure")
                 reopen(startAt: target)
                 return

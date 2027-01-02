@@ -101,4 +101,44 @@ final class SkipPlannerTests: XCTestCase {
         // Negative Audio Sync -1.0 s mutes scene audio 1 s earlier.
         XCTAssertTrue(scene1.mutesAudio(at: 98.6, effectiveAudioSync: -1.0))
     }
+
+    func testViewerSeekIsNeverDroppedWhenSkippingIsNotAllowed() {
+        var planner = SkipPlanner(scenes: [scene1])
+        for purpose in [SeekPurpose.user, .intro] {
+            XCTAssertEqual(planner.planSeek(requested: 110, from: 50, purpose: purpose,
+                                            duration: 1000, canSeek: true, allowSkip: false),
+                           .seek(target: 110, adjusted: false, sceneID: 1))
+        }
+        // The reconnect refresh still runs when playback is already inside the scene.
+        XCTAssertEqual(planner.planSeek(requested: 109, from: 110, purpose: .reconnect,
+                                        duration: 1000, canSeek: true, allowSkip: false),
+                       .seek(target: 109, adjusted: false, sceneID: 1))
+        XCTAssertTrue(planner.blackoutScenes.contains(1))
+    }
+
+    func testSeekInFlightCoversWithoutSpendingTheSkip() {
+        var planner = SkipPlanner(scenes: [scene1])
+        XCTAssertEqual(planner.evaluate(displayTime: 99.4, renderedTime: nil, duration: 1000,
+                                        canSeek: true, allowSkip: true, isSeeking: true, isRestoring: false, now: 1),
+                       .coverBlackout(sceneID: 1))
+        XCTAssertEqual(planner.evaluate(displayTime: 99.5, renderedTime: 99.5, duration: 1000,
+                                        canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 2),
+                       .coverAndSkip(sceneID: 1, target: 120.75))
+    }
+
+    func testSoftwareFailureAfterTimeoutStillReopensOnce() {
+        var planner = SkipPlanner(scenes: [scene1])
+        _ = planner.evaluate(displayTime: 99.4, renderedTime: 99.4, duration: 1000,
+                             canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 1)
+        _ = planner.handleFilterSeekResult(.timedOut, sceneID: 1, renderedTime: 99.4)
+        XCTAssertEqual(planner.shouldReopenSameSourceOnSoftwareFailure(), 120.75)
+        XCTAssertNil(planner.shouldReopenSameSourceOnSoftwareFailure())
+
+        // A skip that landed leaves nothing to reopen.
+        var landed = SkipPlanner(scenes: [scene1])
+        _ = landed.evaluate(displayTime: 99.4, renderedTime: 99.4, duration: 1000,
+                            canSeek: true, allowSkip: true, isSeeking: false, isRestoring: false, now: 1)
+        XCTAssertFalse(landed.handleFilterSeekResult(.landed(120.75), sceneID: 1, renderedTime: 120.75))
+        XCTAssertNil(landed.shouldReopenSameSourceOnSoftwareFailure())
+    }
 }

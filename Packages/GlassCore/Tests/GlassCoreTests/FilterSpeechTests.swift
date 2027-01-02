@@ -143,4 +143,48 @@ final class FilterSpeechTests: XCTestCase {
         let ratio = Double(covered) / Double(samples.count)
         XCTAssertGreaterThanOrEqual(ratio, 0.95, "Expected >= 95% coverage, got \(covered)/\(samples.count)")
     }
+
+    func testDoubledLettersDoNotCollapseOntoListedWords() {
+        for word in ["good", "goods", "gooood", "Holly", "Shiite"] {
+            XCTAssertFalse(FilterSpeech.matchesWord(word, level: .religious), word)
+        }
+        XCTAssertTrue(FilterSpeech.matchesWord("fuuck", level: .strong))
+        XCTAssertFalse(FilterSpeech.mask("Sh- it's ok", level: .strong).matched)
+    }
+
+    func testMaskedAndHyphenatedCompounds() {
+        for word in ["motherf***er", "bulls**t", "ass-hole"] {
+            XCTAssertTrue(FilterSpeech.matchesWord(word, level: .strong), word)
+        }
+        XCTAssertEqual(FilterSpeech.mask("You ass-hole!", level: .strong).text, "You ****!")
+    }
+
+    func testSplitWordMasksTheRestOfBothCues() {
+        let speech = FilterSpeech.analyzeSequence([
+            FilterLine(1, 2, "Oh shit, what the fu-"),
+            FilterLine(2.1, 3, "ck, you bitch")
+        ], level: .strong, synced: true)
+        XCTAssertEqual(speech.count, 2)
+        XCTAssertEqual(speech.first?.caption.text, "Oh ****, what the ****")
+        XCTAssertEqual(speech.last?.caption.text.contains("bitch"), false)
+        XCTAssertEqual(speech.last?.caption.text.hasPrefix("****"), true)
+        XCTAssertTrue(speech.allSatisfy(\.wholeCue))
+    }
+
+    func testAnalyzerReusedAcrossGrowingListMatchesFreshAnalysis() {
+        let lines = [
+            FilterLine(1, 3, "What the hell is this fu-"),
+            FilterLine(3.2, 5, "ck doing in here"),
+            FilterLine(6, 9, "I told you to shut the damn door before we left"),
+            FilterLine(10, 12, "Nothing to see here")
+        ]
+        var analyzer = FilterAnalyzer()
+        for level in [ProfanityLevel.strong, .mild, .strong] {
+            for count in 1...lines.count {
+                let grown = Array(lines.prefix(count))
+                XCTAssertEqual(analyzer.analyze(grown, level: level, synced: true),
+                               FilterSpeech.analyzeSequence(grown, level: level, synced: true))
+            }
+        }
+    }
 }

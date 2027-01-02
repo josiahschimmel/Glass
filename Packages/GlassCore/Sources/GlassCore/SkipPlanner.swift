@@ -82,6 +82,9 @@ public struct SkipPlanner: Equatable, Sendable {
     public private(set) var filterRecoveryActive = false
     /// Software-route skip failure gets at most one same-source reopen before failover.
     public private(set) var softwareReopenUsed = false
+    /// The last issued skip, kept until playback is confirmed past it, so a skip that
+    /// broke the source (`pendingSkip` is already gone by then) can still reopen it.
+    private var unfinishedSkip: PendingSkip?
 
     public struct PendingSkip: Equatable, Sendable {
         public let sceneID: Int
@@ -165,6 +168,7 @@ public struct SkipPlanner: Equatable, Sendable {
         // Any viewer or intro seek supersedes a pending automatic filter skip.
         if !purpose.isFilterOwned {
             pendingSkip = nil
+            unfinishedSkip = nil
             filterRecoveryActive = false
         }
 
@@ -175,6 +179,8 @@ public struct SkipPlanner: Equatable, Sendable {
             }
             guard canSeek, allowSkip, let safe = safeForwardTarget(past: targetScene, duration: duration) else {
                 blackoutScenes.insert(id)
+                pendingSkip = nil
+                unfinishedSkip = nil
                 return .blackout(sceneID: id)
             }
             return .seek(target: safe, adjusted: true, sceneID: id)
@@ -186,11 +192,11 @@ public struct SkipPlanner: Equatable, Sendable {
                 if let safe = safeForwardTarget(past: hit, duration: duration), allowSkip {
                     return .seek(target: safe, adjusted: true, sceneID: hit.id)
                 }
-                // Stay at current position if it is already safe; otherwise blackout.
+                // Stay at current position if it is already safe; otherwise refresh under cover.
                 if current.isFinite, current >= 0, scene(at: current) == nil {
                     return .seek(target: current, adjusted: true, sceneID: hit.id)
                 }
-                return .blackout(sceneID: hit.id)
+                return coveredSeek(to: clampedReq, inside: hit)
             }
             return .seek(target: clampedReq, adjusted: false, sceneID: nil)
 
@@ -201,7 +207,7 @@ public struct SkipPlanner: Equatable, Sendable {
                     attemptedScenes.insert(hit.id)
                     return .seek(target: safe, adjusted: true, sceneID: hit.id)
                 }
-                return .blackout(sceneID: hit.id)
+                return coveredSeek(to: clampedReq, inside: hit)
             }
             return .seek(target: clampedReq, adjusted: false, sceneID: nil)
 
@@ -229,9 +235,16 @@ public struct SkipPlanner: Equatable, Sendable {
                     attemptedScenes.insert(hit.id)
                     return .seek(target: after, adjusted: true, sceneID: hit.id)
                 }
-                return .blackout(sceneID: hit.id)
+                return coveredSeek(to: clampedReq, inside: hit)
             }
         }
+    }
+
+    /// The viewer's own seek is never dropped: with no safe way past the scene it
+    /// runs as asked and the scene plays out under blackout.
+    private mutating func coveredSeek(to target: Double, inside scene: SceneInterval) -> PlannedAction {
+        blackoutScenes.insert(scene.id)
+        return .seek(target: target, adjusted: false, sceneID: scene.id)
     }
 
     /// Evaluates continuous playback position and decides whether to stay clear,
@@ -254,6 +267,7 @@ public struct SkipPlanner: Equatable, Sendable {
             if let rendered = renderedTime, rendered.isFinite, !isSeeking, !isRestoring,
                rendered >= pending.target - 0.5, scene(at: rendered) == nil {
                 pendingSkip = nil
+                unfinishedSkip = nil
                 filterRecoveryActive = false
                 return .clear
             }
@@ -276,6 +290,9 @@ public struct SkipPlanner: Equatable, Sendable {
 
         // Check whether we are inside or approaching a scene.
         let checkTime = displayTime
+        if let skip = unfinishedSkip, !isSeeking, !isRestoring, checkTime >= skip.target, scene(at: checkTime) == nil {
+            unfinishedSkip = nil
+        }
         guard let hit = scenes.first(where: {
             checkTime + config.approachLead >= $0.protectedStart && checkTime < $0.protectedEnd
         }) else {
@@ -294,15 +311,16 @@ public struct SkipPlanner: Equatable, Sendable {
         // Conditions that require blackout fallback instead of an automatic skip:
         // - scene starts at 0:00 (no pre-roll) and we are at the very start
         // - route doesn't allow automatic skip (e.g. software route default)
-        // - engine cannot seek, already seeking/restoring, or unknown duration
         // - scene already used its one automatic skip attempt or is marked blackout
         // - target would be clamped into the scene near EOF
+        // A seek or restore in flight (or a source not ready to seek) only holds the
+        // cover: it must not spend the scene's one skip.
         let startsAtZero = hit.protectedStart <= config.startZeroThreshold && checkTime <= config.startZeroThreshold
-        if startsAtZero || !allowSkip || !canSeek || isSeeking || isRestoring
-            || attemptedScenes.contains(hit.id) || blackoutScenes.contains(hit.id) {
+        if startsAtZero || !allowSkip || attemptedScenes.contains(hit.id) || blackoutScenes.contains(hit.id) {
             blackoutScenes.insert(hit.id)
             return .coverBlackout(sceneID: hit.id)
         }
+        guard canSeek, !isSeeking, !isRestoring else { return .coverBlackout(sceneID: hit.id) }
 
         guard let target = safeForwardTarget(past: hit, duration: duration) else {
             blackoutScenes.insert(hit.id)
@@ -310,7 +328,9 @@ public struct SkipPlanner: Equatable, Sendable {
         }
 
         attemptedScenes.insert(hit.id)
-        pendingSkip = PendingSkip(sceneID: hit.id, target: target, issuedAt: now)
+        let skip = PendingSkip(sceneID: hit.id, target: target, issuedAt: now)
+        pendingSkip = skip
+        unfinishedSkip = skip
         return .coverAndSkip(sceneID: hit.id, target: target)
     }
 
@@ -346,6 +366,7 @@ public struct SkipPlanner: Equatable, Sendable {
             if actual.isFinite, scene(at: actual) == nil,
                let pending = pendingSkip, actual >= pending.target - 0.5 {
                 pendingSkip = nil
+                unfinishedSkip = nil
                 filterRecoveryActive = false
                 return false
             }
@@ -357,13 +378,16 @@ public struct SkipPlanner: Equatable, Sendable {
         }
     }
 
-    /// On the software route, a stalled reposition triggers `.softwarePipelineFailed`.
-    /// Allow one same-source reopen at the safe target before normal failover applies.
+    /// On the software route, a stalled reposition triggers `.softwarePipelineFailed`
+    /// (the seek's own result arrives first and ends `pendingSkip`). A skip that never
+    /// recovers leaves the transport frozen. Allow one same-source reopen at the safe
+    /// target before normal failover applies.
     public mutating func shouldReopenSameSourceOnSoftwareFailure() -> Double? {
-        guard !softwareReopenUsed, let pending = pendingSkip else { return nil }
+        guard !softwareReopenUsed, let pending = pendingSkip ?? unfinishedSkip else { return nil }
         softwareReopenUsed = true
         let target = pending.target
         pendingSkip = nil
+        unfinishedSkip = nil
         blackoutScenes.insert(pending.sceneID)
         filterRecoveryActive = false
         return target
@@ -373,6 +397,7 @@ public struct SkipPlanner: Equatable, Sendable {
         guard time.isFinite, scene(at: time) == nil else { return }
         if let pending = pendingSkip, time >= pending.target - 0.5 {
             pendingSkip = nil
+            unfinishedSkip = nil
             filterRecoveryActive = false
         } else if filterRecoveryActive {
             filterRecoveryActive = false
@@ -385,6 +410,7 @@ public struct SkipPlanner: Equatable, Sendable {
         blackoutScenes.removeAll()
         backwardArmedScene = nil
         pendingSkip = nil
+        unfinishedSkip = nil
         filterRecoveryActive = false
         softwareReopenUsed = false
     }

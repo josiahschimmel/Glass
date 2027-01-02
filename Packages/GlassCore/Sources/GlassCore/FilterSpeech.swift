@@ -80,11 +80,11 @@ public struct FilterSpeech: Equatable, Sendable {
     /// Matches spoken tokens including spaced profanity (`f u c k`, `s h i t`),
     /// censored dashes (`f—`, `f--`), leetspeak, and asterisked spellings (`f***`, `f**k`).
     private static let tokenRegex = try! NSRegularExpression(
-        pattern: #"(?i)(?<![\p{L}\d])(?:f[\s.\-]+u[\s.\-]+c[\s.\-]+k(?:ing|in|ed|er|ers|s)?|fu[\s\-]+ck(?:ing|in|ed|er|ers|s)?|s[\s.\-]+h[\s.\-]+i[\s.\-]+t(?:s|ty|ting)?|sh[\s\-]+it(?:s|ty|ting)?|f(?:—|--+)(?![\p{L}\d])|[\p{L}\d@$!*#]+(?:['’][\p{L}]+)*)(?![\p{L}\d])"#
+        pattern: #"(?i)(?<![\p{L}\d])(?:f[\s.\-]+u[\s.\-]+c[\s.\-]+k(?:ing|in|ed|er|ers|s)?|fu[\s\-]+ck(?:ing|in|ed|er|ers|s)?|s[\s.\-]+h[\s.\-]+i[\s.\-]+t(?:s|ty|ting)?|sh[\s\-]+it(?:s|ty|ting)?(?!['’])|(?:ass|arse)[\s\-]+holes?|f(?:—|--+)(?![\p{L}\d])|[\p{L}\d@$!*#]+(?:['’][\p{L}]+)*)(?![\p{L}\d])"#
     )
 
     private static let maskedStrongRegex = try! NSRegularExpression(
-        pattern: #"^(?:f[u*#][c*#][k*#](?:ing|in|ed|er|ers|s)?|f[*#]{2,}(?:k|ck|ing|in|ed|er|ers|s)?|s[h*#][i*#][t*#](?:s|ty|ting)?|b[i*#][t*#][c*#][h*#](?:es|ing|ed|y)?|c[u*#][n*#][t*#]s?|d[i*#][c*#][k*#]s?|a[s*#][s*#]h[o*#]l[e*#]s?|p[u*#][s*#][s*#]y)$"#
+        pattern: #"^(?:(?:mother)?f[u*#][c*#][k*#](?:ing|in|ed|er|ers|s)?|(?:mother)?f[*#]{2,}(?:k|ck|ing|in|ed|er|ers|s)?|(?:bull|horse|dip)?s[h*#][i*#][t*#](?:s|ty|ting)?|b[i*#][t*#][c*#][h*#](?:es|ing|ed|y)?|c[u*#][n*#][t*#]s?|d[i*#][c*#][k*#]s?|a[s*#][s*#]h[o*#]l[e*#]s?|p[u*#][s*#][s*#]y)$"#
     )
 
     private static let tagStripRegex = try! NSRegularExpression(
@@ -122,6 +122,10 @@ public struct FilterSpeech: Equatable, Sendable {
         return out
     }
 
+    /// Everyday words whose doubled letters collapse onto a listed word
+    /// ("good" -> "god", "Holly" -> "holy", "Shiite" -> "shite").
+    private static let collapseExceptions: Set<String> = ["good", "goods", "holly", "shiite"]
+
     public static func matchesWord(_ raw: String, level: ProfanityLevel) -> Bool {
         let lower = raw.lowercased()
         if lower == "f—" || (lower.hasPrefix("f--") && lower.dropFirst().allSatisfy { $0 == "-" }) {
@@ -139,6 +143,7 @@ public struct FilterSpeech: Equatable, Sendable {
         }
         let collapsed2 = collapseRepeats(key, maxRun: 2)
         if collapsed2 != key, checkSet(collapsed2, level: level) { return true }
+        guard !collapseExceptions.contains(collapsed2) else { return false }
         let collapsed1 = collapseRepeats(key, maxRun: 1)
         if collapsed1 != key, collapsed1 != collapsed2, checkSet(collapsed1, level: level) { return true }
         return false
@@ -309,38 +314,25 @@ public struct FilterSpeech: Equatable, Sendable {
         synced: Bool,
         tuning: FilterTuning = FilterTuning()
     ) -> [FilterSpeech] {
-        var analyzed: [Int: FilterSpeech] = [:]
-        for (i, line) in lines.enumerated() {
-            if let speech = analyze(line, level: level, synced: synced, tuning: tuning) {
-                analyzed[i] = speech
-            }
-        }
-        // Check adjacent cue pairs for split words (e.g. hyphenated across lines).
-        if lines.count >= 2 {
-            for i in 0..<(lines.count - 1) {
-                let a = lines[i]
-                let b = lines[i + 1]
-                guard b.start - a.end <= 1.0, b.start >= a.start else { continue }
-                let aClean = cleanText(a.text).trimmingCharacters(in: .whitespacesAndNewlines)
-                let bClean = cleanText(b.text).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let lastA = aClean.split(whereSeparator: \.isWhitespace).last,
-                      let firstB = bClean.split(whereSeparator: \.isWhitespace).first else { continue }
-                let left = String(lastA).trimmingCharacters(in: CharacterSet(charactersIn: "-–—"))
-                let right = String(firstB).trimmingCharacters(in: CharacterSet(charactersIn: "-–—.,!?\"'"))
-                guard !left.isEmpty, !right.isEmpty else { continue }
-                let joined = left + right
-                if !matchesWord(left, level: level), !matchesWord(right, level: level),
-                   matchesWord(joined, level: level) {
-                    let maskA = replaceSuffixToken(aClean, token: String(lastA))
-                    let maskB = replacePrefixToken(bClean, token: String(firstB))
-                    let fullA = max(0, a.start - tuning.wholeCueLeadPad)..<(a.end + tuning.wholeCueTailPad)
-                    let fullB = max(0, b.start - tuning.wholeCueLeadPad)..<(b.end + tuning.wholeCueTailPad)
-                    analyzed[i] = FilterSpeech(caption: FilterLine(a.start, a.end, maskA), windows: [fullA], wholeCue: true)
-                    analyzed[i + 1] = FilterSpeech(caption: FilterLine(b.start, b.end, maskB), windows: [fullB], wholeCue: true)
-                }
-            }
-        }
-        return analyzed.keys.sorted().compactMap { analyzed[$0] }
+        var analyzer = FilterAnalyzer()
+        return analyzer.analyze(lines, level: level, synced: synced, tuning: tuning)
+    }
+
+    /// A word cut in two by a cue change (`"fu-"` then `"ck"`): neither half matches, the join does.
+    fileprivate static func isSplitWord(_ last: String, _ first: String, level: ProfanityLevel) -> Bool {
+        let left = last.trimmingCharacters(in: CharacterSet(charactersIn: "-–—"))
+        let right = first.trimmingCharacters(in: CharacterSet(charactersIn: "-–—.,!?\"'"))
+        guard !left.isEmpty, !right.isEmpty else { return false }
+        return matchesWord(left + right, level: level)
+            && !matchesWord(left, level: level) && !matchesWord(right, level: level)
+    }
+
+    /// Whole-cue mute for one half of a split word. `caption` already has the cue's other words masked.
+    fileprivate static func splitHalf(_ line: FilterLine, caption: String, token: String, atEnd: Bool,
+                                      tuning: FilterTuning) -> FilterSpeech {
+        let text = atEnd ? replaceSuffixToken(caption, token: token) : replacePrefixToken(caption, token: token)
+        let window = max(0, line.start - tuning.wholeCueLeadPad)..<(line.end + tuning.wholeCueTailPad)
+        return FilterSpeech(caption: FilterLine(line.start, line.end, text), windows: [window], wholeCue: true)
     }
 
     private static func replaceSuffixToken(_ text: String, token: String) -> String {
@@ -363,5 +355,69 @@ public struct FilterSpeech: Equatable, Sendable {
         let lower = min(caption.start, windows.map(\.lowerBound).min() ?? caption.start)
         let upper = max(caption.end, windows.map(\.upperBound).max() ?? caption.end)
         return lower..<upper
+    }
+}
+
+/// Analyzes a growing cue list, keeping the result for every cue already seen.
+/// The engine republishes its whole cue history each time it decodes a cue, so
+/// analyzing it from scratch would cost the main actor more with every line of a film.
+public struct FilterAnalyzer: Sendable {
+    private struct Entry: Sendable {
+        let speech: FilterSpeech?
+        let clean: String
+        let first: String?
+        let last: String?
+    }
+
+    private var level: ProfanityLevel?
+    private var synced = false
+    private var tuning = FilterTuning()
+    private var entries: [FilterLine: Entry] = [:]
+    private var joins: [String: Bool] = [:]
+
+    public init() {}
+
+    public mutating func analyze(
+        _ lines: [FilterLine],
+        level: ProfanityLevel,
+        synced: Bool,
+        tuning: FilterTuning = FilterTuning()
+    ) -> [FilterSpeech] {
+        if level != self.level || synced != self.synced || tuning != self.tuning {
+            self.level = level
+            self.synced = synced
+            self.tuning = tuning
+            entries = [:]
+            joins = [:]
+        }
+
+        let current = lines.map { entry(for: $0, level: level) }
+        var analyzed = current.map(\.speech)
+        // Check adjacent cue pairs for split words (e.g. hyphenated across lines).
+        for i in lines.indices.dropLast() {
+            let a = lines[i]
+            let b = lines[i + 1]
+            guard b.start - a.end <= 1.0, b.start >= a.start,
+                  let last = current[i].last, let first = current[i + 1].first else { continue }
+            let key = last + "\n" + first
+            let split = joins[key] ?? FilterSpeech.isSplitWord(last, first, level: level)
+            joins[key] = split
+            guard split else { continue }
+            analyzed[i] = FilterSpeech.splitHalf(a, caption: analyzed[i]?.caption.text ?? current[i].clean,
+                                                 token: last, atEnd: true, tuning: tuning)
+            analyzed[i + 1] = FilterSpeech.splitHalf(b, caption: analyzed[i + 1]?.caption.text ?? current[i + 1].clean,
+                                                     token: first, atEnd: false, tuning: tuning)
+        }
+        return analyzed.compactMap { $0 }
+    }
+
+    private mutating func entry(for line: FilterLine, level: ProfanityLevel) -> Entry {
+        if let known = entries[line] { return known }
+        let clean = FilterSpeech.cleanText(line.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = clean.split(whereSeparator: \.isWhitespace)
+        let made = Entry(speech: FilterSpeech.analyze(line, level: level, synced: synced, tuning: tuning),
+                         clean: clean, first: words.first.map(String.init), last: words.last.map(String.init))
+        entries[line] = made
+        return made
     }
 }

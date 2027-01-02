@@ -29,6 +29,8 @@ final class ContentFilterController {
     private var muteGate = MuteGate()
     private var timeline = FilterTimeline()
     private var skipPlanner = SkipPlanner(scenes: [])
+    /// Keeps the result for every cue already analyzed this session.
+    private var analyzer = FilterAnalyzer()
 
     private enum ActiveSubtitleSource: Equatable {
         case none
@@ -46,6 +48,8 @@ final class ContentFilterController {
     private var loadingMuteActive = false
     private var firstFrameSeen = false
     private var awaitingPostSeekLanding = false
+    /// A seek steered around a scene keeps the picture covered until it lands.
+    private var coverUntilLanding = false
 
     private var speed: Float = 1.0
     private var audioSync: Double = 0
@@ -80,9 +84,12 @@ final class ContentFilterController {
         observeStores()
     }
 
+    /// `@Published` emits before the value is stored, so each reaction runs one
+    /// main-queue turn later, when `store` and `sceneStore` read as the new value.
     private func observeStores() {
         store.$isEnabled
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
                 self?.handleEnabledChanged(enabled)
             }
@@ -90,6 +97,7 @@ final class ContentFilterController {
 
         store.$level
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.handlePolicyChanged()
             }
@@ -97,8 +105,10 @@ final class ContentFilterController {
 
         sceneStore.$lists
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.refreshSceneMatch()
+                self?.reevaluate()
             }
             .store(in: &bag)
     }
@@ -128,6 +138,8 @@ final class ContentFilterController {
         self.warnedNoSubtitles = false
         self.firstFrameSeen = false
         self.awaitingPostSeekLanding = false
+        self.coverUntilLanding = false
+        self.analyzer = FilterAnalyzer()
         self.hasSettledClockOffset = false
         self.sourceToDisplayOffset = 0
         self.muteGate.reset()
@@ -178,7 +190,7 @@ final class ContentFilterController {
         skipPlanner = SkipPlanner(scenes: [])
         activeSource = .none
         loadingMuteActive = false
-        awaitingPostSeekLanding = false
+        endLandingHold()
         sceneCoverActive = false
     }
 
@@ -212,6 +224,8 @@ final class ContentFilterController {
         refreshSceneMatch()
         refreshSubtitleSource()
         scheduleBoundedLoadingRelease()
+        // Resolved before the picture: the warning was held until there is one to show it over.
+        if activeSource == .unavailable { emitNoSubtitlesWarningIfNeeded() }
     }
 
     func notePaused(_ paused: Bool) {
@@ -235,10 +249,8 @@ final class ContentFilterController {
     func noteForegroundRestoreFinished() {
         guard isActive else { return }
         refreshSubtitleSource()
-        if let engine {
-            awaitingPostSeekLanding = false
-            evaluateAll(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
-        }
+        endLandingHold()
+        reevaluate()
     }
 
     // MARK: - Scene skip planning & seek integration
@@ -280,6 +292,7 @@ final class ContentFilterController {
             if adjusted || purpose.isFilterOwned || sceneID != nil {
                 awaitingPostSeekLanding = true
                 if purpose.isFilterOwned || sceneID != nil {
+                    coverUntilLanding = true
                     sceneCoverActive = true
                 }
                 applyMuteReasons(word: false, scene: sceneCoverActive, landing: true, loading: loadingMuteActive)
@@ -292,9 +305,9 @@ final class ContentFilterController {
         guard isActive, let engine else { return }
         let rendered = reconciledDisplayTime(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
         let stayCovered = skipPlanner.handleFilterSeekResult(result, sceneID: sceneID, renderedTime: rendered)
-        if !stayCovered {
-            awaitingPostSeekLanding = false
-        }
+        // Every result but `.stalled` is final. A hold left behind would mute the
+        // rest of the title; the planner keeps its own cover and mute while it recovers.
+        if result != .stalled { endLandingHold() }
         sceneCoverActive = stayCovered || skipPlanner.isCovered(at: rendered)
         PlayerProbe.event("filter", "skip result=\(result) scene=\(sceneID) covered=\(sceneCoverActive) route=\(engine.videoRoute)")
         evaluateAll(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
@@ -302,14 +315,32 @@ final class ContentFilterController {
 
     func noteNonFilterSeekLanded(at time: Double) {
         guard isActive else { return }
-        awaitingPostSeekLanding = false
+        endLandingHold()
         skipPlanner.noteConfirmedSafePosition(time)
-        if let engine {
-            evaluateAll(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
-        }
+        reevaluate()
     }
 
-    func softwareReopenTargetIfNeeded() -> Double? {
+    /// A viewer, intro or reconnect seek that ended without landing (rejected or
+    /// superseded): nothing else would release its hold.
+    func noteNonFilterSeekEnded() {
+        guard isActive else { return }
+        endLandingHold()
+        // A session being torn down is left alone; its replacement starts clean.
+        if engine?.canSeek == true { reevaluate() }
+    }
+
+    private func endLandingHold() {
+        awaitingPostSeekLanding = false
+        coverUntilLanding = false
+    }
+
+    private func reevaluate() {
+        guard let engine else { return }
+        evaluateAll(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
+    }
+
+    /// The safe target to reopen the same source at, once, when a skip broke it.
+    func sameSourceReopenTarget() -> Double? {
         guard isActive else { return nil }
         return skipPlanner.shouldReopenSameSourceOnSoftwareFailure()
     }
@@ -325,7 +356,7 @@ final class ContentFilterController {
             boundaryTask?.cancel()
             loadingHoldTask?.cancel()
             loadingMuteActive = false
-            awaitingPostSeekLanding = false
+            endLandingHold()
             sceneCoverActive = false
             activeSource = .none
             timeline = FilterTimeline()
@@ -424,6 +455,12 @@ final class ContentFilterController {
             displayedAddonURL = nil
         }
 
+        // Choosing the track again retries its download, so it is a candidate again.
+        if let url = displayedAddonURL, let state = subtitles.sidecar(for: url)?.state,
+           state == .loading || state == .loaded {
+            failedAddonURLs.remove(url)
+        }
+
         let addonCandidates = subtitles.addonSubtitles.map { addon in
             FilterSourceSelection.AddonCandidate(
                 url: addon.url,
@@ -509,7 +546,7 @@ final class ContentFilterController {
 
     private func ingestEmbeddedLines(_ lines: [FilterLine]) {
         let level = store.level
-        let speech = FilterSpeech.analyzeSequence(lines, level: level, synced: true, tuning: tuning)
+        let speech = analyzer.analyze(lines, level: level, synced: true, tuning: tuning)
         timeline.replace(with: speech)
         if let engine {
             evaluateAll(displayTime: engine.currentTime, sourceTime: engine.sourceTime, followsPicture: engine.sourceTimeFollowsPicture)
@@ -691,7 +728,7 @@ final class ContentFilterController {
         var triggerSkip: (sceneID: Int, target: Double)?
         switch step {
         case .clear:
-            sceneCoverActive = false
+            sceneCoverActive = coverUntilLanding
         case .coverBlackout:
             sceneCoverActive = true
         case .coverAndSkip(let sceneID, let target):
