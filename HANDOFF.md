@@ -1,5 +1,24 @@
 # Glass v1 handoff
 
+## Content filter, 0.24 (24), on `codex/content-filters`
+
+Based on `f7dbb46`. **The app target is not compiled**: written on Linux. GlassCore tests pass there with Swift 6.1. AetherEngine, `LoadOptions`, `.render(.l512)` and the hybrid cache are unchanged; muting only sets the volume to 0.
+
+| Commit | Files | Change |
+| --- | --- | --- |
+| `8ff6984` | `ContentFilterController.swift`, `ContentFilterStore.swift`, `SceneFilterStore.swift`, the filter Settings pages, player and engine files, GlassCore filter types | Mute swearing from English subtitles and skip scenes from a matching scene list. Settings are PIN-locked and stay on the device. |
+| `28b4d5d` | `PlayerInfoSheet.swift` | Left/Right on the info sheet. |
+| `d04a571` | `ContentFilterController.swift`, `PlayerViewModel.swift`, `Subtitles.swift`, GlassCore `SkipPlanner.swift`, `FilterSpeech.swift` | Review fixes: stuck mute after a failed seek, dropped seeks, word matching. |
+| `4ee3f67` | Filter Settings pages, `ContentFilterStore.swift`, GlassCore `SceneList.swift` | Review fixes: PIN prompts that never appeared, lost-PIN recovery, scene list import. |
+| `f706b2e` | `PlayerInfoSheet.swift`, GlassCore `InfoSheetNavigation.swift` | Moves the focus engine refuses are carried out. |
+
+- [ ] Run Codemagic `glass-ipa` and `glass-tests`. Only the IPA build compiles the app.
+- [ ] Settings: create a PIN, change the swearing level, import a list for a recent title, make one on TV, change its offset, reset the PIN from the phone.
+- [ ] Info sheet: click and swipe Left/Right across the tabs and between the Audio and Subtitles columns; Up, Down, Menu and Select still work.
+- [ ] Play a TrueHD Atmos film with the filter on. The Sonos app must still show Atmos before, during and after a mute.
+- [ ] Skip into a listed scene, over it and back. The sound always returns.
+- [ ] Image (PGS) subtitles are hidden while the filter is on, because they can't be masked.
+
 ## Stuck opens and lost Atmos, on `claude/dreamy-ritchie-wwjlj5`
 
 Based on main `6a8ca55`. Owner-approved. **Not compiled**: written on Linux without Swift. [Draft PR #48](https://github.com/josiahschimmel/Glass/pull/48). Josiah starts the builds. The hybrid cache stays on, and AetherEngine, `LoadOptions` and `.render(.l512)` are unchanged.
