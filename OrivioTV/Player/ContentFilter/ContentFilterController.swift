@@ -44,7 +44,7 @@ final class ContentFilterController {
 
     private var activeSource: ActiveSubtitleSource = .none
     private var failedAddonURLs: Set<String> = []
-    private var hasSubtitleText = false
+    private var addonTextLoaded = false
     private var loadingMuteActive = false
     private var firstFrameSeen = false
     private var awaitingPostSeekLanding = false
@@ -134,7 +134,7 @@ final class ContentFilterController {
         self.speed = speed
         self.duration = engine.duration
         self.failedAddonURLs = []
-        self.hasSubtitleText = false
+        self.addonTextLoaded = false
         self.firstFrameSeen = false
         self.awaitingPostSeekLanding = false
         self.coverUntilLanding = false
@@ -387,7 +387,7 @@ final class ContentFilterController {
         } else {
             wireEngine(engine)
             failedAddonURLs = []
-            hasSubtitleText = false
+            addonTextLoaded = false
             loadingMuteActive = false
             refreshSceneMatch()
             refreshSubtitleSource()
@@ -538,7 +538,7 @@ final class ContentFilterController {
         analyzeTask?.cancel()
         timeline = FilterTimeline()
         activeSource = nextSource
-        hasSubtitleText = false
+        addonTextLoaded = false
         switch nextSource {
         case .primaryEmbedded:
             engine.selectSecondarySubtitle(index: nil)
@@ -585,7 +585,6 @@ final class ContentFilterController {
 
     private func ingestEmbeddedLines(_ lines: [FilterLine]) {
         let level = store.level
-        hasSubtitleText = lines.contains { $0.end > $0.start && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let speech = analyzer.analyze(lines, level: level, synced: true, tuning: tuning)
         timeline.replace(with: speech)
         if let engine {
@@ -634,7 +633,7 @@ final class ContentFilterController {
                 }.value
                 guard !Task.isCancelled, let self, self.sessionGeneration == gen, self.isActive,
                       self.activeSource == source, self.store.level == level else { return }
-                self.hasSubtitleText = !lines.isEmpty
+                self.addonTextLoaded = !lines.isEmpty
                 self.timeline.replace(with: analyzed)
                 self.releaseLoadingMute()
                 self.reevaluate()
@@ -642,8 +641,9 @@ final class ContentFilterController {
         }
     }
 
-    // A track advertised by the container may have supplied no text yet.
-    // Bound the warning to startup even if add-on retries take minutes.
+    // Bound the warning to startup even if add-on retries take minutes. Aether
+    // delivers embedded cues only as it reads near the playhead, so a film that
+    // opens without dialogue has none yet: that is not a missing subtitle.
     private func scheduleStartupCheck(warn: Bool) {
         guard loadingHoldTask == nil else { return }
         let gen = sessionGeneration
@@ -652,10 +652,17 @@ final class ContentFilterController {
             guard let self, !Task.isCancelled, self.sessionGeneration == gen else { return }
             self.loadingHoldTask = nil
             self.releaseLoadingMute()
-            guard warn, self.isActive, !self.hasSubtitleText else { return }
-            self.onWarning?(self.activeSource == .unavailable
-                ? "No usable English subtitles. Swearing won't be muted."
-                : "English subtitles aren't ready. Swearing may be heard.")
+            guard warn, self.isActive else { return }
+            switch self.activeSource {
+            case .unavailable:
+                self.onWarning?("No usable English subtitles. Swearing won't be muted.")
+            case .pending, .displayedAddon, .backgroundAddon:
+                if !self.addonTextLoaded {
+                    self.onWarning?("English subtitles aren't ready. Swearing may be heard.")
+                }
+            case .none, .primaryEmbedded, .secondaryEmbedded:
+                break
+            }
         }
     }
 
